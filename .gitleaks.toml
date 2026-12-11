@@ -1,0 +1,43 @@
+# Gitleaks config used by the pre-commit hook and by CI.
+# It keeps every default rule and adds checks for things that are not
+# "secrets" in the usual sense but must never land in this public repo.
+
+title = "cwh3cloud-rs"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "secret-file"
+description = "A file that usually holds secrets (.env, private keys, keystores)"
+path = '''(?i)(^|/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks|keystore|ppk)|id_(rsa|ed25519|ecdsa)[^/]*|credentials\.json)$'''
+[[rules.allowlists]]
+paths = ['''(^|/)\.env\.example$''']
+
+[[rules]]
+id = "ipv4-address"
+description = "An IPv4 address (server IPs must stay out of the public repo)"
+regex = '''\b((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)\b'''
+keywords = ["."]
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = [
+  '''^(127\.0\.0\.1|0\.0\.0\.0|255\.255\.255\.255)$''',
+  # Documentation ranges (RFC 5737)
+  '''^(192\.0\.2|198\.51\.100|203\.0\.113)\.\d+$''',
+]
+
+[[rules]]
+id = "email-address"
+description = "An email address (use example.com or a GitHub noreply address)"
+regex = '''\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'''
+keywords = ["@"]
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = [
+  '''@(example\.(com|org|net)|users\.noreply\.github\.com|noreply\.github\.com)$''',
+]
+
+[allowlist]
+description = "Files that legitimately contain licence text or lock data"
+paths = ['''(^|/)LICENSE$''', '''(^|/)Cargo\.lock$''']

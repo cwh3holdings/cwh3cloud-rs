@@ -1,0 +1,24 @@
+# Secret scanning before every commit and push. Install once per clone:
+#   pip install pre-commit && pre-commit install
+# See CONTRIBUTING.md.
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      # Scans the staged changes on every commit.
+      - id: gitleaks
+        stages: [pre-commit]
+
+  - repo: local
+    hooks:
+      # Scans the whole history before every push, in case a hook was skipped.
+      - id: gitleaks-history
+        name: Detect hardcoded secrets in git history
+        entry: gitleaks git --redact --verbose
+        language: golang
+        additional_dependencies: [github.com/zricethezav/gitleaks/v8@v8.30.1]
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
