@@ -1,0 +1,65 @@
+# Infrastructure design
+
+The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the lock-in decisions have ADRs in [docs/adr](adr/). Nothing here is built yet: each section says so when it is.
+
+## Hosting
+- One **Shared Server**: Lightsail $7/mo plan (1 GB RAM, 40 GB SSD), Ubuntu 24.04 LTS, upgradable later. ([ADR-0001](adr/0001-all-sites-share-one-lightsail-server.md))
+- Caddy routes every Domain by hostname with automatic HTTPS, and proxies to each Site over a Unix socket. No load balancers.
+- Each Site: its own Linux user, its own systemd service running its binary, and its own `.env`. ([ADR-0008](adr/0008-sites-are-laravel-rust-only.md))
+- Postgres 16 on the Shared Server, one database and role per Site, nightly `pg_dump` to S3. ([ADR-0002](adr/0002-postgres-on-the-shared-server.md))
+- Cache and sessions use Laravel's database driver. No Redis.
+- DNS on Route 53.
+- No server snapshots: the server is rebuilt from scripts and restored from S3. ([ADR-0005](adr/0005-shared-server-is-rebuilt-not-backed-up.md))
+- No Rust toolchain or Node.js on the server. ([ADR-0007](adr/0007-sites-are-built-in-github-actions.md))
+
+## AWS access
+- Each Site has its own IAM user, scoped to its own Services and capped by a permissions boundary, with its key only in that Site's `.env`. ([ADR-0003](adr/0003-one-iam-user-per-site.md))
+- The Console has its own IAM user whose policies only let it create what Sites need (Route 53 A records, Site IAM users under the boundary, Site buckets, SES identities, CloudFront distributions).
+
+## Console
+- A Laravel Rust app in this repo, with an Inertia + React frontend (Laravel Rust's default; Livewire has no Rust version).
+- Single-user login with two-factor sign-in (TOTP and recovery codes), on its own Domain. Pages that show secrets ask for the password again.
+- Runs unprivileged and gets root only through whitelisted scripts in `server/bin` via `sudo`. ([ADR-0006](adr/0006-console-gets-root-through-whitelisted-scripts.md))
+- A one-time `bootstrap` script, run by hand, sets up a fresh server and installs the Console as the first Site. It is also how the server gets rebuilt.
+
+## A Site on disk
+
+```
+/home/<site>/              owner <site>, group caddy, mode 750
+├── current -> releases/…  the live Release
+├── releases/<id>/         one unpacked Build: the binary, public/, resources/views/
+├── shared/
+│   ├── .env               mode 600, written once by the Console, edited only through it
+│   └── storage/           linked into each Release, kept across Deployments
+└── run/app.sock           the socket Caddy proxies to
+```
+
+The Site's service runs `current/<binary>` as the Site's user with `APP_BASE_PATH` set to `current`, a memory limit, and `Restart=on-failure`.
+
+## Creating a Site
+Always created: Linux user, folders, systemd service, Postgres database and role, `.env` (with a fresh `APP_KEY` and `DATABASE_URL`), scoped IAM user, Domain (Route 53 record and Caddy entry). Domains can be added or removed later. Each one either serves the Site or redirects to its main Domain with a 308.
+
+## Deploying
+- A Site's repo has the GitHub Actions workflow from this repo's Site template. On each push to its main branch it compiles the binary, builds the frontend, runs `cargo audit`, and attaches the Build to a GitHub release. ([ADR-0007](adr/0007-sites-are-built-in-github-actions.md))
+- The Console reads repos and downloads Builds through a GitHub App. Press Deploy, or turn on auto-deploy so a finished Build deploys by itself.
+- A Deployment checks the Build (no `.env` or keys inside it, `APP_DEBUG` off), unpacks it into a new Release, runs `<binary> migrate --force` as the Site's user, switches `current`, restarts the Site's service and waits for `/up`. A failed step leaves the live Release running.
+- The last 5 Releases are kept. A Revert switches `current` back and restarts the service. Migrations are not undone.
+
+## Services (optional, each written into the Site's `.env`)
+- **Queue**: database driver, so jobs are backed up with the database. A small root service starts the Site's worker (`queue:work --stop-when-empty`) only when a job is due, so idle Sites use no worker memory.
+- **Scheduler**: a timer runs `<binary> schedule:run` once a minute in a oneshot unit as the Site's user. Runs never overlap.
+- **Storage**: a private S3 bucket per Site. Browsers and apps upload and download directly with temporary URLs, so big files never pass through the server.
+- **CDN**: CloudFront in front of the bucket's `public/` folder on a domain of the Site's own, with a free ACM certificate. Sets `AWS_URL`.
+- **Email**: SES with Easy DKIM for each sending domain, and an IAM user that may only send from them.
+
+## Operations
+- Each Site's pages in the Console: Domains, Deployments, Services, Environment (`.env` editor with the last 10 versions kept), Commands, Logs (the app's log and Caddy's access log), Database (tables and columns, never data), and Agent access.
+- The dashboard shows each Site's health (`/up`, live Deployment) and the Shared Server's (Postgres, Caddy, memory, disk, CPU history, last backup).
+- Coding agents read a Site's state from the Console's MCP server at `/mcp` with an Agent Token. The tools only read, and never return `.env` values or database contents.
+- Monitoring: an external uptime check on each Site's `/up`, and a Lightsail alarm on CPU burst credits.
+- No staging environments. If a Site needs one, it's another Site.
+
+## Deferred
+- Passkeys for the Console login.
+- Deleting a Site (final database dump to S3, then removing everything it created).
+- How a Site is Split Off.
