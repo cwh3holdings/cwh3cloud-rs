@@ -1,0 +1,37 @@
+use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::prelude::*;
+
+use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
+use crate::http::handlers::dashboard;
+use crate::http::handlers::settings::{recovery_codes, security, two_factor};
+use crate::http::middleware::{require_password_confirmation, require_two_factor};
+
+pub fn routes(route: &mut Router) {
+    route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.get("/login", session::create);
+        route.post("/login", session::store);
+        route.get("/two-factor-challenge", two_factor_challenge::create);
+        route.post("/two-factor-challenge", two_factor_challenge::store);
+    });
+
+    route.middleware(Authenticate).group(|route| {
+        route.post("/logout", session::destroy);
+        route.get("/confirm-password", confirm_password::show);
+        route.post("/confirm-password", confirm_password::store);
+
+        // Reachable before two-factor sign-in is set up, so that it can be set up...
+        route.middleware(require_password_confirmation).group(|route| {
+            route.get("/settings/security", security::show);
+            route.post("/settings/two-factor", two_factor::store);
+            route.put("/settings/two-factor", two_factor::update);
+            route.delete("/settings/two-factor", two_factor::destroy);
+            route.post("/settings/recovery-codes", recovery_codes::store);
+        });
+
+        route.middleware(require_two_factor).group(|route| {
+            route.get("/", dashboard::show);
+        });
+    });
+
+    route.fallback(async || laravel::abort(404));
+}
