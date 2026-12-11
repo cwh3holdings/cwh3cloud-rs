@@ -1,6 +1,6 @@
 # Sites are Laravel Rust apps only
 
-This cloud hosts Laravel Rust apps and nothing else. Laravel PHP apps stay on CWH3 Cloud, the PHP version of this project. Supporting both would put PHP-FPM, Composer and Node.js back on a 1 GB server and double the deploy paths to test, for no gain: each new project picks one cloud or the other.
+This cloud hosts Laravel Rust apps and nothing else, not Laravel PHP apps. Supporting both would put PHP-FPM, Composer and Node.js on a 1 GB server and double the deploy paths to test. Laravel PHP apps are better served by hosting built for them.
 
 ## Consequences
 
