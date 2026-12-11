@@ -30,3 +30,15 @@ secrets.yml
 *.swp
 .DS_Store
 Thumbs.db
+
+# Laravel Rust app
+*.log
+.env.backup
+.env.production
+/.cargo/config.local.toml
+/.vite
+/bootstrap/ssr
+/node_modules
+/public/build
+/public/hot
+/storage/framework/sessions/
