@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Keep pinned GitHub Actions current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # Add a "cargo" entry here once the repo has a Cargo.toml.
