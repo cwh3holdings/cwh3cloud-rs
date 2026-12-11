@@ -1,0 +1,47 @@
+# Shared Server setup
+
+`bootstrap.sh` turns a fresh Ubuntu 24.04 server into the Shared Server and installs the Console. It installs Postgres 16, Caddy (from Caddy's own repo, with automatic HTTPS), 2 GB of swap, the `ufw` firewall and automatic security updates. Then it downloads the newest Console Build from this repo's GitHub releases, checks its SHA-256, and runs it as the `console` user under systemd. Nothing is compiled on the server ([ADR-0007](../docs/adr/0007-sites-are-built-in-github-actions.md)).
+
+The script is safe to run again. Each run installs the newest Console Build, runs its migrations and restarts the Console, so for now running it again is also how the Console gets updated. The last 5 Builds are kept in `/home/console/releases`.
+
+## Setting up a new Shared Server
+
+1. In Lightsail, create an instance: Linux/Unix, **OS only → Ubuntu 24.04 LTS**, the $7 plan (1 GB). Attach a static IP to it.
+2. In the instance's **Networking** tab, add a firewall rule for **HTTPS (443)** next to the default SSH and HTTP.
+3. In your DNS (Route 53), add an A record for the Console's domain, such as `console.example.com`, pointing at the static IP.
+4. Connect with SSH and run:
+
+   ```sh
+   curl -fsSL -o bootstrap.sh https://raw.githubusercontent.com/cwh3holdings/cwh3cloud-rs/main/server/bootstrap.sh
+   sudo bash bootstrap.sh --console-domain console.example.com --email you@example.com
+   ```
+
+   The email address is only given to Let's Encrypt for certificate notices.
+5. Create your login. The script prints this command when no user exists yet:
+
+   ```sh
+   cd /home/console/current && sudo -u console ./app users:create "Your Name" you@example.com
+   ```
+
+6. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
+
+If the script reports that the kernel predates a security fix, run `sudo apt-get update && sudo apt-get -y full-upgrade && sudo reboot`.
+
+## What's on the server
+
+```
+/home/console/
+├── current -> releases/<build>   the live Console Build
+├── releases/<build>/             app (the binary), public/, resources/views/, server/
+└── shared/
+    ├── .env                      mode 600, written once by bootstrap, kept across Builds
+    └── storage/                  linked into each Build
+/etc/systemd/system/cwh3-console.service
+/etc/caddy/Caddyfile, /etc/caddy/sites/console.caddy
+```
+
+The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console`.
+
+## Trying the script in a container
+
+`CWH3_CONTAINER_TEST=1` skips swap and the firewall, which a container can't set up. Use it only in a container with systemd running, never on a server.

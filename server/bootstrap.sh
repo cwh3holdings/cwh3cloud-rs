@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# Turns a fresh Ubuntu 24.04 server (Lightsail's image) into the Shared Server and installs the
+# Console on it. Safe to run again: every step checks whether it is already done, and a second
+# run installs the newest Console Build, which is also how the Console is updated for now.
+#
+# Usage, as root:
+#   ./bootstrap.sh --console-domain console.example.com --email you@example.com
+#   ./bootstrap.sh ... --build build-0123456789ab      install a specific Console Build
+#   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
+set -euo pipefail
+
+REPO=cwh3holdings/cwh3cloud-rs
+SWAP_SIZE=2G
+CONSOLE_USER=console
+CONSOLE_HOME=/home/$CONSOLE_USER
+CONSOLE_PORT=8001
+RELEASES_KEPT=5
+# The fix for CVE-2026-98432, a critical remote flaw in the kernel's TCP handling
+# (https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11).
+KERNEL_FIXED=6.8.0-149
+
+CONSOLE_DOMAIN=""
+ACME_EMAIL=""
+BUILD_TAG=""
+BUILD_FILE=""
+
+usage() {
+	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--build TAG | --build-file PATH]" >&2
+	exit 64
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--console-domain) CONSOLE_DOMAIN="${2:-}"; shift 2 ;;
+	--email) ACME_EMAIL="${2:-}"; shift 2 ;;
+	--build) BUILD_TAG="${2:-}"; shift 2 ;;
+	--build-file) BUILD_FILE="${2:-}"; shift 2 ;;
+	-h | --help) usage ;;
+	*) echo "Unknown argument: $1" >&2; usage ;;
+	esac
+done
+[[ -n "$CONSOLE_DOMAIN" && -n "$ACME_EMAIL" ]] || usage
+[[ "$CONSOLE_DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "Not a domain: $CONSOLE_DOMAIN" >&2; exit 64; }
+[[ -z "$BUILD_TAG" || "$BUILD_TAG" =~ ^build-[0-9a-f]{12}$ ]] || { echo "Not a Build tag: $BUILD_TAG" >&2; exit 64; }
+
+log() { printf '\n==> %s\n' "$*"; }
+
+if [[ $EUID -ne 0 ]]; then
+	echo "Run this as root (sudo $0 ...)." >&2
+	exit 1
+fi
+
+# shellcheck disable=SC1091
+. /etc/os-release
+if [[ "${VERSION_ID:-}" != "24.04" ]]; then
+	echo "This script needs Ubuntu 24.04 LTS; this server runs ${PRETTY_NAME:-an unknown OS}." >&2
+	exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+# CWH3_CONTAINER_TEST=1 is only for trying this script in a container, which can't add swap or
+# run a firewall. Never set it on a server.
+CONTAINER_TEST="${CWH3_CONTAINER_TEST:-0}"
+
+log "Setting the timezone to UTC"
+timedatectl set-timezone UTC
+
+log "Adding $SWAP_SIZE of swap"
+# Nothing compiles here (docs/adr/0007); swap is only a safety margin for the 1 GB plan.
+if [[ "$CONTAINER_TEST" == "1" ]]; then
+	echo "Skipped in a container."
+elif ! grep -q '^/swapfile ' /etc/fstab; then
+	if [[ ! -f /swapfile ]]; then
+		fallocate -l "$SWAP_SIZE" /swapfile
+		chmod 600 /swapfile
+		mkswap /swapfile >/dev/null
+	fi
+	echo '/swapfile none swap sw 0 0' >>/etc/fstab
+fi
+if [[ "$CONTAINER_TEST" != "1" ]]; then
+	swapon --show=NAME --noheadings | grep -qx /swapfile || swapon /swapfile
+	echo 'vm.swappiness=10' >/etc/sysctl.d/90-cwh3-swap.conf
+	sysctl -q -p /etc/sysctl.d/90-cwh3-swap.conf
+fi
+
+log "Installing packages"
+caddy_keyring=/usr/share/keyrings/caddy-stable-archive-keyring.gpg
+# A run that failed while adding Caddy's repo would otherwise break every apt-get update...
+if [[ -f /etc/apt/sources.list.d/caddy-stable.list ]] && ! gpg --show-keys "$caddy_keyring" >/dev/null 2>&1; then
+	rm -f /etc/apt/sources.list.d/caddy-stable.list "$caddy_keyring"
+fi
+apt-get update -q
+apt-get install -y -q ca-certificates curl gnupg jq sudo openssl ufw unattended-upgrades postgresql
+
+log "Installing Caddy"
+if ! gpg --show-keys "$caddy_keyring" >/dev/null 2>&1; then
+	# Written to a temporary file first, so a failed download can't leave an empty keyring behind...
+	curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor >"$caddy_keyring.tmp"
+	install -m 0644 "$caddy_keyring.tmp" "$caddy_keyring"
+	rm -f "$caddy_keyring.tmp"
+fi
+curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt >/etc/apt/sources.list.d/caddy-stable.list
+apt-get update -q
+apt-get install -y -q caddy
+
+log "Configuring the firewall"
+if [[ "$CONTAINER_TEST" == "1" ]]; then
+	echo "Skipped in a container."
+else
+	ufw allow OpenSSH >/dev/null
+	ufw allow 80/tcp >/dev/null
+	ufw allow 443/tcp >/dev/null
+	ufw allow 443/udp >/dev/null
+	ufw --force enable >/dev/null
+fi
+
+log "Enabling automatic security updates"
+cat >/etc/apt/apt.conf.d/52cwh3-unattended-upgrades <<'UU'
+Unattended-Upgrade::Origins-Pattern {
+	"site=dl.cloudsmith.io,label=caddy-stable";
+};
+UU
+cat >/etc/apt/apt.conf.d/20auto-upgrades <<'UU'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+UU
+systemctl enable --now unattended-upgrades >/dev/null
+
+log "Starting Postgres"
+systemctl enable --now postgresql >/dev/null
+for _ in $(seq 1 30); do
+	pg_isready -q && break
+	sleep 1
+done
+pg_isready -q || { echo "Postgres didn't start. See: journalctl -u postgresql" >&2; exit 1; }
+
+log "Creating the Console's user and database"
+if ! id "$CONSOLE_USER" >/dev/null 2>&1; then
+	useradd --create-home --home-dir "$CONSOLE_HOME" --shell /usr/sbin/nologin "$CONSOLE_USER"
+fi
+chmod 750 "$CONSOLE_HOME"
+install -d -o "$CONSOLE_USER" -g "$CONSOLE_USER" -m 750 \
+	"$CONSOLE_HOME/releases" "$CONSOLE_HOME/shared" \
+	"$CONSOLE_HOME/shared/storage" "$CONSOLE_HOME/shared/storage/app" "$CONSOLE_HOME/shared/storage/logs"
+# The Console connects over Postgres' Unix socket with peer authentication: no password exists.
+if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$CONSOLE_USER'" | grep -q 1; then
+	sudo -u postgres createuser "$CONSOLE_USER"
+fi
+if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$CONSOLE_USER'" | grep -q 1; then
+	sudo -u postgres createdb --owner "$CONSOLE_USER" "$CONSOLE_USER"
+fi
+
+log "Downloading the Console Build"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [[ -n "$BUILD_FILE" ]]; then
+	cp "$BUILD_FILE" "$work/console-build.tar.gz"
+	BUILD_TAG="local-$(date -u +%Y%m%d%H%M%S)"
+else
+	if [[ -z "$BUILD_TAG" ]]; then
+		BUILD_TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=20" |
+			jq -r '[.[] | select(.tag_name | test("^build-[0-9a-f]{12}$"))][0].tag_name // empty')
+		[[ -n "$BUILD_TAG" ]] || { echo "No Console Build found on GitHub yet." >&2; exit 1; }
+	fi
+	base="https://github.com/$REPO/releases/download/$BUILD_TAG"
+	curl -fsSL -o "$work/console-build.tar.gz" "$base/console-build.tar.gz"
+	curl -fsSL -o "$work/console-build.tar.gz.sha256" "$base/console-build.tar.gz.sha256"
+	(cd "$work" && sha256sum --check --quiet console-build.tar.gz.sha256)
+fi
+echo "Build: $BUILD_TAG"
+
+release="$CONSOLE_HOME/releases/$BUILD_TAG"
+if [[ ! -x "$release/app" ]]; then
+	rm -rf "$release" "$release.tmp"
+	mkdir -p "$release.tmp"
+	tar -xzf "$work/console-build.tar.gz" -C "$release.tmp" --no-same-owner
+	[[ -x "$release.tmp/app" ]] || { echo "The Build has no app binary." >&2; exit 1; }
+	chown -R "$CONSOLE_USER:$CONSOLE_USER" "$release.tmp"
+	chmod 750 "$release.tmp"
+	mv "$release.tmp" "$release"
+fi
+ln -sfn "$CONSOLE_HOME/shared/storage" "$release/storage"
+ln -sfn "$CONSOLE_HOME/shared/.env" "$release/.env"
+
+log "Writing the Console's .env"
+env_file="$CONSOLE_HOME/shared/.env"
+if [[ ! -f "$env_file" ]]; then
+	app_key=$(cd "$release" && sudo -u "$CONSOLE_USER" ./app key:generate --show | tail -n 1)
+	[[ "$app_key" == base64:* ]] || { echo "Couldn't generate APP_KEY." >&2; exit 1; }
+	install -o "$CONSOLE_USER" -g "$CONSOLE_USER" -m 600 /dev/null "$env_file"
+	cat >"$env_file" <<EOF
+APP_NAME="CWH3 Cloud"
+APP_ENV=production
+APP_DEBUG=false
+APP_KEY=$app_key
+APP_URL=https://$CONSOLE_DOMAIN
+
+SERVER_HOST=127.0.0.1
+SERVER_PORT=$CONSOLE_PORT
+
+LOG_CHANNEL=stderr
+LOG_LEVEL=info
+
+DB_CONNECTION=postgres
+DATABASE_URL=postgres://$CONSOLE_USER@%2Fvar%2Frun%2Fpostgresql/$CONSOLE_USER
+
+SESSION_DRIVER=database
+SESSION_ENCRYPT=true
+CACHE_STORE=database
+QUEUE_CONNECTION=database
+MAIL_MAILER=log
+EOF
+fi
+
+log "Running migrations"
+(cd "$release" && sudo -u "$CONSOLE_USER" ./app migrate --force)
+
+log "Installing the Console service"
+cat >/etc/systemd/system/cwh3-console.service <<EOF
+[Unit]
+Description=CWH3 Cloud Console
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+User=$CONSOLE_USER
+Group=$CONSOLE_USER
+WorkingDirectory=$CONSOLE_HOME/current
+ExecStart=$CONSOLE_HOME/current/app
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=25
+MemoryMax=256M
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+ln -sfn "$release" "$CONSOLE_HOME/current"
+systemctl enable cwh3-console >/dev/null
+systemctl restart cwh3-console
+
+for _ in $(seq 1 30); do
+	curl -fs -o /dev/null "http://127.0.0.1:$CONSOLE_PORT/up" && break
+	sleep 1
+done
+curl -fs -o /dev/null "http://127.0.0.1:$CONSOLE_PORT/up" ||
+	{ echo "The Console didn't answer on /up. See: journalctl -u cwh3-console" >&2; exit 1; }
+
+log "Removing old Console Builds"
+# shellcheck disable=SC2012
+ls -1t "$CONSOLE_HOME/releases" | tail -n "+$((RELEASES_KEPT + 1))" | while read -r old; do
+	[[ "$CONSOLE_HOME/releases/$old" == "$(readlink -f "$CONSOLE_HOME/current")" ]] && continue
+	rm -rf "${CONSOLE_HOME:?}/releases/$old"
+done
+
+log "Configuring Caddy"
+mkdir -p /etc/caddy/sites
+cat >/etc/caddy/Caddyfile <<EOF
+{
+	email $ACME_EMAIL
+}
+
+import /etc/caddy/sites/*.caddy
+EOF
+cat >/etc/caddy/sites/console.caddy <<EOF
+$CONSOLE_DOMAIN {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	reverse_proxy 127.0.0.1:$CONSOLE_PORT
+}
+EOF
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+systemctl enable caddy >/dev/null
+systemctl reload-or-restart caddy
+
+log "Checking the kernel"
+running=$(uname -r)
+if dpkg --compare-versions "${running%-*}" lt "$KERNEL_FIXED"; then
+	echo "The running kernel ($running) predates the fix for CVE-2026-98432 ($KERNEL_FIXED)."
+	echo "Run: apt-get update && apt-get -y full-upgrade && reboot"
+fi
+
+has_user=$(sudo -u "$CONSOLE_USER" psql -tAc "SELECT count(*) FROM users" "$CONSOLE_USER")
+log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
+if [[ "$has_user" == "0" ]]; then
+	echo "Create your login with:"
+	echo "  cd $CONSOLE_HOME/current && sudo -u $CONSOLE_USER ./app users:create \"Your Name\" you@example.com"
+fi
