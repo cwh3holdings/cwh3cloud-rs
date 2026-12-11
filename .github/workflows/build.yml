@@ -1,0 +1,77 @@
+# Builds the Console for the Shared Server on every push to main, and attaches the Build to a
+# GitHub release that bootstrap and Server Updates download. The Shared Server never compiles
+# anything (docs/adr/0007). Sites will use a copy of this workflow.
+name: Build
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: build-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    build:
+        name: Build
+        # Same Ubuntu release as the Shared Server, so the binary links against the same glibc...
+        runs-on: ubuntu-24.04
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: Install cargo-audit
+              uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-audit
+
+            - name: Audit Rust dependencies
+              run: cargo audit --deny warnings
+
+            - name: Build frontend
+              run: npm ci && npm run build
+
+            - name: Build binary
+              run: cargo build --release --locked
+
+            - name: Package the Build
+              run: |
+                  binary=$(cargo metadata --no-deps --format-version 1 \
+                      | jq -r '[.packages[0].targets[] | select(.kind[] == "bin")][0].name')
+                  mkdir -p build/resources
+                  cp "target/release/$binary" build/app
+                  cp -r public build/public
+                  cp -r resources/views build/resources/views
+                  cp -r server build/server
+                  if find build \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) | grep -q .; then
+                      echo "The Build contains an .env file or a key. Refusing to publish it." >&2
+                      exit 1
+                  fi
+                  printf '{"commit":"%s","built_at":"%s"}\n' "$GITHUB_SHA" "$(date -u +%FT%TZ)" > build/build.json
+                  tar -czf console-build.tar.gz -C build .
+                  sha256sum console-build.tar.gz > console-build.tar.gz.sha256
+
+            - name: Publish the Build as a release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  tag="build-${GITHUB_SHA::12}"
+                  gh release create "$tag" console-build.tar.gz console-build.tar.gz.sha256 \
+                      --target "$GITHUB_SHA" --title "Console build ${GITHUB_SHA::12}" \
+                      --notes "Built from $GITHUB_SHA." --prerelease
