@@ -92,6 +92,18 @@ fi
 apt-get update -q
 apt-get install -y -q ca-certificates curl gnupg jq sudo openssl ufw unattended-upgrades postgresql
 
+log "Checking for PHP"
+# Sites are Laravel Rust only (ADR 0008), so nothing here needs PHP. An image or an earlier setup
+# may have left it installed, and an out-of-date PHP is a security hole, so bring it up to date.
+mapfile -t php_packages < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*' 2>/dev/null | awk '$1 == "ii" { print $2 }')
+if ((${#php_packages[@]} == 0)); then
+	echo "PHP is not installed."
+else
+	echo "Upgrading ${#php_packages[@]} PHP packages: ${php_packages[*]}"
+	apt-get install -y -q --only-upgrade "${php_packages[@]}"
+	echo "Nothing on this server uses PHP. To remove it: apt-get purge 'php*' && apt-get autoremove"
+fi
+
 log "Installing Caddy"
 if ! gpg --show-keys "$caddy_keyring" >/dev/null 2>&1; then
 	# Written to a temporary file first, so a failed download can't leave an empty keyring behind...
