@@ -1,5 +1,15 @@
 # Contributing
 
+CWH3 Cloud is open source so you can read it, download it and run it yourself, but
+it is early and **not accepting outside contributions yet**. Pull requests are limited
+to collaborators. You are welcome to fork it under the [MIT license](LICENSE).
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
+The rest of this file is for collaborators.
+
+## Never commit secrets
+
 This repository is **public**. Never commit secrets: API keys, tokens, passwords,
 `.env` files, private keys, server hostnames or IP addresses, or personal email
 addresses. Put documented defaults in `.env.example` with placeholder values.
