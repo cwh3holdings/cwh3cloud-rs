@@ -40,6 +40,14 @@ while [[ $# -gt 0 ]]; do
 	*) echo "Unknown argument: $1" >&2; usage ;;
 	esac
 done
+# Answers from the first run are kept here, so updates never ask again.
+CONSOLE_CONF=/etc/cwh3/console.conf
+if [[ -r "$CONSOLE_CONF" ]]; then
+	saved_domain=$(sed -n 's/^CONSOLE_DOMAIN=//p' "$CONSOLE_CONF")
+	saved_email=$(sed -n 's/^ACME_EMAIL=//p' "$CONSOLE_CONF")
+	CONSOLE_DOMAIN="${CONSOLE_DOMAIN:-$saved_domain}"
+	ACME_EMAIL="${ACME_EMAIL:-$saved_email}"
+fi
 # Run from a terminal, the script asks for anything it wasn't given.
 if [[ -t 0 ]]; then
 	[[ -n "$CONSOLE_DOMAIN" ]] || read -rp "Console domain (such as console.example.com): " CONSOLE_DOMAIN
@@ -63,6 +71,10 @@ if [[ "${VERSION_ID:-}" != "24.04" ]]; then
 	echo "This script needs Ubuntu 24.04 LTS; this server runs ${PRETTY_NAME:-an unknown OS}." >&2
 	exit 1
 fi
+
+install -d -m 755 /etc/cwh3
+printf 'CONSOLE_DOMAIN=%s\nACME_EMAIL=%s\n' "$CONSOLE_DOMAIN" "$ACME_EMAIL" >"$CONSOLE_CONF"
+chmod 600 "$CONSOLE_CONF"
 
 export DEBIAN_FRONTEND=noninteractive
 # CWH3_CONTAINER_TEST=1 is only for trying this script in a container, which can't add swap or
@@ -320,6 +332,20 @@ install -m 644 "$release"/server/lib/*.sh /opt/cwh3/lib/
 install -m 440 "$release/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-console.new
 visudo -cqf /etc/sudoers.d/cwh3-console.new || { echo "The sudoers rules in the Build are invalid." >&2; exit 1; }
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
+
+log "Installing cwh3-update"
+# Updating the server is one command: it runs the newest copy of this script with the saved answers.
+cat >/usr/local/sbin/cwh3-update <<EOF
+#!/usr/bin/env bash
+# Updates the Shared Server and the Console to the newest Build. Run: sudo cwh3-update
+set -euo pipefail
+[[ \$EUID -eq 0 ]] || { echo "Run: sudo cwh3-update" >&2; exit 1; }
+script=\$(mktemp)
+trap 'rm -f "\$script"' EXIT
+curl -fsSL -o "\$script" https://raw.githubusercontent.com/$REPO/main/server/bootstrap.sh
+bash "\$script" "\$@"
+EOF
+chmod 755 /usr/local/sbin/cwh3-update
 
 log "Installing the Console service"
 cat >/etc/systemd/system/cwh3-console.service <<EOF
