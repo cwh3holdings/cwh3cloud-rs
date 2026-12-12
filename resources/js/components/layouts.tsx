@@ -1,4 +1,4 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form, Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 export function AuthLayout({
@@ -22,6 +22,21 @@ export function AuthLayout({
     );
 }
 
+function NavLink({ href, children }: { href: string; children: ReactNode }) {
+    const { url } = usePage();
+    const isCurrent = href === '/' ? url === '/' : url.startsWith(href);
+
+    return (
+        <Link
+            href={href}
+            aria-current={isCurrent ? 'page' : undefined}
+            className={isCurrent ? 'font-medium text-zinc-900' : 'text-zinc-600 hover:text-zinc-900'}
+        >
+            {children}
+        </Link>
+    );
+}
+
 export function AppLayout({ title, children }: { title: string; children: ReactNode }) {
     return (
         <div className="min-h-screen bg-zinc-50">
@@ -30,9 +45,8 @@ export function AppLayout({ title, children }: { title: string; children: ReactN
                     <Link href="/" className="font-semibold text-zinc-900">
                         CWH3 Cloud
                     </Link>
-                    <Link href="/settings/security" className="text-zinc-600 hover:text-zinc-900">
-                        Security
-                    </Link>
+                    <NavLink href="/">Dashboard</NavLink>
+                    <NavLink href="/settings/security">Security</NavLink>
                     <Form action="/logout" method="post" className="ml-auto">
                         <button type="submit" className="text-zinc-600 hover:text-zinc-900">
                             Log out
