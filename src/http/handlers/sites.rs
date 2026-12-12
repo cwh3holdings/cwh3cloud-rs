@@ -130,7 +130,13 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "sites/Show",
-        props! { site, deployments => rows, is_busy, server_ip => shared_server::public_ipv4().await },
+        props! {
+            response_ms => shared_server::site_response_ms(site.port).await,
+            site,
+            deployments => rows,
+            is_busy,
+            server_ip => shared_server::public_ipv4().await,
+        },
     ))
 }
 

@@ -21,11 +21,13 @@ pub struct ServerHealth {
     pub memory: Option<Usage>,
     pub disk: Option<Usage>,
     pub load: Option<f64>,
+    pub cpus: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ServiceHealth {
     pub name: &'static str,
+    pub unit: &'static str,
     pub running: bool,
 }
 
@@ -40,6 +42,7 @@ pub async fn health() -> ServerHealth {
     for (name, unit) in SERVICES {
         services.push(ServiceHealth {
             name,
+            unit,
             running: is_active(unit).await,
         });
     }
@@ -51,6 +54,7 @@ pub async fn health() -> ServerHealth {
         memory: read("/proc/meminfo").await.as_deref().and_then(parse_meminfo),
         disk: disk_usage().await,
         load: read("/proc/loadavg").await.as_deref().and_then(parse_loadavg),
+        cpus: std::thread::available_parallelism().ok().map(usize::from),
     }
 }
 

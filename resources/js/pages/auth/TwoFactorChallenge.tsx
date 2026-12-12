@@ -10,14 +10,14 @@ export default function TwoFactorChallenge() {
 
     return (
         <AuthLayout
-            title="Two-factor sign-in"
+            title={usingRecoveryCode ? 'Recovery code' : 'Authentication code'}
             description={
                 usingRecoveryCode
-                    ? 'Enter one of your recovery codes. Each one works once.'
-                    : 'Enter the 6-digit code from your authenticator app.'
+                    ? 'Please confirm access to your account by entering one of your emergency recovery codes.'
+                    : 'Enter the authentication code provided by your authenticator application.'
             }
         >
-            <Form action="/two-factor-challenge" method="post" className="grid gap-4">
+            <Form action="/two-factor-challenge" method="post" className="flex flex-col gap-6">
                 {({ errors, processing }) => (
                     <>
                         {usingRecoveryCode ? (
@@ -46,14 +46,16 @@ export default function TwoFactorChallenge() {
                     </>
                 )}
             </Form>
-            <Button
-                type="button"
-                variant="link"
-                onClick={() => setUsingRecoveryCode(!usingRecoveryCode)}
-                className="mt-2 w-full"
-            >
-                {usingRecoveryCode ? 'Use an authenticator code' : 'Use a recovery code'}
-            </Button>
+            <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+                <span className="opacity-50">or you can </span>
+                <button
+                    type="button"
+                    onClick={() => setUsingRecoveryCode(!usingRecoveryCode)}
+                    className="cursor-pointer font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
+                >
+                    {usingRecoveryCode ? 'login using an authentication code' : 'login using a recovery code'}
+                </button>
+            </p>
         </AuthLayout>
     );
 }

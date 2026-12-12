@@ -4,21 +4,23 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 /**
- * A labelled input with its validation error, built from shadcn/ui's Label and Input.
+ * A labelled input with its description and validation error, laid out like the Console's other forms.
  */
 export function FormField({
     label,
     error,
-    hint,
+    description,
     name,
     ...input
-}: { label: string; error?: string; hint?: string; name: string } & ComponentProps<typeof Input>) {
+}: { label: string; error?: string; description?: string; name: string } & ComponentProps<typeof Input>) {
     return (
         <div className="grid gap-2">
-            <Label htmlFor={name}>{label}</Label>
+            <Label htmlFor={name} className="leading-tight">
+                {label}
+            </Label>
+            {description && <p className="text-sm text-zinc-500 dark:text-white/60">{description}</p>}
             <Input id={name} name={name} aria-invalid={error ? true : undefined} {...input} />
-            {hint && !error && <p className="text-sm text-muted-foreground">{hint}</p>}
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && <p className="text-sm font-medium text-red-500 dark:text-red-400">{error}</p>}
         </div>
     );
 }
