@@ -7,9 +7,9 @@ The script is safe to run again. Each run installs the newest Console Build, run
 ## Setting up a new Shared Server
 
 1. In Lightsail, create an instance: Linux/Unix, **OS only → Ubuntu 24.04 LTS**, the $7 plan (1 GB). Attach a static IP to it.
-2. In the instance's **Networking** tab, add a firewall rule for **HTTPS (443)** next to the default SSH and HTTP.
+2. In the instance's **Networking** tab, keep **HTTP (80)** and add **HTTPS (443)**, both open to any address. For SSH (22), **Lightsail browser SSH only** is the safest choice if you connect from the Lightsail console; leave it open to any address, or to your own IP, if you use your own SSH client.
 3. In your DNS (Route 53), add an A record for the Console's domain, such as `console.example.com`, pointing at the static IP.
-4. Connect with SSH and run:
+4. Connect with the browser SSH button in Lightsail (or your own SSH client as `ubuntu`) and run:
 
    ```sh
    curl -fsSL -o bootstrap.sh https://raw.githubusercontent.com/cwh3holdings/cwh3cloud-rs/main/server/bootstrap.sh
@@ -27,7 +27,7 @@ The script is safe to run again. Each run installs the newest Console Build, run
 
 When the updates include a new kernel (a fresh Lightsail image usually needs one, such as the fix for CVE-2026-98432), the script reboots the server one minute after it finishes, which closes your SSH session. Everything starts again on its own; connect again to run step 5. Pass `--no-reboot` to reboot yourself later.
 
-If your SSH user has no key in `~/.ssh/authorized_keys`, the script leaves password logins on and prints a warning.
+The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu` with a certificate trusted through `/etc/ssh/lightsail_instance_ca.pub`, which key-only logins allow, and the script checks this before applying the settings. If your SSH user has no key in `~/.ssh/authorized_keys`, the script leaves password logins on and prints a warning.
 
 ## What's on the server
 

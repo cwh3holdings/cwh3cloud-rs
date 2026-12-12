@@ -156,10 +156,18 @@ AllowAgentForwarding no
 MaxAuthTries 3
 LoginGraceTime 30
 SSH
-	mkdir -p /run/sshd
+	install -d -m 755 -o root -g root /run/sshd
 	if ! sshd -t; then
 		rm -f /etc/ssh/sshd_config.d/50-cwh3.conf
 		echo "The SSH settings failed sshd's check, so they were removed." >&2
+		exit 1
+	fi
+	# Lightsail's browser SSH signs in with a certificate trusted through this CA key. The settings
+	# above leave certificate logins on; this makes sure of it before sshd picks them up.
+	lightsail_ca=/etc/ssh/lightsail_instance_ca.pub
+	if [[ -f "$lightsail_ca" ]] && ! sshd -T 2>/dev/null | grep -qi "^trustedusercakeys $lightsail_ca"; then
+		rm -f /etc/ssh/sshd_config.d/50-cwh3.conf
+		echo "The SSH settings would have turned off Lightsail's browser SSH, so they were removed." >&2
 		exit 1
 	fi
 	systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
