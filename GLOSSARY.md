@@ -1,6 +1,6 @@
 # CWH3 Cloud (Rust)
 
-A small, cheap cloud that hosts many low-traffic [Laravel Rust](https://laravel.com/rust) apps on one server, and the Console that manages them. It is the Rust counterpart of CWH3 Cloud, which hosts Laravel PHP apps.
+A small, cheap cloud that hosts many low-traffic [Laravel Rust](https://laravel.com/rust) apps on one server, and the Console that manages them.
 
 ## Language
 
