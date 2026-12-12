@@ -1,4 +1,4 @@
-import { Form, usePage } from '@inertiajs/react';
+import { Form, Link, usePage } from '@inertiajs/react';
 
 import { AppLayout } from '@/components/layouts';
 import { Button, Card, Field } from '@/components/ui';
@@ -26,6 +26,12 @@ export default function Security({ twoFactorEnabled, setupSecret, setupQrCode, r
                                 <li key={String(code)}>{String(code)}</li>
                             ))}
                         </ul>
+                        <Link
+                            href="/"
+                            className="mt-4 inline-block rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700"
+                        >
+                            I've saved them, continue
+                        </Link>
                     </div>
                 )}
 
