@@ -4,7 +4,7 @@ The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../
 
 ## Hosting
 - One **Shared Server**: Lightsail $7/mo plan (1 GB RAM, 40 GB SSD), Ubuntu 24.04 LTS, upgradable later. ([ADR-0001](adr/0001-all-sites-share-one-lightsail-server.md))
-- Caddy routes every Domain by hostname with automatic HTTPS, and proxies to each Site over a Unix socket. No load balancers.
+- Caddy routes every Domain by hostname with automatic HTTPS, and proxies to each Site on its own local port (from 8101). Laravel Rust only listens on TCP. No load balancers.
 - Each Site: its own Linux user, its own systemd service running its binary, and its own `.env`. ([ADR-0008](adr/0008-sites-are-laravel-rust-only.md))
 - Postgres 16 on the Shared Server, one database and role per Site, nightly `pg_dump` to S3. ([ADR-0002](adr/0002-postgres-on-the-shared-server.md))
 - Cache and sessions use Laravel's database driver. No Redis.
@@ -31,10 +31,13 @@ The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../
 ├── shared/
 │   ├── .env               mode 600, written once by the Console, edited only through it
 │   └── storage/           linked into each Release, kept across Deployments
-└── run/app.sock           the socket Caddy proxies to
+/etc/cwh3/sites/<site>.conf  the Site's port and main Domain
+/etc/caddy/sites/<site>.caddy
 ```
 
-The Site's service runs `current/<binary>` as the Site's user with `APP_BASE_PATH` set to `current`, a memory limit, and `Restart=on-failure`.
+The Site's service `cwh3-site-<site>` runs `current/app` as the Site's user on `127.0.0.1:<port>`, with `APP_BASE_PATH` set to `current`, a 192 MB memory limit, and `Restart=on-failure`. It can read its home but only write to `shared/storage`.
+
+Built so far (server side only): `cwh3-site-create`, `cwh3-site-deploy` and `cwh3-site-revert` in `server/bin`, installed by bootstrap into `/opt/cwh3/bin`. The Console calls them through `sudo` and runs its jobs in the `cwh3-console-worker` service.
 
 ## Creating a Site
 Always created: Linux user, folders, systemd service, Postgres database and role, `.env` (with a fresh `APP_KEY` and `DATABASE_URL`), scoped IAM user, Domain (Route 53 record and Caddy entry). Domains can be added or removed later. Each one either serves the Site or redirects to its main Domain with a 308.

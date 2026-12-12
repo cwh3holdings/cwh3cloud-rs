@@ -38,11 +38,21 @@ The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu`
 └── shared/
     ├── .env                      mode 600, written once by bootstrap, kept across Builds
     └── storage/                  linked into each Build
-/etc/systemd/system/cwh3-console.service
+/etc/systemd/system/cwh3-console.service, cwh3-console-worker.service
+/opt/cwh3/bin/cwh3-site-*         root scripts the Console may run through sudo
+/etc/sudoers.d/cwh3-console       allows only those scripts
 /etc/caddy/Caddyfile, /etc/caddy/sites/console.caddy
 ```
 
-The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console`.
+The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console` and `journalctl -u cwh3-console-worker` for background jobs such as Deployments.
+
+Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and its own Caddy file. You can run the scripts by hand as root:
+
+```
+sudo /opt/cwh3/bin/cwh3-site-create demo demo.example.com
+sudo /opt/cwh3/bin/cwh3-site-deploy demo < build.tar.gz
+sudo /opt/cwh3/bin/cwh3-site-revert demo <release>
+```
 
 ## Trying the script in a container
 

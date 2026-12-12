@@ -1,0 +1,5 @@
+# The Console runs as the unprivileged user "console" and may run only these
+# scripts as root (docs/adr/0006). Each script checks its own arguments, so add
+# a script here only if it is safe to run with any arguments.
+# Installed by bootstrap.sh into /etc/sudoers.d/cwh3-console.
+console ALL=(root) NOPASSWD: /opt/cwh3/bin/cwh3-site-create, /opt/cwh3/bin/cwh3-site-deploy, /opt/cwh3/bin/cwh3-site-revert
