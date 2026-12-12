@@ -5,7 +5,9 @@ use laravel::prelude::*;
 use laravel::process;
 use laravel::validation::invalid;
 
-use crate::models::Site;
+use serde::Serialize;
+
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site};
 use crate::support::shared_server;
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
@@ -80,11 +82,56 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
     Ok(redirect!(show, &site))
 }
 
-pub async fn show(site: Site) -> Page {
-    inertia::render(
+/// The Shared Server keeps this many Releases of each Site, so only they can be reverted to.
+const RELEASES_KEPT: usize = 5;
+
+#[derive(Serialize)]
+struct DeploymentRow {
+    #[serde(flatten)]
+    deployment: Deployment,
+    can_revert: bool,
+}
+
+pub async fn show(site: Site) -> laravel::Result<Page> {
+    let deployments = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .order_by(Deployment::id.desc())
+        .limit(20)
+        .get()
+        .await?;
+
+    let mut kept_releases: Vec<&str> = Vec::new();
+    for release in deployments
+        .iter()
+        .filter(|deployment| {
+            deployment.kind == DeploymentKind::Deploy && deployment.status == DeploymentStatus::Succeeded
+        })
+        .filter_map(|deployment| deployment.release.as_deref())
+    {
+        if kept_releases.len() < RELEASES_KEPT && !kept_releases.contains(&release) {
+            kept_releases.push(release);
+        }
+    }
+    let rows: Vec<DeploymentRow> = deployments
+        .iter()
+        .map(|deployment| {
+            let release = deployment.release.as_deref();
+            let can_revert = deployment.kind == DeploymentKind::Deploy
+                && deployment.status == DeploymentStatus::Succeeded
+                && release.is_some_and(|release| kept_releases.contains(&release))
+                && release != site.live_release.as_deref();
+            DeploymentRow {
+                deployment: deployment.clone(),
+                can_revert,
+            }
+        })
+        .collect();
+    let is_busy = deployments.iter().any(|deployment| !deployment.is_finished());
+
+    Ok(inertia::render(
         "sites/Show",
-        props! { site, server_ip => shared_server::public_ipv4().await },
-    )
+        props! { site, deployments => rows, is_busy, server_ip => shared_server::public_ipv4().await },
+    ))
 }
 
 /// `cwh3-site-create` ends its output with `port=8101`.

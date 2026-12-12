@@ -1,0 +1,154 @@
+use app::jobs::RunDeployment;
+use app::models::{Deployment, DeploymentKind, DeploymentStatus, Site, User};
+use laravel::http::client;
+use laravel::model::create;
+use laravel::process;
+use laravel::queue;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+const DOWNLOADS: &str = "https://github.com/example/demo/releases/download/build-bbbbbbbbbbbb";
+
+fn releases() -> serde_json::Value {
+    json!([{
+        "tag_name": "build-bbbbbbbbbbbb",
+        "published_at": "2026-12-12T09:00:00Z",
+        "assets": [
+            { "name": "site-build.tar.gz", "browser_download_url": format!("{DOWNLOADS}/site-build.tar.gz") },
+            { "name": "site-build.tar.gz.sha256", "browser_download_url": format!("{DOWNLOADS}/site-build.tar.gz.sha256") },
+        ],
+    }])
+}
+
+async fn demo_site() -> laravel::Result<Site> {
+    create!(Site {
+        name: "demo",
+        repository: "example/demo",
+        domain: "demo.example.com",
+        port: 8101
+    })
+    .await
+}
+
+#[laravel::test]
+async fn deploying_installs_the_newest_build(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = demo_site().await?;
+    let digest = "a".repeat(64);
+    let _http = client::fake()
+        .with("api.github.com/repos/example/demo/releases*", releases())
+        .with("site-build.tar.gz.sha256", format!("{digest}  site-build.tar.gz\n"))
+        .with("site-build.tar.gz", "the build");
+    let processes = process::fake().with("sha256sum", format!("{digest}  -\n")).with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-deploy demo",
+        "Running migrations\nrelease=20261212230000-bbbbbbbbbbbb\n",
+    );
+
+    app.post("/sites/demo/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-deploy demo");
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.live_release.as_deref(), Some("20261212230000-bbbbbbbbbbbb"));
+    assert_eq!(site.live_commit.as_deref(), Some("bbbbbbbbbbbb"));
+    let deployment = Deployment::query().first_or_fail().await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert_eq!(deployment.build_tag.as_deref(), Some("build-bbbbbbbbbbbb"));
+    assert!(deployment.output.unwrap_or_default().contains("Running migrations"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_build_that_fails_its_checksum_is_not_installed(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = demo_site().await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/example/demo/releases*", releases())
+        .with(
+            "site-build.tar.gz.sha256",
+            format!("{}  site-build.tar.gz\n", "a".repeat(64)),
+        )
+        .with("site-build.tar.gz", "the build");
+    let processes = process::fake().with("sha256sum", format!("{}  -\n", "b".repeat(64)));
+
+    app.post("/sites/demo/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    processes.assert_not_ran("sudo *");
+    assert_eq!(Site::find_or_fail(site.id).await?.live_release, None);
+    let deployment = Deployment::query().first_or_fail().await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let output = deployment.output.unwrap_or_default();
+    assert!(output.contains("doesn't match its checksum"), "{output}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn reverting_switches_back_to_an_earlier_release(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = create!(Site {
+        name: "demo",
+        repository: "example/demo",
+        domain: "demo.example.com",
+        port: 8101,
+        live_release: Some("20261212230000-bbbbbbbbbbbb"),
+    })
+    .await?;
+    let earlier = create!(Deployment {
+        site_id: site.id,
+        kind: DeploymentKind::Deploy,
+        status: DeploymentStatus::Succeeded,
+        release: Some("20261212220000-aaaaaaaaaaaa"),
+    })
+    .await?;
+    let processes = process::fake().with("sudo *", "Reverted\n");
+
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("deployments.0.can_revert", true);
+
+    app.post(format!("/sites/demo/deployments/{}/revert", earlier.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-revert demo 20261212220000-aaaaaaaaaaaa");
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.live_release.as_deref(), Some("20261212220000-aaaaaaaaaaaa"));
+    assert_eq!(site.live_commit.as_deref(), Some("aaaaaaaaaaaa"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_one_deployment_runs_at_a_time(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = demo_site().await?;
+    create!(Deployment {
+        site_id: site.id,
+        kind: DeploymentKind::Deploy,
+        status: DeploymentStatus::Running
+    })
+    .await?;
+    let queue = queue::fake();
+
+    app.post("/sites/demo/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    queue.assert_not_pushed::<RunDeployment>();
+    assert_eq!(Deployment::query().count().await?, 1);
+
+    Ok(())
+}

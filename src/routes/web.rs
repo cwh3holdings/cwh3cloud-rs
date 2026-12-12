@@ -3,7 +3,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{recovery_codes, security, two_factor};
-use crate::http::handlers::{dashboard, server_restart, sites};
+use crate::http::handlers::{dashboard, deployments, server_restart, sites};
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
 pub fn routes(route: &mut Router) {
@@ -34,6 +34,8 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/create", sites::create);
             route.post("/sites", sites::store);
             route.get("/sites/{site}", sites::show);
+            route.post("/sites/{site}/deployments", deployments::store);
+            route.post("/sites/{site}/deployments/{deployment}/revert", deployments::revert);
         });
     });
 
