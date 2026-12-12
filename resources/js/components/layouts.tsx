@@ -1,9 +1,12 @@
-import { Form, Link, usePage } from '@inertiajs/react';
+import { usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-import { Button } from '@/components/ui/button';
+import { AppSidebar } from '@/components/app-sidebar';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { cn } from '@/lib/utils';
+import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import type { SharedProps } from '@/types/shared';
 
 export function AuthLayout({
     title,
@@ -30,45 +33,39 @@ export function AuthLayout({
     );
 }
 
-function NavLink({ href, children }: { href: string; children: ReactNode }) {
-    const { url } = usePage();
-    const isCurrent = href === '/' ? url === '/' : url.startsWith(href);
+export function AppLayout({
+    title,
+    description,
+    children,
+}: {
+    title: string;
+    description?: string;
+    children: ReactNode;
+}) {
+    const { status } = usePage<SharedProps>().props;
 
     return (
-        <Link
-            href={href}
-            aria-current={isCurrent ? 'page' : undefined}
-            className={cn(
-                'text-sm transition-colors hover:text-foreground',
-                isCurrent ? 'font-medium text-foreground' : 'text-muted-foreground',
-            )}
-        >
-            {children}
-        </Link>
-    );
-}
-
-export function AppLayout({ title, children }: { title: string; children: ReactNode }) {
-    return (
-        <div className="min-h-screen bg-muted">
-            <header className="border-b bg-background">
-                <nav className="mx-auto flex h-14 max-w-5xl items-center gap-6 px-6">
-                    <Link href="/" className="font-semibold">
-                        CWH3 Cloud
-                    </Link>
-                    <NavLink href="/">Dashboard</NavLink>
-                    <NavLink href="/settings/security">Security</NavLink>
-                    <Form action="/logout" method="post" className="ml-auto">
-                        <Button type="submit" variant="ghost" size="sm">
-                            Log out
-                        </Button>
-                    </Form>
-                </nav>
-            </header>
-            <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
-                <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-                {children}
-            </main>
-        </div>
+        <TooltipProvider>
+            <SidebarProvider>
+                <AppSidebar />
+                <SidebarInset>
+                    <header className="flex h-12 items-center px-4 md:hidden">
+                        <SidebarTrigger />
+                    </header>
+                    <main className="w-full max-w-6xl space-y-8 px-6 py-8 md:px-10 md:py-10">
+                        <div className="space-y-1">
+                            <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
+                            {description && <p className="text-muted-foreground">{description}</p>}
+                        </div>
+                        {status && (
+                            <Alert>
+                                <AlertDescription>{status}</AlertDescription>
+                            </Alert>
+                        )}
+                        {children}
+                    </main>
+                </SidebarInset>
+            </SidebarProvider>
+        </TooltipProvider>
     );
 }
