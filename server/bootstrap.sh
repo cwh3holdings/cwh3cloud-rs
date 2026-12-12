@@ -64,6 +64,23 @@ if [[ "${VERSION_ID:-}" != "24.04" ]]; then
 	exit 1
 fi
 
+# An old copy of this script would install a new Build without the server pieces it needs, so
+# rerun the newest copy from main instead. Skipped for --build-file, which is for testing.
+if [[ -z "$BUILD_FILE" && -f "$0" && -z "${CWH3_BOOTSTRAP_UPDATED:-}" ]]; then
+	newest=$(mktemp)
+	if curl -fsSL -o "$newest" "https://raw.githubusercontent.com/$REPO/main/server/bootstrap.sh" &&
+		! cmp -s "$newest" "$0"; then
+		echo "This copy of bootstrap.sh is out of date. Running the newest one from GitHub."
+		cp "$newest" "$0"
+		rm -f "$newest"
+		args=(--console-domain "$CONSOLE_DOMAIN" --email "$ACME_EMAIL")
+		[[ -z "$BUILD_TAG" ]] || args+=(--build "$BUILD_TAG")
+		[[ $REBOOT -eq 1 ]] || args+=(--no-reboot)
+		CWH3_BOOTSTRAP_UPDATED=1 exec bash "$0" "${args[@]}"
+	fi
+	rm -f "$newest"
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 # CWH3_CONTAINER_TEST=1 is only for trying this script in a container, which can't add swap or
 # run a firewall. Never set it on a server.
