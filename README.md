@@ -6,5 +6,6 @@ It is early. The design is in [docs/infrastructure.md](docs/infrastructure.md), 
 
 ## Contributing
 
-This repo is public. Read [CONTRIBUTING.md](CONTRIBUTING.md) and install the
+Outside contributions aren't accepted yet; you're welcome to fork it under the MIT
+license. Collaborators: read [CONTRIBUTING.md](CONTRIBUTING.md) and install the
 secret-scanning hooks before your first commit.
