@@ -23,3 +23,17 @@ async fn the_dashboard_lists_sites_and_the_shared_server(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_appearance_settings_page_opens(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+
+    app.get("/settings/appearance")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("settings/Appearance");
+
+    Ok(())
+}

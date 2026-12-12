@@ -46,7 +46,7 @@ export function AppSidebar() {
                     <SidebarMenuItem>
                         <SidebarMenuButton size="lg" asChild>
                             <Link href="/">
-                                <span className="flex aspect-square size-8 items-center justify-center rounded-md bg-white text-black">
+                                <span className="flex aspect-square size-8 items-center justify-center rounded-md bg-[#b7410e] text-white">
                                     <AppLogoIcon className="size-5" />
                                 </span>
                                 <span className="text-sm font-medium">CWH3 Cloud</span>
