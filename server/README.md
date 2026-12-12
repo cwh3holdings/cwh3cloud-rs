@@ -2,7 +2,13 @@
 
 `bootstrap.sh` turns a fresh Ubuntu 24.04 server into the Shared Server and installs the Console. It installs every pending update, then Postgres 16, Caddy (from Caddy's own repo, with automatic HTTPS), 2 GB of swap and the `ufw` firewall. It hardens the server: SSH takes keys only and refuses root, the kernel's network settings are tightened, and security updates install daily, with an automatic reboot at 10:00 UTC (2 or 3 AM Pacific) when a kernel update needs one. If PHP is already installed, it is upgraded, since an old PHP is a security hole; nothing on the server uses it. Then it downloads the newest Console Build from this repo's GitHub releases, checks its SHA-256, and runs it as the `console` user under systemd. Nothing is compiled on the server ([ADR-0007](../docs/adr/0007-sites-are-built-in-github-actions.md)).
 
-The script is safe to run again. Each run installs the newest Console Build, runs its migrations and restarts the Console, so for now running it again is also how the Console gets updated. The last 5 Builds are kept in `/home/console/releases`. If your copy of `bootstrap.sh` is older than the one on `main`, it replaces itself with the newest one and runs that instead, so you never install a new Build with an old script.
+The script is safe to run again. Each run installs the newest Console Build, runs its migrations and restarts the Console, but you don't need to download it again: bootstrap installs `cwh3-update`, which fetches the newest script and runs it with the domain and email you gave the first time (kept in `/etc/cwh3/console.conf`). To update the server and the Console, run:
+
+```
+sudo cwh3-update
+```
+
+It takes the same `--no-reboot` and `--build TAG` options. The last 5 Builds are kept in `/home/console/releases`.
 
 ## Setting up a new Shared Server
 

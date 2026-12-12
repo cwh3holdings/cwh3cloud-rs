@@ -40,6 +40,14 @@ while [[ $# -gt 0 ]]; do
 	*) echo "Unknown argument: $1" >&2; usage ;;
 	esac
 done
+# Answers from the first run are kept here, so updates never ask again.
+CONSOLE_CONF=/etc/cwh3/console.conf
+if [[ -r "$CONSOLE_CONF" ]]; then
+	saved_domain=$(sed -n 's/^CONSOLE_DOMAIN=//p' "$CONSOLE_CONF")
+	saved_email=$(sed -n 's/^ACME_EMAIL=//p' "$CONSOLE_CONF")
+	CONSOLE_DOMAIN="${CONSOLE_DOMAIN:-$saved_domain}"
+	ACME_EMAIL="${ACME_EMAIL:-$saved_email}"
+fi
 # Run from a terminal, the script asks for anything it wasn't given.
 if [[ -t 0 ]]; then
 	[[ -n "$CONSOLE_DOMAIN" ]] || read -rp "Console domain (such as console.example.com): " CONSOLE_DOMAIN
@@ -64,22 +72,9 @@ if [[ "${VERSION_ID:-}" != "24.04" ]]; then
 	exit 1
 fi
 
-# An old copy of this script would install a new Build without the server pieces it needs, so
-# rerun the newest copy from main instead. Skipped for --build-file, which is for testing.
-if [[ -z "$BUILD_FILE" && -f "$0" && -z "${CWH3_BOOTSTRAP_UPDATED:-}" ]]; then
-	newest=$(mktemp)
-	if curl -fsSL -o "$newest" "https://raw.githubusercontent.com/$REPO/main/server/bootstrap.sh" &&
-		! cmp -s "$newest" "$0"; then
-		echo "This copy of bootstrap.sh is out of date. Running the newest one from GitHub."
-		cp "$newest" "$0"
-		rm -f "$newest"
-		args=(--console-domain "$CONSOLE_DOMAIN" --email "$ACME_EMAIL")
-		[[ -z "$BUILD_TAG" ]] || args+=(--build "$BUILD_TAG")
-		[[ $REBOOT -eq 1 ]] || args+=(--no-reboot)
-		CWH3_BOOTSTRAP_UPDATED=1 exec bash "$0" "${args[@]}"
-	fi
-	rm -f "$newest"
-fi
+install -d -m 755 /etc/cwh3
+printf 'CONSOLE_DOMAIN=%s\nACME_EMAIL=%s\n' "$CONSOLE_DOMAIN" "$ACME_EMAIL" >"$CONSOLE_CONF"
+chmod 600 "$CONSOLE_CONF"
 
 export DEBIAN_FRONTEND=noninteractive
 # CWH3_CONTAINER_TEST=1 is only for trying this script in a container, which can't add swap or
@@ -337,6 +332,20 @@ install -m 644 "$release"/server/lib/*.sh /opt/cwh3/lib/
 install -m 440 "$release/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-console.new
 visudo -cqf /etc/sudoers.d/cwh3-console.new || { echo "The sudoers rules in the Build are invalid." >&2; exit 1; }
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
+
+log "Installing cwh3-update"
+# Updating the server is one command: it runs the newest copy of this script with the saved answers.
+cat >/usr/local/sbin/cwh3-update <<EOF
+#!/usr/bin/env bash
+# Updates the Shared Server and the Console to the newest Build. Run: sudo cwh3-update
+set -euo pipefail
+[[ \$EUID -eq 0 ]] || { echo "Run: sudo cwh3-update" >&2; exit 1; }
+script=\$(mktemp)
+trap 'rm -f "\$script"' EXIT
+curl -fsSL -o "\$script" https://raw.githubusercontent.com/$REPO/main/server/bootstrap.sh
+bash "\$script" "\$@"
+EOF
+chmod 755 /usr/local/sbin/cwh3-update
 
 log "Installing the Console service"
 cat >/etc/systemd/system/cwh3-console.service <<EOF
