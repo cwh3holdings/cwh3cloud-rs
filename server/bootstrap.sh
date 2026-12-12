@@ -10,6 +10,7 @@
 #   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
 #   ./bootstrap.sh ... --no-reboot     don't reboot when a security update needs it
 set -euo pipefail
+trap 'echo >&2; echo "==> bootstrap.sh stopped with an error on line $LINENO. Nothing after that step ran." >&2' ERR
 
 REPO=cwh3holdings/cwh3cloud-rs
 SWAP_SIZE=2G
@@ -266,8 +267,10 @@ if [[ -n "$BUILD_FILE" ]]; then
 	BUILD_TAG="local-$(date -u +%Y%m%d%H%M%S)"
 else
 	if [[ -z "$BUILD_TAG" ]]; then
-		BUILD_TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=20" |
-			jq -r '[.[] | select(.tag_name | test("^build-[0-9a-f]{12}$"))][0].tag_name // empty')
+		# GitHub doesn't list releases by date, so pick the most recently published Build.
+		BUILD_TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" |
+			jq -r '[.[] | select(.tag_name | test("^build-[0-9a-f]{12}$")) | select(.published_at != null)]
+				| sort_by(.published_at) | last | .tag_name // empty')
 		[[ -n "$BUILD_TAG" ]] || { echo "No Console Build found on GitHub yet." >&2; exit 1; }
 	fi
 	base="https://github.com/$REPO/releases/download/$BUILD_TAG"
