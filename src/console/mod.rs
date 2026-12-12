@@ -1,4 +1,5 @@
 mod create_user;
+mod register_console;
 
 use laravel::schedule::{self, Schedule};
 

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Reverts the Console to one of its kept Releases: switches `current` back to it
+# and restarts the Console a few seconds later. Migrations are not undone.
+#
+# Usage (as root): cwh3-console-revert RELEASE
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 1 ]] || die "Usage: $0 RELEASE" 64
+RELEASE="$1"
+check_console_release "$RELEASE"
+[[ -x "$CONSOLE_HOME/releases/$RELEASE/app" ]] || die "The Console has no Release $RELEASE." 65
+
+exec 9>/run/lock/cwh3-site-console.lock
+flock -n 9 || die "A Deployment of the Console is running." 75
+
+previous=$(current_release "$CONSOLE_HOME")
+[[ "$previous" != "$RELEASE" ]] || die "$RELEASE is already live." 65
+
+echo "==> Switching to Release $RELEASE"
+switch_current "$CONSOLE_HOME" "$RELEASE" "$CONSOLE_USER"
+schedule_console_restart "$previous"
+echo "The Console restarts in a few seconds. If it doesn't come back, it switches back to $previous."
+echo "release=$RELEASE"

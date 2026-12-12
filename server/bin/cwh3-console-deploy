@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Deploys a Console Build to the Console itself: unpacks it into a new Release,
+# runs its migrations, installs the server scripts it carries, switches
+# `current` to it, and restarts the Console a few seconds later (through
+# cwh3-console-restart, which switches back if the new Release doesn't come up).
+#
+# The Console downloads the Build, checks its checksum and pipes it in on stdin.
+#
+# Usage (as root): cwh3-console-deploy BUILD_TAG < console-build.tar.gz
+# Prints `release=BUILD_TAG` on success.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+MAX_BUILD_BYTES=$((300 * 1024 * 1024))
+
+require_root
+[[ $# -eq 1 ]] || die "Usage: $0 BUILD_TAG < console-build.tar.gz" 64
+RELEASE="$1"
+[[ "$RELEASE" =~ ^build-[0-9a-f]{12}$ ]] || die "Not a Console Build: $RELEASE" 65
+
+exec 9>/run/lock/cwh3-site-console.lock
+flock -n 9 || die "Another Deployment of the Console is running." 75
+
+previous=$(current_release "$CONSOLE_HOME")
+[[ "$previous" != "$RELEASE" ]] || die "$RELEASE is already live." 65
+
+work=$(mktemp -d /root/cwh3-console-deploy.XXXXXX)
+target="$CONSOLE_HOME/releases/$RELEASE"
+trap 'rm -rf "$work" "$target.tmp"' EXIT
+
+echo "==> Checking the Build"
+head -c $((MAX_BUILD_BYTES + 1)) >"$work/build.tar.gz"
+size=$(stat -c %s "$work/build.tar.gz")
+((size > 0)) || die "No Build was given on stdin." 66
+((size <= MAX_BUILD_BYTES)) || die "The Build is larger than $((MAX_BUILD_BYTES / 1024 / 1024)) MB." 65
+listing=$(tar -tvzf "$work/build.tar.gz") || die "The Build isn't a valid .tar.gz." 65
+if grep -qvE '^[-d]' <<<"$listing"; then
+	die "The Build contains links or special files." 65
+fi
+names=$(tar -tzf "$work/build.tar.gz")
+if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$names"; then
+	die "The Build contains paths outside its folder." 65
+fi
+grep -qxE '(\./)?app' <<<"$names" || die "The Build has no 'app' binary at its top level." 65
+
+echo "==> Unpacking Release $RELEASE"
+rm -rf "$target.tmp"
+mkdir -p "$target.tmp"
+tar -xzf "$work/build.tar.gz" -C "$target.tmp" --no-same-owner
+file "$target.tmp/app" | grep -q 'ELF 64-bit' || die "'app' isn't a Linux binary." 65
+ln -sfn "$CONSOLE_HOME/shared/storage" "$target.tmp/storage"
+ln -sfn "$CONSOLE_HOME/shared/.env" "$target.tmp/.env"
+chown -R "$CONSOLE_USER:$CONSOLE_USER" "$target.tmp"
+chmod 750 "$target.tmp"
+rm -rf "$target"
+mv "$target.tmp" "$target"
+
+echo "==> Running migrations"
+(cd "$target" && sudo -u "$CONSOLE_USER" ./app migrate --force) ||
+	die "Migrations failed. The live Release is unchanged."
+
+echo "==> Installing the server scripts"
+install -m 440 "$target/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-console.new
+if ! visudo -cqf /etc/sudoers.d/cwh3-console.new; then
+	rm -f /etc/sudoers.d/cwh3-console.new
+	die "The sudoers rules in the Build are invalid. The live Release is unchanged."
+fi
+install -m 755 "$target"/server/bin/cwh3-* /opt/cwh3/bin/
+install -m 644 "$target"/server/lib/*.sh /opt/cwh3/lib/
+mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
+
+echo "==> Switching to Release $RELEASE"
+switch_current "$CONSOLE_HOME" "$RELEASE" "$CONSOLE_USER"
+schedule_console_restart "$previous"
+echo "The Console restarts in a few seconds. If it doesn't come back, it switches back to $previous."
+
+echo "==> Removing old Releases"
+# shellcheck disable=SC2012
+ls -1t "$CONSOLE_HOME/releases" | tail -n "+$((RELEASES_KEPT + 1))" | while read -r old; do
+	[[ "$old" == "$RELEASE" || "$old" == "$previous" ]] && continue
+	rm -rf "${CONSOLE_HOME:?}/releases/$old"
+done
+
+echo "release=$RELEASE"

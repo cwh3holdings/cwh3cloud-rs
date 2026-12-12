@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Restarts the Console and its worker after a Deploy or Revert, and switches
+# back to PREVIOUS if the new Release doesn't answer /up within 30 seconds.
+# Started by systemd-run from cwh3-console-deploy and cwh3-console-revert, so
+# it runs outside the Console's own services. Not in sudoers.
+#
+# Usage (as root): cwh3-console-restart PREVIOUS
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 1 ]] || die "Usage: $0 PREVIOUS" 64
+previous="$1"
+
+systemctl restart "${CONSOLE_UNITS[@]}"
+if wait_until_up "$CONSOLE_PORT"; then
+	echo "The Console is up on $(current_release "$CONSOLE_HOME")."
+	exit 0
+fi
+
+echo "The Console didn't answer /up within 30 seconds." >&2
+if [[ -n "$previous" && -x "$CONSOLE_HOME/releases/$previous/app" ]]; then
+	echo "Switching back to $previous." >&2
+	switch_current "$CONSOLE_HOME" "$previous" "$CONSOLE_USER"
+	systemctl restart "${CONSOLE_UNITS[@]}"
+fi
+exit 1

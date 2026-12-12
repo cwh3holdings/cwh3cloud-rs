@@ -92,7 +92,8 @@ struct DeploymentRow {
     can_revert: bool,
 }
 
-pub async fn show(site: Site) -> laravel::Result<Page> {
+pub async fn show(mut site: Site) -> laravel::Result<Page> {
+    site.sync_console_release().await?;
     let deployments = Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .order_by(Deployment::id.desc())

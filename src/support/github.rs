@@ -6,6 +6,9 @@ use serde::Deserialize;
 /// The asset the Site template's build workflow attaches to each `build-<commit>` release.
 pub const BUILD_ASSET: &str = "site-build.tar.gz";
 
+/// The asset the Console's own build workflow attaches instead.
+pub const CONSOLE_BUILD_ASSET: &str = "console-build.tar.gz";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Build {
     pub tag: String,
@@ -29,7 +32,7 @@ struct Asset {
 }
 
 /// The most recently published Build. GitHub doesn't list releases by date, so sort them.
-pub async fn latest_build(repository: &str) -> laravel::Result<Option<Build>> {
+pub async fn latest_build(repository: &str, asset: &str) -> laravel::Result<Option<Build>> {
     let releases: Vec<Release> = client::get(format!("https://api.github.com/repos/{repository}/releases"))
         .query([("per_page", "100")])
         .header("user-agent", "cwh3-console")
@@ -38,10 +41,10 @@ pub async fn latest_build(repository: &str) -> laravel::Result<Option<Build>> {
         .ensure_successful()?
         .json()?;
 
-    Ok(newest(releases))
+    Ok(newest(releases, asset))
 }
 
-fn newest(releases: Vec<Release>) -> Option<Build> {
+fn newest(releases: Vec<Release>, asset_name: &str) -> Option<Build> {
     releases
         .into_iter()
         .filter_map(|release| {
@@ -57,8 +60,8 @@ fn newest(releases: Vec<Release>) -> Option<Build> {
             };
             let build = Build {
                 commit: commit.to_owned(),
-                archive_url: asset(BUILD_ASSET)?,
-                checksum_url: asset(&format!("{BUILD_ASSET}.sha256"))?,
+                archive_url: asset(asset_name)?,
+                checksum_url: asset(&format!("{asset_name}.sha256"))?,
                 tag: release.tag_name.clone(),
             };
             is_build_tag.then_some((published_at, build))
@@ -93,11 +96,14 @@ mod tests {
 
     #[test]
     fn picks_the_most_recently_published_build() {
-        let build = newest(vec![
-            release("build-aaaaaaaaaaaa", "2026-12-12T07:00:00Z"),
-            release("build-bbbbbbbbbbbb", "2026-12-12T09:00:00Z"),
-            release("v1.0.0", "2026-12-12T10:00:00Z"),
-        ])
+        let build = newest(
+            vec![
+                release("build-aaaaaaaaaaaa", "2026-12-12T07:00:00Z"),
+                release("build-bbbbbbbbbbbb", "2026-12-12T09:00:00Z"),
+                release("v1.0.0", "2026-12-12T10:00:00Z"),
+            ],
+            BUILD_ASSET,
+        )
         .unwrap();
 
         assert_eq!(build.tag, "build-bbbbbbbbbbbb");

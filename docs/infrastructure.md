@@ -37,7 +37,7 @@ The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../
 
 The Site's service `cwh3-site-<site>` runs `current/app` as the Site's user on `127.0.0.1:<port>`, with `APP_BASE_PATH` set to `current`, a 192 MB memory limit, and `Restart=on-failure`. It can read its home but only write to `shared/storage`.
 
-Built so far (server side only): `cwh3-site-create`, `cwh3-site-deploy` and `cwh3-site-revert` in `server/bin`, installed by bootstrap into `/opt/cwh3/bin`. The Console calls them through `sudo` and runs its jobs in the `cwh3-console-worker` service.
+Built so far (server side only): `cwh3-site-create`, `cwh3-site-deploy` and `cwh3-site-revert` in `server/bin`, installed by bootstrap into `/opt/cwh3/bin`. The Console calls them through `sudo` and runs its jobs in the `cwh3-console-worker` service. The Console is listed as a Site named `console` too: `cwh3-console-deploy` and `cwh3-console-revert` switch its Release, and `cwh3-console-restart` restarts it a few seconds later and switches back if it doesn't answer `/up`.
 
 ## Creating a Site
 Always created: Linux user, folders, systemd service, Postgres database and role, `.env` (with a fresh `APP_KEY` and `DATABASE_URL`), scoped IAM user, Domain (Route 53 record and Caddy entry). Domains can be added or removed later. Each one either serves the Site or redirects to its main Domain with a 308.
