@@ -1,5 +1,15 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { BookOpen, ChevronsUpDown, Cloud, FolderGit2, Globe, LayoutGrid, LogOut, ShieldCheck } from 'lucide-react';
+import {
+    BookOpen,
+    ChevronsUpDown,
+    Cloud,
+    FolderGit2,
+    Globe,
+    LayoutGrid,
+    LogOut,
+    PlusCircle,
+    ShieldCheck,
+} from 'lucide-react';
 
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
@@ -67,6 +77,14 @@ export function AppSidebar() {
                                 </Link>
                             </SidebarMenuButton>
                         </SidebarMenuItem>
+                        <SidebarMenuItem>
+                            <SidebarMenuButton asChild isActive={url === '/sites/create'}>
+                                <Link href="/sites/create">
+                                    <PlusCircle />
+                                    <span>Create a Site</span>
+                                </Link>
+                            </SidebarMenuButton>
+                        </SidebarMenuItem>
                     </SidebarMenu>
                 </SidebarGroup>
 
@@ -78,9 +96,11 @@ export function AppSidebar() {
                         ) : (
                             props.site_names.map((siteName) => (
                                 <SidebarMenuItem key={siteName}>
-                                    <SidebarMenuButton>
-                                        <Globe />
-                                        <span>{siteName}</span>
+                                    <SidebarMenuButton asChild isActive={url === `/sites/${siteName}`}>
+                                        <Link href={`/sites/${siteName}`}>
+                                            <Globe />
+                                            <span>{siteName}</span>
+                                        </Link>
                                     </SidebarMenuButton>
                                 </SidebarMenuItem>
                             ))

@@ -2,7 +2,7 @@ use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
 /// A Laravel Rust app hosted on the Shared Server, with its own user, database and port.
-#[model]
+#[model(route_key = "name")]
 pub struct Site {
     pub id: u64,
     pub name: String,

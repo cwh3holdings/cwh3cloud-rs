@@ -67,6 +67,18 @@ pub async fn site_response_ms(port: i32) -> Option<u64> {
         .then(|| started.elapsed().as_millis().try_into().unwrap_or(u64::MAX))
 }
 
+/// The Shared Server's public IPv4 address, found by looking up the Console's own domain, which
+/// already points at it. A Site's Domain needs an A record with this address.
+pub async fn public_ipv4() -> Option<String> {
+    let url = &laravel::config().app.url;
+    let host = url.split("://").nth(1)?.split(['/', ':']).next()?;
+    tokio::net::lookup_host((host, 443))
+        .await
+        .ok()?
+        .find(|address| address.is_ipv4() && !address.ip().is_loopback())
+        .map(|address| address.ip().to_string())
+}
+
 async fn read(path: &str) -> Option<String> {
     tokio::fs::read_to_string(path).await.ok()
 }
