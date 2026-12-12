@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Reverts a Site to one of its kept Releases: switches `current` back to it and
+# restarts the Site. Migrations are not undone.
+#
+# Usage (as root): cwh3-site-revert NAME RELEASE
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME RELEASE" 64
+check_site_name "$1"
+load_site "$1"
+RELEASE="$2"
+[[ "$RELEASE" =~ ^[0-9]{14}-[0-9a-z]{1,12}$ ]] || die "Not a Release: $RELEASE" 65
+[[ -x "$SITE_HOME/releases/$RELEASE/app" ]] || die "'$SITE_NAME' has no Release $RELEASE." 65
+
+exec 9>"/run/lock/cwh3-site-$SITE_NAME.lock"
+flock -n 9 || die "A Deployment of '$SITE_NAME' is running." 75
+
+previous=$(current_release "$SITE_HOME")
+[[ "$previous" != "$RELEASE" ]] || die "$RELEASE is already live." 65
+
+echo "==> Switching to Release $RELEASE"
+switch_current "$SITE_HOME" "$RELEASE" "$SITE_NAME"
+systemctl restart "$SITE_UNIT"
+if ! wait_until_up "$SITE_PORT"; then
+	echo "Release $RELEASE didn't answer /up within 30 seconds. Switching back to $previous." >&2
+	switch_current "$SITE_HOME" "$previous" "$SITE_NAME"
+	systemctl restart "$SITE_UNIT"
+	exit 1
+fi
+echo "release=$RELEASE"

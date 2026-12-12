@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Creates a Site on the Shared Server: its Linux user and folders, Postgres role
+# and database, .env, systemd service and Caddy entry for its Domain. The Site
+# answers on its own port on 127.0.0.1, which Caddy proxies to.
+#
+# Safe to run again for an existing Site: it keeps the port and never rewrites
+# the .env. The Console runs it through sudo (server/sudoers/cwh3-console), so
+# it checks every argument and only ever works on Sites it made itself.
+#
+# Usage (as root): cwh3-site-create NAME DOMAIN
+# Prints `port=N` on success.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME DOMAIN" 64
+NAME="$1"
+DOMAIN="$2"
+check_site_name "$NAME"
+check_domain "$DOMAIN"
+
+conf="$SITES_CONF_DIR/$NAME.conf"
+home="/home/$NAME"
+
+# A Domain belongs to one Site, and the Console's own Domain to none.
+for other in "$CADDY_SITES_DIR"/*.caddy; do
+	[[ -e "$other" && "$other" != "$CADDY_SITES_DIR/$NAME.caddy" ]] || continue
+	if head -n 1 "$other" | tr -d '{ ' | tr ',' '\n' | grep -qxF "$DOMAIN"; then
+		die "$DOMAIN already belongs to '$(basename "$other" .caddy)'." 65
+	fi
+done
+
+# An existing Linux user must be this Site, never a system account.
+if id "$NAME" >/dev/null 2>&1; then
+	[[ -f "$conf" ]] || die "'$NAME' is an existing user that isn't a Site." 65
+fi
+
+# The port: kept for an existing Site, otherwise the first one no Site uses and
+# nothing listens on.
+if [[ -f "$conf" ]]; then
+	load_site "$NAME"
+	port="$SITE_PORT"
+	[[ "$SITE_DOMAIN" == "$DOMAIN" ]] || die "'$NAME' already serves $SITE_DOMAIN; changing Domains isn't supported yet." 65
+else
+	used=$(cat "$SITES_CONF_DIR"/*.conf 2>/dev/null | sed -n 's/^SITE_PORT=//p'; ss -Hltn | awk '{print $4}' | sed 's/.*://')
+	port=""
+	for candidate in $(seq "$SITE_PORT_MIN" "$SITE_PORT_MAX"); do
+		if ! grep -qx "$candidate" <<<"$used"; then
+			port="$candidate"
+			break
+		fi
+	done
+	[[ -n "$port" ]] || die "No free port left for a new Site."
+fi
+
+echo "Creating Site '$NAME' for $DOMAIN on port $port"
+
+# Linux user. Nobody logs in as a Site; the Console works on it through these scripts.
+if ! id "$NAME" >/dev/null 2>&1; then
+	useradd --create-home --home-dir "$home" --user-group --shell /usr/sbin/nologin "$NAME"
+fi
+chmod 0750 "$home"
+install -d -o "$NAME" -g "$NAME" -m 0755 "$home/releases" "$home/shared" "$home/shared/storage"
+
+# Postgres role and database, both named after the Site. The Site connects over
+# the Unix socket with peer authentication, so there is no password to keep.
+if [[ "$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$NAME'")" != "1" ]]; then
+	sudo -u postgres psql -q -v ON_ERROR_STOP=1 -c "CREATE ROLE \"$NAME\" LOGIN"
+fi
+if [[ "$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$NAME'")" != "1" ]]; then
+	sudo -u postgres createdb --owner="$NAME" "$NAME"
+fi
+sudo -u postgres psql -q -v ON_ERROR_STOP=1 -c "REVOKE ALL ON DATABASE \"$NAME\" FROM PUBLIC"
+
+# .env lives only on the server and is written once.
+env_file="$home/shared/.env"
+if [[ ! -f "$env_file" ]]; then
+	install -o "$NAME" -g "$NAME" -m 600 /dev/null "$env_file"
+	cat >"$env_file" <<ENV
+APP_NAME=$NAME
+APP_ENV=production
+APP_DEBUG=false
+APP_KEY=base64:$(openssl rand -base64 32)
+APP_URL=https://$DOMAIN
+
+SERVER_HOST=127.0.0.1
+SERVER_PORT=$port
+
+LOG_CHANNEL=stderr
+LOG_LEVEL=info
+
+DB_CONNECTION=postgres
+DATABASE_URL=postgres://$NAME@%2Fvar%2Frun%2Fpostgresql/$NAME
+
+SESSION_DRIVER=database
+CACHE_STORE=database
+QUEUE_CONNECTION=database
+MAIL_MAILER=log
+ENV
+fi
+
+install -d -m 755 "$SITES_CONF_DIR"
+printf 'SITE_PORT=%s\nSITE_DOMAIN=%s\n' "$port" "$DOMAIN" >"$conf"
+
+# The service runs the live Release as the Site's user. It is enabled now and
+# started by the first Deployment.
+cat >"/etc/systemd/system/cwh3-site-$NAME.service" <<UNIT
+[Unit]
+Description=CWH3 Site $NAME
+After=network.target postgresql.service
+ConditionPathExists=$home/current/app
+
+[Service]
+User=$NAME
+Group=$NAME
+WorkingDirectory=$home/current
+Environment=APP_BASE_PATH=$home/current
+ExecStart=$home/current/app
+Restart=on-failure
+RestartSec=2
+MemoryMax=192M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=$home/shared/storage
+ProtectHome=tmpfs
+BindReadOnlyPaths=$home
+BindPaths=$home/shared/storage
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable "cwh3-site-$NAME.service" >/dev/null
+
+# Caddy proxies the Domain to the Site, and shows a short note until the first
+# Deployment is running.
+install -d -m 755 "$CADDY_SITES_DIR"
+cat >"$CADDY_SITES_DIR/$NAME.caddy" <<CADDY
+$DOMAIN {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:$port
+	handle_errors 502 503 {
+		respond "$NAME isn't running. Deploy it from the Console." 503
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
+CADDY
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+	die "Caddy rejected the new config; see: caddy validate --config /etc/caddy/Caddyfile"
+systemctl reload caddy
+
+echo "port=$port"

@@ -1,0 +1,76 @@
+# shellcheck shell=bash disable=SC2034
+# Shared helpers for the Site scripts in server/bin. Sourced, never run.
+# These scripts run as root through sudo (docs/adr/0006), so everything a
+# caller passes in is checked here before it is used.
+
+SITES_CONF_DIR=/etc/cwh3/sites
+CADDY_SITES_DIR=/etc/caddy/sites
+SITE_PORT_MIN=8101
+SITE_PORT_MAX=8999
+RELEASES_KEPT=5
+
+# die MESSAGE [EXIT_CODE]
+die() {
+	echo "$1" >&2
+	exit "${2:-1}"
+}
+
+require_root() {
+	[[ $EUID -eq 0 ]] || die "Run this as root."
+}
+
+# A Site name becomes a Linux user, a Postgres role and database, and part of a
+# systemd unit name, so it stays short and plain.
+check_site_name() {
+	[[ "$1" =~ ^[a-z][a-z0-9_]{1,30}$ ]] ||
+		die "A Site name is 2-31 characters: lowercase letters, digits and _, starting with a letter." 65
+	case "$1" in
+	root | postgres | caddy | www-data | ubuntu | admin | console | cwh3 | nobody)
+		die "'$1' is reserved." 65
+		;;
+	esac
+}
+
+check_domain() {
+	[[ "$1" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] || die "Not a valid domain: $1" 65
+}
+
+# Loads /etc/cwh3/sites/NAME.conf, which only cwh3-site-create writes, so a
+# Site the scripts didn't create can't be deployed or reverted.
+load_site() {
+	local conf="$SITES_CONF_DIR/$1.conf"
+	[[ -f "$conf" ]] || die "There is no Site called '$1'." 65
+	SITE_NAME="$1"
+	SITE_HOME="/home/$1"
+	SITE_PORT=$(sed -n 's/^SITE_PORT=\([0-9]*\)$/\1/p' "$conf")
+	SITE_DOMAIN=$(sed -n 's/^SITE_DOMAIN=\(.*\)$/\1/p' "$conf")
+	SITE_UNIT="cwh3-site-$1.service"
+	[[ -n "$SITE_PORT" && -n "$SITE_DOMAIN" ]] || die "$conf is incomplete." 1
+}
+
+# Waits up to 30 seconds for the Site to answer /up on its port.
+wait_until_up() {
+	local port="$1"
+	for _ in $(seq 1 30); do
+		if curl -fs -o /dev/null --max-time 2 "http://127.0.0.1:$port/up" 2>/dev/null; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+# Points `current` at a Release in one rename, so there is never a moment with
+# no `current`.
+switch_current() {
+	local home="$1" release="$2" owner="$3"
+	ln -sfn "releases/$release" "$home/current.new"
+	chown -h "$owner:$owner" "$home/current.new"
+	mv -T "$home/current.new" "$home/current"
+}
+
+current_release() {
+	local target
+	target=$(readlink "$1/current" 2>/dev/null) || return 0
+	basename "$target"
+}

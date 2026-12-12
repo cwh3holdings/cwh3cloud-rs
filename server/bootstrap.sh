@@ -97,7 +97,7 @@ if [[ -f /etc/apt/sources.list.d/caddy-stable.list ]] && ! gpg --show-keys "$cad
 	rm -f /etc/apt/sources.list.d/caddy-stable.list "$caddy_keyring"
 fi
 apt-get update -q
-apt-get install -y -q ca-certificates curl gnupg jq sudo openssl ufw unattended-upgrades postgresql
+apt-get install -y -q ca-certificates curl file gnupg iproute2 jq sudo openssl ufw unattended-upgrades postgresql
 
 log "Installing all pending updates"
 # Lightsail's image can be weeks behind. This brings in every published fix, including the kernel
@@ -311,6 +311,16 @@ fi
 log "Running migrations"
 (cd "$release" && sudo -u "$CONSOLE_USER" ./app migrate --force)
 
+log "Installing the server scripts"
+# The Console gets root only through these scripts (docs/adr/0006). They are
+# copied out of the Build so they're owned by root, not by the Console's user.
+install -d -m 755 /opt/cwh3 /opt/cwh3/bin /opt/cwh3/lib
+install -m 755 "$release"/server/bin/cwh3-* /opt/cwh3/bin/
+install -m 644 "$release"/server/lib/*.sh /opt/cwh3/lib/
+install -m 440 "$release/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-console.new
+visudo -cqf /etc/sudoers.d/cwh3-console.new || { echo "The sudoers rules in the Build are invalid." >&2; exit 1; }
+mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
+
 log "Installing the Console service"
 cat >/etc/systemd/system/cwh3-console.service <<EOF
 [Unit]
@@ -333,10 +343,32 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 EOF
+# The worker runs the Console's queued jobs, such as creating and deploying Sites.
+cat >/etc/systemd/system/cwh3-console-worker.service <<EOF
+[Unit]
+Description=CWH3 Cloud Console queue worker
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+User=$CONSOLE_USER
+Group=$CONSOLE_USER
+WorkingDirectory=$CONSOLE_HOME/current
+ExecStart=$CONSOLE_HOME/current/app queue:work
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=60
+MemoryMax=256M
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
-systemctl enable cwh3-console >/dev/null
-systemctl restart cwh3-console
+systemctl enable cwh3-console cwh3-console-worker >/dev/null
+systemctl restart cwh3-console cwh3-console-worker
 
 for _ in $(seq 1 30); do
 	curl -fs -o /dev/null "http://127.0.0.1:$CONSOLE_PORT/up" && break

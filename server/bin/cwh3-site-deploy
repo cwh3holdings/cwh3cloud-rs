@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Deploys a Build to a Site: unpacks it into a new Release, runs its migrations
+# as the Site's user, switches `current` to it, restarts the Site and waits for
+# /up. If any step fails, the live Release keeps running. Keeps the last 5
+# Releases for cwh3-site-revert.
+#
+# A Build is the .tar.gz a Site's GitHub Actions workflow publishes
+# (templates/site): `app` (the binary), public/, resources/ and build.json.
+# The Console downloads it and pipes it in on stdin, so this script never reads
+# a file the Console couldn't read itself.
+#
+# Usage (as root): cwh3-site-deploy NAME < build.tar.gz
+# Prints `release=ID` on success.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+MAX_BUILD_BYTES=$((300 * 1024 * 1024))
+
+require_root
+[[ $# -eq 1 ]] || die "Usage: $0 NAME < build.tar.gz" 64
+check_site_name "$1"
+load_site "$1"
+
+# One Deployment or Revert per Site at a time.
+exec 9>"/run/lock/cwh3-site-$SITE_NAME.lock"
+flock -n 9 || die "Another Deployment of '$SITE_NAME' is running." 75
+
+work=$(mktemp -d /root/cwh3-deploy.XXXXXX)
+release=""
+cleanup() {
+	rm -rf "$work"
+	if [[ -n "$release" && -d "$SITE_HOME/releases/$release.tmp" ]]; then
+		rm -rf "$SITE_HOME/releases/$release.tmp"
+	fi
+}
+trap cleanup EXIT
+
+echo "==> Checking the Build"
+head -c $((MAX_BUILD_BYTES + 1)) >"$work/build.tar.gz"
+size=$(stat -c %s "$work/build.tar.gz")
+((size > 0)) || die "No Build was given on stdin." 66
+((size <= MAX_BUILD_BYTES)) || die "The Build is larger than $((MAX_BUILD_BYTES / 1024 / 1024)) MB." 65
+
+# Only plain files and folders with relative paths: no links, devices or `..`,
+# and nothing that looks like a secret.
+listing=$(tar -tvzf "$work/build.tar.gz") || die "The Build isn't a valid .tar.gz." 65
+if grep -qvE '^[-d]' <<<"$listing"; then
+	die "The Build contains links or special files." 65
+fi
+names=$(tar -tzf "$work/build.tar.gz")
+if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$names"; then
+	die "The Build contains paths outside its folder." 65
+fi
+if grep -qE '(^|/)(\.env[^/]*|[^/]*\.(pem|key))$' <<<"$names"; then
+	die "The Build contains an .env file or a key. Refusing to deploy it." 65
+fi
+grep -qxE '(\./)?app' <<<"$names" || die "The Build has no 'app' binary at its top level." 65
+
+commit=$(tar -xzOf "$work/build.tar.gz" ./build.json 2>/dev/null | jq -r '.commit // empty' 2>/dev/null || true)
+[[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || commit="unknown"
+release="$(date -u +%Y%m%d%H%M%S)-${commit:0:12}"
+
+echo "==> Unpacking Release $release"
+tar -xzf "$work/build.tar.gz" -C "$work" --no-same-owner --no-same-permissions --one-top-level=unpacked
+file "$work/unpacked/app" | grep -q 'ELF 64-bit' || die "'app' isn't a Linux binary." 65
+chmod 0755 "$work/unpacked/app"
+rm -rf "$work/unpacked/storage" "$work/unpacked/.env"
+ln -s ../../shared/storage "$work/unpacked/storage"
+ln -s ../../shared/.env "$work/unpacked/.env"
+chown -R "$SITE_NAME:$SITE_NAME" "$work/unpacked"
+mv "$work/unpacked" "$SITE_HOME/releases/$release.tmp"
+
+echo "==> Running migrations"
+if ! (cd "$SITE_HOME/releases/$release.tmp" &&
+	sudo -u "$SITE_NAME" env APP_BASE_PATH="$SITE_HOME/releases/$release.tmp" ./app migrate --force); then
+	die "Migrations failed. The live Release is unchanged."
+fi
+mv "$SITE_HOME/releases/$release.tmp" "$SITE_HOME/releases/$release"
+
+echo "==> Switching to Release $release"
+previous=$(current_release "$SITE_HOME")
+switch_current "$SITE_HOME" "$release" "$SITE_NAME"
+systemctl restart "$SITE_UNIT"
+
+if ! wait_until_up "$SITE_PORT"; then
+	echo "Release $release didn't answer /up within 30 seconds." >&2
+	if [[ -n "$previous" && -d "$SITE_HOME/releases/$previous" ]]; then
+		echo "Switching back to $previous." >&2
+		switch_current "$SITE_HOME" "$previous" "$SITE_NAME"
+		systemctl restart "$SITE_UNIT"
+	fi
+	exit 1
+fi
+
+echo "==> Removing old Releases"
+find "$SITE_HOME/releases" -mindepth 1 -maxdepth 1 -type d -name '*.tmp' -mmin +60 -exec rm -rf {} +
+mapfile -t old < <(find "$SITE_HOME/releases" -mindepth 1 -maxdepth 1 -type d ! -name '*.tmp' -printf '%f\n' |
+	sort -r | tail -n +$((RELEASES_KEPT + 1)))
+for r in "${old[@]}"; do
+	[[ "$r" != "$release" ]] && rm -rf "${SITE_HOME:?}/releases/$r"
+done
+
+echo "release=$release"
