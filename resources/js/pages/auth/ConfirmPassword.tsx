@@ -6,8 +6,11 @@ import { Button } from '@/components/ui/button';
 
 export default function ConfirmPassword() {
     return (
-        <AuthLayout title="Confirm your password" description="This page holds secrets, so enter your password again.">
-            <Form action="/confirm-password" method="post" className="grid gap-4">
+        <AuthLayout
+            title="Confirm password"
+            description="This is a secure area of the application. Please confirm your password before continuing."
+        >
+            <Form action="/confirm-password" method="post" className="flex flex-col gap-6">
                 {({ errors, processing }) => (
                     <>
                         <FormField
@@ -15,6 +18,7 @@ export default function ConfirmPassword() {
                             name="password"
                             type="password"
                             autoComplete="current-password"
+                            placeholder="Password"
                             autoFocus
                             required
                             error={errors.password}

@@ -1,16 +1,7 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import {
-    BookOpen,
-    ChevronsUpDown,
-    Cloud,
-    FolderGit2,
-    Globe,
-    LayoutGrid,
-    LogOut,
-    PlusCircle,
-    ShieldCheck,
-} from 'lucide-react';
+import { BookOpenText, ChevronsUpDown, FolderGit2, Globe, House, LogOut, PlusCircle, Settings } from 'lucide-react';
 
+import { AppLogoIcon } from '@/components/app-logo-icon';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
     DropdownMenu,
@@ -55,10 +46,10 @@ export function AppSidebar() {
                     <SidebarMenuItem>
                         <SidebarMenuButton size="lg" asChild>
                             <Link href="/">
-                                <span className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                                    <Cloud className="size-4" />
+                                <span className="flex aspect-square size-8 items-center justify-center rounded-md bg-white text-black">
+                                    <AppLogoIcon className="size-5" />
                                 </span>
-                                <span className="font-semibold">CWH3 Cloud</span>
+                                <span className="text-sm font-medium">CWH3 Cloud</span>
                             </Link>
                         </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -72,7 +63,7 @@ export function AppSidebar() {
                         <SidebarMenuItem>
                             <SidebarMenuButton asChild isActive={url === '/'}>
                                 <Link href="/">
-                                    <LayoutGrid />
+                                    <House />
                                     <span>Dashboard</span>
                                 </Link>
                             </SidebarMenuButton>
@@ -88,25 +79,23 @@ export function AppSidebar() {
                     </SidebarMenu>
                 </SidebarGroup>
 
-                <SidebarGroup>
-                    <SidebarGroupLabel>Sites</SidebarGroupLabel>
-                    <SidebarMenu>
-                        {props.site_names.length === 0 ? (
-                            <p className="px-2 text-sm text-muted-foreground">No Sites yet</p>
-                        ) : (
-                            props.site_names.map((siteName) => (
+                {props.site_names.length > 0 && (
+                    <SidebarGroup>
+                        <SidebarGroupLabel>Sites</SidebarGroupLabel>
+                        <SidebarMenu>
+                            {props.site_names.map((siteName) => (
                                 <SidebarMenuItem key={siteName}>
-                                    <SidebarMenuButton asChild isActive={url === `/sites/${siteName}`}>
+                                    <SidebarMenuButton asChild isActive={url.startsWith(`/sites/${siteName}`)}>
                                         <Link href={`/sites/${siteName}`}>
                                             <Globe />
                                             <span>{siteName}</span>
                                         </Link>
                                     </SidebarMenuButton>
                                 </SidebarMenuItem>
-                            ))
-                        )}
-                    </SidebarMenu>
-                </SidebarGroup>
+                            ))}
+                        </SidebarMenu>
+                    </SidebarGroup>
+                )}
 
                 <SidebarGroup className="mt-auto">
                     <SidebarMenu>
@@ -125,7 +114,7 @@ export function AppSidebar() {
                                     target="_blank"
                                     rel="noreferrer"
                                 >
-                                    <BookOpen />
+                                    <BookOpenText />
                                     <span>Documentation</span>
                                 </a>
                             </SidebarMenuButton>
@@ -158,8 +147,8 @@ export function AppSidebar() {
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem asChild>
                                         <Link href="/settings/security">
-                                            <ShieldCheck />
-                                            Security
+                                            <Settings />
+                                            Settings
                                         </Link>
                                     </DropdownMenuItem>
                                     <DropdownMenuItem onSelect={() => router.post('/logout')}>

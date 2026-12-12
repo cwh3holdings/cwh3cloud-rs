@@ -1,8 +1,9 @@
 import { router } from '@inertiajs/react';
-import { Rocket, RotateCcw } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
+import { RadioTower, Undo2 } from 'lucide-react';
+import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { Heading, Text, TextLink, panel } from '@/components/typography';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -16,7 +17,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { shortSha, timeAgo } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
 type Site = {
@@ -45,52 +46,35 @@ type Deployment = {
     can_revert: boolean;
 };
 
-const STATUS_STYLES: Record<Status, string> = {
-    queued: 'bg-muted text-muted-foreground',
-    running: 'bg-blue-100 text-blue-800',
-    succeeded: 'bg-emerald-100 text-emerald-800',
-    failed: 'bg-red-100 text-red-800',
-};
+const STATUS_COLORS = {
+    queued: 'zinc',
+    running: 'blue',
+    succeeded: 'green',
+    failed: 'red',
+} as const;
 
-const STATUS_LABELS: Record<Status, string> = {
-    queued: 'Queued',
-    running: 'Running',
-    succeeded: 'Live',
-    failed: 'Failed',
-};
-
-function Row({ label, children }: { label: string; children: ReactNode }) {
-    return (
-        <>
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd>{children}</dd>
-        </>
-    );
+function statusLabel(status: Status): string {
+    return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-function when(iso: string): string {
-    return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+function isFinished(deployment: Deployment): boolean {
+    return deployment.status === 'succeeded' || deployment.status === 'failed';
 }
 
-function shortCommit(commit: string | null): string {
-    return commit ? commit.slice(0, 7) : '';
-}
-
-function RevertButton({ site, deployment }: { site: Site; deployment: Deployment }) {
+function RevertButton({ site, deployment, disabled }: { site: Site; deployment: Deployment; disabled: boolean }) {
     return (
         <AlertDialog>
             <AlertDialogTrigger asChild>
-                <Button variant="outline" size="sm">
-                    <RotateCcw />
+                <Button variant="outline" size="sm" disabled={disabled} onClick={(event) => event.stopPropagation()}>
                     Revert to this
                 </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
                 <AlertDialogHeader>
-                    <AlertDialogTitle>Revert {site.name}?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                        Commit {shortCommit(deployment.commit)} goes live again. Database migrations aren't undone.
-                    </AlertDialogDescription>
+                    <AlertDialogTitle>
+                        Make {shortSha(deployment.commit) ?? 'this Deployment'} live again?
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>Database migrations are not undone.</AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -105,36 +89,80 @@ function RevertButton({ site, deployment }: { site: Site; deployment: Deployment
     );
 }
 
-function DeploymentItem({ site, deployment }: { site: Site; deployment: Deployment }) {
+function DeploymentEntry({
+    site,
+    deployment,
+    isFirst,
+    isBusy,
+}: {
+    site: Site;
+    deployment: Deployment;
+    isFirst: boolean;
+    isBusy: boolean;
+}) {
     const isLive = deployment.release !== null && deployment.release === site.live_release;
-    const status = deployment.status === 'succeeded' && !isLive ? null : deployment.status;
 
     return (
-        <li className="space-y-2 py-4">
-            <div className="flex flex-wrap items-center gap-3">
-                <span className="font-medium">{deployment.kind === 'deploy' ? 'Deploy' : 'Revert'}</span>
-                {deployment.commit && <code className="text-xs">{shortCommit(deployment.commit)}</code>}
-                <span className="text-sm text-muted-foreground">{when(deployment.created_at)}</span>
-                {status && (
-                    <Badge variant="outline" className={cn('border-transparent', STATUS_STYLES[status])}>
-                        {STATUS_LABELS[status]}
-                    </Badge>
-                )}
-                {deployment.can_revert && (
-                    <span className="ml-auto">
-                        <RevertButton site={site} deployment={deployment} />
-                    </span>
-                )}
-            </div>
-            {deployment.output && (
-                <details open={deployment.status === 'failed'}>
-                    <summary className="cursor-pointer text-sm text-muted-foreground">Log</summary>
-                    <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">
-                        {deployment.output}
-                    </pre>
-                </details>
+        <details
+            className={cn(
+                'rounded-xl border p-4',
+                isLive ? 'border-green-500/60 dark:border-green-500/50' : 'border-zinc-200 dark:border-zinc-700',
             )}
-        </li>
+            open={isFirst && !isFinished(deployment)}
+        >
+            <summary className="flex cursor-pointer flex-wrap items-center gap-3">
+                {isLive ? (
+                    <Badge variant="green">
+                        <RadioTower />
+                        Live
+                    </Badge>
+                ) : (
+                    <Badge variant={STATUS_COLORS[deployment.status]}>{statusLabel(deployment.status)}</Badge>
+                )}
+                <span className="font-mono text-sm">{shortSha(deployment.commit) ?? 'latest'}</span>
+                {deployment.build_tag && <Text className="truncate">{deployment.build_tag}</Text>}
+                <span className="ms-auto flex items-center gap-3">
+                    <Text>Manual · {timeAgo(deployment.created_at)}</Text>
+                    {deployment.status === 'succeeded' &&
+                        !isLive &&
+                        (deployment.can_revert ? (
+                            <RevertButton site={site} deployment={deployment} disabled={isBusy} />
+                        ) : (
+                            <Text className="text-xs">No longer on the server</Text>
+                        ))}
+                </span>
+            </summary>
+            <pre className="mt-4 max-h-96 overflow-auto rounded-lg bg-zinc-100 p-3 text-xs whitespace-pre-wrap dark:bg-zinc-900">
+                {deployment.output || 'Waiting for the queue worker…'}
+            </pre>
+        </details>
+    );
+}
+
+function RevertEntry({ revert, deployments }: { revert: Deployment; deployments: Deployment[] }) {
+    const target = deployments.find(
+        (deployment) => deployment.kind === 'deploy' && deployment.release === revert.release,
+    );
+    const sha = shortSha(target?.commit ?? revert.commit);
+
+    return (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-zinc-200 px-4 py-3 dark:border-zinc-700">
+            <Badge variant={STATUS_COLORS[revert.status]}>
+                <Undo2 />
+                Revert · {statusLabel(revert.status)}
+            </Badge>
+            <Text>
+                {sha ? (
+                    <>
+                        Switched back to <span className="font-mono">{sha}</span>
+                    </>
+                ) : (
+                    'Switched back to an earlier Deployment'
+                )}
+                {revert.status === 'failed' && revert.output && ` — ${revert.output}`}
+            </Text>
+            <Text className="ms-auto">{timeAgo(revert.created_at)}</Text>
+        </div>
     );
 }
 
@@ -143,103 +171,121 @@ export default function Show({
     deployments,
     is_busy,
     server_ip,
+    response_ms,
 }: {
     site: Site;
     deployments: Deployment[];
     is_busy: boolean;
     server_ip: string | null;
+    response_ms: number | null;
 }) {
     useEffect(() => {
         if (!is_busy) {
             return;
         }
-        const timer = window.setInterval(() => router.reload({ only: ['site', 'deployments', 'is_busy'] }), 3000);
+        const timer = window.setInterval(
+            () => router.reload({ only: ['site', 'deployments', 'is_busy', 'response_ms'] }),
+            3000,
+        );
         return () => window.clearInterval(timer);
     }, [is_busy]);
 
-    return (
-        <AppLayout title={site.name} description={`https://${site.domain}`}>
-            <Card>
-                <CardHeader>
-                    <CardTitle>Deployments</CardTitle>
-                    <CardDescription>
-                        Deploy installs the newest Build from {site.repository}. The last 5 Releases are kept for
-                        reverting.
-                    </CardDescription>
-                    <CardAction>
-                        <Button disabled={is_busy} onClick={() => router.post(`/sites/${site.name}/deployments`)}>
-                            <Rocket />
-                            {is_busy ? 'Deploying…' : 'Deploy'}
-                        </Button>
-                    </CardAction>
-                </CardHeader>
-                <CardContent>
-                    {deployments.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">Not deployed yet.</p>
-                    ) : (
-                        <ul className="divide-y">
-                            {deployments.map((deployment) => (
-                                <DeploymentItem key={deployment.id} site={site} deployment={deployment} />
-                            ))}
-                        </ul>
-                    )}
-                </CardContent>
-            </Card>
+    const isUp = response_ms !== null;
 
-            <Card>
-                <CardHeader>
-                    <CardTitle>Site</CardTitle>
-                </CardHeader>
-                <CardContent>
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-8 gap-y-2 text-sm">
-                        <Row label="Repository">
-                            <a
-                                href={`https://github.com/${site.repository}`}
+    return (
+        <AppLayout
+            title={site.name}
+            description={
+                <>
+                    <TextLink href={`https://${site.domain}`} target="_blank" rel="noreferrer">
+                        {site.domain}
+                    </TextLink>
+                    {' · '}
+                    <TextLink href={`https://github.com/${site.repository}`} target="_blank" rel="noreferrer">
+                        {site.repository}
+                    </TextLink>
+                    {` · ${site.branch}`}
+                </>
+            }
+            actions={
+                <Button disabled={is_busy} onClick={() => router.post(`/sites/${site.name}/deployments`)}>
+                    Deploy
+                </Button>
+            }
+        >
+            <div className="grid gap-4 md:grid-cols-2">
+                <div className={cn(panel, 'space-y-3')}>
+                    <Heading>Domains</Heading>
+                    <ul className="space-y-1">
+                        <li className="flex items-center gap-2 text-sm">
+                            <span
+                                className={cn('size-2 shrink-0 rounded-full', isUp ? 'bg-green-500' : 'bg-red-500')}
+                            />
+                            <TextLink
+                                href={`https://${site.domain}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="hover:underline"
+                                className="truncate"
                             >
-                                {site.repository}
-                            </a>
-                        </Row>
-                        <Row label="Branch">{site.branch}</Row>
-                        <Row label="Live">
-                            {site.live_commit ? (
-                                <>
-                                    <code className="text-xs">{shortCommit(site.live_commit)}</code>
-                                    {site.deployed_at && (
-                                        <span className="text-muted-foreground"> · since {when(site.deployed_at)}</span>
-                                    )}
-                                </>
-                            ) : (
-                                'Not deployed yet'
-                            )}
-                        </Row>
-                        <Row label="Local port">{site.port}</Row>
-                    </dl>
-                </CardContent>
-            </Card>
+                                {site.domain}
+                            </TextLink>
+                            <Text className="ms-auto shrink-0 text-xs">
+                                {isUp ? `Up · ${response_ms} ms` : 'Not answering'}
+                            </Text>
+                        </li>
+                    </ul>
+                    <Text className="text-xs">
+                        Checked with a request to /up on the Site, each time this page loads.
+                    </Text>
+                </div>
 
-            <Card>
-                <CardHeader>
-                    <CardTitle>DNS</CardTitle>
-                    <CardDescription>
-                        At your DNS provider, point the domain at the Shared Server. Caddy gets an HTTPS certificate
-                        once it resolves.
-                    </CardDescription>
-                </CardHeader>
-                <CardContent>
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-8 gap-y-2 text-sm">
-                        <Row label="Type">A</Row>
-                        <Row label="Name">
-                            <code>{site.domain}</code>
-                        </Row>
-                        <Row label="Value">
-                            {server_ip ? <code>{server_ip}</code> : "The same IP address as the Console's domain"}
-                        </Row>
+                <div className={cn(panel, 'space-y-3')}>
+                    <Heading>DNS</Heading>
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                        <dt className="text-zinc-500 dark:text-zinc-400">Type</dt>
+                        <dd>A</dd>
+                        <dt className="text-zinc-500 dark:text-zinc-400">Name</dt>
+                        <dd className="font-mono text-xs leading-5">{site.domain}</dd>
+                        <dt className="text-zinc-500 dark:text-zinc-400">Value</dt>
+                        <dd className={server_ip ? 'font-mono text-xs leading-5' : undefined}>
+                            {server_ip ?? "The same IP address as the Console's Domain"}
+                        </dd>
                     </dl>
-                </CardContent>
-            </Card>
+                    <Text className="text-xs">
+                        Add this record at your DNS provider. Caddy gets the HTTPS certificate once it resolves.
+                    </Text>
+                </div>
+            </div>
+
+            <div className="space-y-3">
+                <div className="space-y-1">
+                    <Heading size="lg" level={2}>
+                        Deployments
+                    </Heading>
+                    <Text>
+                        The last 5 successful Deployments stay on the server. Revert makes one of them live again in
+                        seconds, without rebuilding. Database migrations are not undone.
+                    </Text>
+                </div>
+
+                {deployments.length === 0 ? (
+                    <Text>No Deployments yet.</Text>
+                ) : (
+                    deployments.map((deployment, index) =>
+                        deployment.kind === 'deploy' ? (
+                            <DeploymentEntry
+                                key={deployment.id}
+                                site={site}
+                                deployment={deployment}
+                                isFirst={index === 0}
+                                isBusy={is_busy}
+                            />
+                        ) : (
+                            <RevertEntry key={deployment.id} revert={deployment} deployments={deployments} />
+                        ),
+                    )
+                )}
+            </div>
         </AppLayout>
     );
 }

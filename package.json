@@ -14,7 +14,7 @@
         "check:fix": "vp check --fix"
     },
     "dependencies": {
-        "@fontsource-variable/geist": "^5.3.1",
+        "@fontsource-variable/instrument-sans": "^5.3.1",
         "@inertiajs/react": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
         "@tailwindcss/vite": "^4.3.3",
