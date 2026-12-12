@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Restarts the Shared Server in one minute, so the Console can answer before it goes down.
+# Run by the Console through sudo (docs/adr/0006). Takes no arguments.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "Run as root." >&2; exit 1; }
+[[ $# -eq 0 ]] || { echo "Usage: cwh3-server-restart" >&2; exit 64; }
+shutdown -r +1 "Restarting from the CWH3 Console" >/dev/null 2>&1

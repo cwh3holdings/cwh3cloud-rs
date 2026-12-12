@@ -2,8 +2,8 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
-use crate::http::handlers::dashboard;
 use crate::http::handlers::settings::{recovery_codes, security, two_factor};
+use crate::http::handlers::{dashboard, server_restart};
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
 pub fn routes(route: &mut Router) {
@@ -30,6 +30,7 @@ pub fn routes(route: &mut Router) {
 
         route.middleware(require_two_factor).group(|route| {
             route.get("/", dashboard::show);
+            route.post("/server/restart", server_restart::store);
         });
     });
 
