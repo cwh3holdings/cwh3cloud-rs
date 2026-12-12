@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::process::{self, Process};
 use laravel::queue::{Queueable, job};
 
-use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site};
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site, console_release_commit};
 use crate::support::github;
 
 /// Runs a Deploy or a Revert through the Shared Server's root scripts, and records its log.
@@ -84,7 +84,12 @@ impl Log {
 
 async fn deploy(site: &Site, deployment: &mut Deployment, log: &mut Log) -> Result<Live, String> {
     log.line(format!("Looking for the newest Build of {}", site.repository));
-    let build = github::latest_build(&site.repository)
+    let asset = if site.is_console() {
+        github::CONSOLE_BUILD_ASSET
+    } else {
+        github::BUILD_ASSET
+    };
+    let build = github::latest_build(&site.repository, asset)
         .await
         .map_err(|error| format!("Couldn't read the repository's releases on GitHub: {error}"))?
         .ok_or("No Build found. Push to the branch and wait for the Build workflow to publish a release.")?;
@@ -105,7 +110,12 @@ async fn deploy(site: &Site, deployment: &mut Deployment, log: &mut Log) -> Resu
     }
     log.line(format!("Downloaded {} MB, checksum matches", archive.len() / 1_000_000));
 
-    let result = Process::new(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-deploy", &site.name])
+    let command = if site.is_console() {
+        ["sudo", "-n", "/opt/cwh3/bin/cwh3-console-deploy", &build.tag]
+    } else {
+        ["sudo", "-n", "/opt/cwh3/bin/cwh3-site-deploy", &site.name]
+    };
+    let result = Process::new(command)
         .input(archive)
         .timeout(10.minutes())
         .run()
@@ -129,19 +139,26 @@ async fn revert(site: &Site, deployment: &Deployment, log: &mut Log) -> Result<L
     let release = deployment.release.clone().ok_or("No Release to revert to.")?;
     log.line(format!("Switching {} back to Release {release}", site.name));
 
-    let result = process::run(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-revert", &site.name, &release])
-        .await
-        .map_err(|error| format!("The revert script didn't finish: {error}"))?;
+    let result = if site.is_console() {
+        process::run(["sudo", "-n", "/opt/cwh3/bin/cwh3-console-revert", &release]).await
+    } else {
+        process::run(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-revert", &site.name, &release]).await
+    }
+    .map_err(|error| format!("The revert script didn't finish: {error}"))?;
     log.line(result.output());
     log.line(result.error_output());
     if !result.successful() {
         return Err("The revert failed. The Release that was live is still live.".to_owned());
     }
 
-    let commit = release
-        .split_once('-')
-        .map(|(_, commit)| commit.to_owned())
-        .unwrap_or_default();
+    let commit = if site.is_console() {
+        console_release_commit(&release).unwrap_or_default()
+    } else {
+        release
+            .split_once('-')
+            .map(|(_, commit)| commit.to_owned())
+            .unwrap_or_default()
+    };
     Ok(Live { release, commit })
 }
 

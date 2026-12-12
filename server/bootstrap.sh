@@ -406,6 +406,9 @@ done
 curl -fs -o /dev/null "http://127.0.0.1:$CONSOLE_PORT/up" ||
 	{ echo "The Console didn't answer on /up. See: journalctl -u cwh3-console" >&2; exit 1; }
 
+log "Listing the Console as a Site"
+(cd "$release" && sudo -u "$CONSOLE_USER" ./app sites:register-console "$CONSOLE_DOMAIN" "$CONSOLE_PORT" "$REPO")
+
 log "Removing old Console Builds"
 # shellcheck disable=SC2012
 ls -1t "$CONSOLE_HOME/releases" | tail -n "+$((RELEASES_KEPT + 1))" | while read -r old; do

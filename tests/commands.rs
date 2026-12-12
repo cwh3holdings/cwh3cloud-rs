@@ -26,3 +26,21 @@ async fn it_refuses_an_email_that_is_taken(app: Application) -> laravel::Result<
 
     Ok(())
 }
+
+#[laravel::test]
+async fn it_lists_the_console_as_a_site(app: Application) -> laravel::Result<()> {
+    app.command("sites:register-console console.example.com 8001 example/console")
+        .await
+        .assert_successful();
+    app.command("sites:register-console new.example.com 8001 example/console")
+        .await
+        .assert_successful();
+
+    let sites = app::models::Site::query().get().await?;
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].name, "console");
+    assert_eq!(sites[0].domain, "new.example.com");
+    assert_eq!(sites[0].port, 8001);
+
+    Ok(())
+}

@@ -1,4 +1,4 @@
-use laravel::model::{Faker, IntoCreate, create, factory, model};
+use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
 /// A Laravel Rust app hosted on the Shared Server, with its own user, database and port.
@@ -22,6 +22,54 @@ pub struct Site {
     pub updated_at: Timestamp,
 }
 
+impl Site {
+    /// The Site name the Console has for itself.
+    pub const CONSOLE: &str = "console";
+
+    /// Whether this is the Console itself, which bootstrap.sh installs and its own scripts deploy.
+    pub fn is_console(&self) -> bool {
+        self.name == Self::CONSOLE
+    }
+
+    /// Records the Release the Console really runs. After a Deploy or Revert of the Console,
+    /// cwh3-console-restart switches back if the new Release doesn't come up, which only shows
+    /// once the Console is running again.
+    pub async fn sync_console_release(&mut self) -> laravel::Result<()> {
+        let release = running_console_release();
+        if !self.is_console() || release.is_none() || self.live_release == release {
+            return Ok(());
+        }
+        let commit = release.as_deref().and_then(console_release_commit);
+        let site = self;
+        update!(site {
+            live_release: release,
+            live_commit: commit,
+        })
+        .await
+    }
+}
+
+/// The Console Release this process runs, from its working directory: bootstrap.sh starts it in
+/// `/home/console/current`, a link to `releases/<Release>`. `None` outside the Shared Server.
+pub fn running_console_release() -> Option<String> {
+    let directory = std::env::current_dir().ok()?;
+    let release = directory.file_name()?.to_str()?;
+    is_console_release(release).then(|| release.to_owned())
+}
+
+/// `build-<12 hex>`, or `local-<timestamp>` for a Build bootstrap.sh installed from a file.
+pub fn is_console_release(release: &str) -> bool {
+    let hex = |text: &str, length: usize| text.len() == length && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let digits = |text: &str, length: usize| text.len() == length && text.bytes().all(|byte| byte.is_ascii_digit());
+    release.strip_prefix("build-").is_some_and(|commit| hex(commit, 12))
+        || release.strip_prefix("local-").is_some_and(|stamp| digits(stamp, 14))
+}
+
+/// The commit a Console Release was built from, when its name says.
+pub fn console_release_commit(release: &str) -> Option<String> {
+    release.strip_prefix("build-").map(str::to_owned)
+}
+
 #[factory(Site)]
 pub struct SiteFactory;
 
@@ -34,5 +82,22 @@ impl SiteFactory {
             port: fake.unique().number(8101..9000i32),
             name,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_console_release_names() {
+        assert!(is_console_release("build-0123456789ab"));
+        assert!(is_console_release("local-20261212221100"));
+        assert!(!is_console_release("build-xyz"));
+        assert!(!is_console_release("cwh3cloud-rs"));
+        assert_eq!(
+            console_release_commit("build-0123456789ab").as_deref(),
+            Some("0123456789ab")
+        );
     }
 }

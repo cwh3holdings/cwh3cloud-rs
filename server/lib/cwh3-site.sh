@@ -9,6 +9,13 @@ SITE_PORT_MIN=8101
 SITE_PORT_MAX=8999
 RELEASES_KEPT=5
 
+# The Console is a Site too, but bootstrap.sh installs it, so it has its own
+# user, service and port. Keep these in step with bootstrap.sh.
+CONSOLE_USER=console
+CONSOLE_HOME=/home/console
+CONSOLE_PORT=8001
+CONSOLE_UNITS=(cwh3-console.service cwh3-console-worker.service)
+
 # die MESSAGE [EXIT_CODE]
 die() {
 	echo "$1" >&2
@@ -73,4 +80,19 @@ current_release() {
 	local target
 	target=$(readlink "$1/current" 2>/dev/null) || return 0
 	basename "$target"
+}
+
+# A Console Release is named after its Build: build-<12 hex>, or local-<timestamp> for one
+# bootstrap.sh installed from a file.
+check_console_release() {
+	[[ "$1" =~ ^(build-[0-9a-f]{12}|local-[0-9]{14})$ ]] || die "Not a Console Release: $1" 65
+}
+
+# Restarts the Console a few seconds from now, outside the Console's own services, so the job
+# that asked for it can record the result first. If the new Release doesn't answer /up, the
+# restart switches back to PREVIOUS.
+schedule_console_restart() {
+	local previous="$1"
+	systemd-run --quiet --collect --unit "cwh3-console-restart-$(date +%s)" --on-active=5 \
+		/opt/cwh3/bin/cwh3-console-restart "$previous"
 }

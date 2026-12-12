@@ -152,3 +152,48 @@ async fn only_one_deployment_runs_at_a_time(app: Application) -> laravel::Result
 
     Ok(())
 }
+
+#[laravel::test]
+async fn deploying_the_console_installs_its_own_build(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = create!(Site {
+        name: Site::CONSOLE,
+        repository: "example/console",
+        domain: "console.example.com",
+        port: 8001
+    })
+    .await?;
+    let downloads = "https://github.com/example/console/releases/download/build-cccccccccccc";
+    let digest = "a".repeat(64);
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            json!([{
+                "tag_name": "build-cccccccccccc",
+                "published_at": "2026-12-12T09:00:00Z",
+                "assets": [
+                    { "name": "console-build.tar.gz", "browser_download_url": format!("{downloads}/console-build.tar.gz") },
+                    { "name": "console-build.tar.gz.sha256", "browser_download_url": format!("{downloads}/console-build.tar.gz.sha256") },
+                ],
+            }]),
+        )
+        .with("console-build.tar.gz.sha256", format!("{digest}  console-build.tar.gz\n"))
+        .with("console-build.tar.gz", "the build");
+    let processes = process::fake().with("sha256sum", format!("{digest}  -\n")).with(
+        "sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc",
+        "The Console restarts in a few seconds.\nrelease=build-cccccccccccc\n",
+    );
+
+    app.post("/sites/console/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/console");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc");
+    processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-deploy *");
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.live_release.as_deref(), Some("build-cccccccccccc"));
+    assert_eq!(site.live_commit.as_deref(), Some("cccccccccccc"));
+
+    Ok(())
+}

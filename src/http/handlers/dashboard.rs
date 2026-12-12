@@ -20,7 +20,8 @@ struct SiteSummary {
 #[laravel::auth::page(home)]
 pub async fn show() -> laravel::Result<Page> {
     let mut sites = Vec::new();
-    for site in Site::query().order_by(Site::name).get().await? {
+    for mut site in Site::query().order_by(Site::name).get().await? {
+        site.sync_console_release().await?;
         sites.push(SiteSummary {
             response_ms: shared_server::site_response_ms(site.port).await,
             name: site.name,
