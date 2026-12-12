@@ -4,6 +4,7 @@
 # run installs the newest Console Build, which is also how the Console is updated for now.
 #
 # Usage, as root:
+#   ./bootstrap.sh       asks for the domain and email, and for your Console login at the end
 #   ./bootstrap.sh --console-domain console.example.com --email you@example.com
 #   ./bootstrap.sh ... --build build-0123456789ab      install a specific Console Build
 #   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
@@ -39,6 +40,12 @@ while [[ $# -gt 0 ]]; do
 	*) echo "Unknown argument: $1" >&2; usage ;;
 	esac
 done
+# Run from a terminal, the script asks for anything it wasn't given.
+if [[ -t 0 ]]; then
+	[[ -n "$CONSOLE_DOMAIN" ]] || read -rp "Console domain (such as console.example.com): " CONSOLE_DOMAIN
+	[[ -n "$ACME_EMAIL" ]] || read -rp "Email for Let's Encrypt certificate notices: " ACME_EMAIL
+	CONSOLE_DOMAIN="${CONSOLE_DOMAIN,,}"
+fi
 [[ -n "$CONSOLE_DOMAIN" && -n "$ACME_EMAIL" ]] || usage
 [[ "$CONSOLE_DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "Not a domain: $CONSOLE_DOMAIN" >&2; exit 64; }
 [[ -z "$BUILD_TAG" || "$BUILD_TAG" =~ ^build-[0-9a-f]{12}$ ]] || { echo "Not a Build tag: $BUILD_TAG" >&2; exit 64; }
@@ -94,7 +101,7 @@ apt-get install -y -q ca-certificates curl gnupg jq sudo openssl ufw unattended-
 
 log "Installing all pending updates"
 # Lightsail's image can be weeks behind. This brings in every published fix, including the kernel
-# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, per
+# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, linux-aws-7.0 7.0.0-1017, per
 # https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11). A new kernel needs a reboot,
 # which happens at the end of this script.
 apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
@@ -371,11 +378,30 @@ caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
 systemctl enable caddy >/dev/null
 systemctl reload-or-restart caddy
 
-has_user=$(sudo -u "$CONSOLE_USER" psql -tAc "SELECT count(*) FROM users" "$CONSOLE_USER")
+user_count() { sudo -u "$CONSOLE_USER" psql -tAc "SELECT count(*) FROM users" "$CONSOLE_USER"; }
+
+# The `cd` runs as $CONSOLE_USER because $CONSOLE_HOME is private to that user.
+create_login() {
+	sudo -u "$CONSOLE_USER" sh -c 'cd "$1" && shift && exec ./app users:create "$@"' _ "$CONSOLE_HOME/current" "$@"
+}
+
+if [[ "$(user_count)" == "0" && -t 0 ]]; then
+	log "Creating your Console login"
+	for _ in 1 2 3; do
+		read -rp "Your name: " login_name
+		read -rp "Your email [$ACME_EMAIL]: " login_email
+		login_email="${login_email:-$ACME_EMAIL}"
+		if [[ -n "$login_name" ]] && create_login "$login_name" "$login_email"; then
+			break
+		fi
+		echo "That didn't work; try again."
+	done
+fi
+
 log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
-if [[ "$has_user" == "0" ]]; then
+if [[ "$(user_count)" == "0" ]]; then
 	echo "Create your login with:"
-	echo "  cd $CONSOLE_HOME/current && sudo -u $CONSOLE_USER ./app users:create \"Your Name\" you@example.com"
+	echo "  sudo -u $CONSOLE_USER sh -c 'cd $CONSOLE_HOME/current && exec ./app users:create \"Your Name\" you@example.com'"
 fi
 
 if [[ -f /var/run/reboot-required ]]; then

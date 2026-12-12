@@ -13,19 +13,19 @@ The script is safe to run again. Each run installs the newest Console Build, run
 
    ```sh
    curl -fsSL -o bootstrap.sh https://raw.githubusercontent.com/cwh3holdings/cwh3cloud-rs/main/server/bootstrap.sh
-   sudo bash bootstrap.sh --console-domain console.example.com --email you@example.com
+   sudo bash bootstrap.sh
    ```
 
-   The email address is only given to Let's Encrypt for certificate notices.
-5. Create your login. The script prints this command when no user exists yet:
+   It asks for the Console's domain and an email address for Let's Encrypt certificate notices. You can pass them instead with `--console-domain console.example.com --email you@example.com`.
+5. At the end, it asks for your name and email and the Console asks you to choose a password. That is your Console login. If you skip it, or run the script without a terminal, create the login later with:
 
    ```sh
-   cd /home/console/current && sudo -u console ./app users:create "Your Name" you@example.com
+   sudo -u console sh -c 'cd /home/console/current && exec ./app users:create "Your Name" you@example.com'
    ```
 
 6. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
 
-When the updates include a new kernel (a fresh Lightsail image usually needs one, such as the fix for CVE-2026-98432), the script reboots the server one minute after it finishes, which closes your SSH session. Everything starts again on its own; connect again to run step 5. Pass `--no-reboot` to reboot yourself later.
+When the updates include a new kernel (a fresh Lightsail image usually needs one, such as the fix for CVE-2026-98432), the script reboots the server one minute after it finishes, which closes your SSH session. Everything starts again on its own. Pass `--no-reboot` to reboot yourself later.
 
 The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu` with a certificate trusted through `/etc/ssh/lightsail_instance_ca.pub`, which key-only logins allow, and the script checks this before applying the settings. If your SSH user has no key in `~/.ssh/authorized_keys`, the script leaves password logins on and prints a warning.
 
