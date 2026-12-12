@@ -1,8 +1,9 @@
 import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
+import { FormField } from '@/components/form-field';
 import { AuthLayout } from '@/components/layouts';
-import { Button, Field } from '@/components/ui';
+import { Button } from '@/components/ui/button';
 
 export default function TwoFactorChallenge() {
     const [usingRecoveryCode, setUsingRecoveryCode] = useState(false);
@@ -16,11 +17,11 @@ export default function TwoFactorChallenge() {
                     : 'Enter the 6-digit code from your authenticator app.'
             }
         >
-            <Form action="/two-factor-challenge" method="post" className="space-y-4">
+            <Form action="/two-factor-challenge" method="post" className="grid gap-4">
                 {({ errors, processing }) => (
                     <>
                         {usingRecoveryCode ? (
-                            <Field
+                            <FormField
                                 label="Recovery code"
                                 name="recovery_code"
                                 autoComplete="off"
@@ -29,7 +30,7 @@ export default function TwoFactorChallenge() {
                                 error={errors.recovery_code}
                             />
                         ) : (
-                            <Field
+                            <FormField
                                 label="Code"
                                 name="code"
                                 inputMode="numeric"
@@ -45,13 +46,14 @@ export default function TwoFactorChallenge() {
                     </>
                 )}
             </Form>
-            <button
+            <Button
                 type="button"
+                variant="link"
                 onClick={() => setUsingRecoveryCode(!usingRecoveryCode)}
-                className="mt-4 text-sm text-zinc-600 underline hover:text-zinc-900"
+                className="mt-2 w-full"
             >
                 {usingRecoveryCode ? 'Use an authenticator code' : 'Use a recovery code'}
-            </button>
+            </Button>
         </AuthLayout>
     );
 }

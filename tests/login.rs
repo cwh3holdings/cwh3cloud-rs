@@ -100,6 +100,26 @@ async fn the_challenge_needs_a_password_check_first(app: Application) {
 }
 
 #[laravel::test]
+async fn signing_in_counts_as_a_password_check(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    let response = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    response.assert_redirect_to("/");
+
+    app.get("/settings/security")
+        .with_cookies_from(&response)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("settings/Security");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_user_without_two_factor_is_sent_to_set_it_up(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
 

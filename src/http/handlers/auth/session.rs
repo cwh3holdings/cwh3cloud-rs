@@ -7,6 +7,7 @@ use laravel::validation::{ValidRequest, invalid};
 
 use super::{PENDING_REMEMBER, PENDING_USER_ID, two_factor_challenge};
 use crate::http::handlers::dashboard;
+use crate::http::middleware::PASSWORD_CONFIRMED_AT;
 use crate::models::User;
 
 #[laravel::input]
@@ -49,6 +50,8 @@ pub async fn store(auth: Auth<User>, session: Session, login: ValidRequest<Login
     }
 
     auth.login(&user).remember(login.remember).await?;
+    // The password was just entered, so pages behind a password check open without asking again.
+    session.put(PASSWORD_CONFIRMED_AT, laravel::now().timestamp().as_second());
 
     Ok(Redirect::intended(dashboard::show, ()))
 }

@@ -1,15 +1,18 @@
 import { Form } from '@inertiajs/react';
 
+import { FormField } from '@/components/form-field';
 import { AuthLayout } from '@/components/layouts';
-import { Button, Field } from '@/components/ui';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
 
 export default function Login() {
     return (
         <AuthLayout title="Log in" description="Sign in to manage your Sites.">
-            <Form action="/login" method="post" className="space-y-4">
+            <Form action="/login" method="post" className="grid gap-4">
                 {({ errors, processing }) => (
                     <>
-                        <Field
+                        <FormField
                             label="Email"
                             name="email"
                             type="email"
@@ -18,7 +21,7 @@ export default function Login() {
                             required
                             error={errors.email}
                         />
-                        <Field
+                        <FormField
                             label="Password"
                             name="password"
                             type="password"
@@ -26,9 +29,10 @@ export default function Login() {
                             required
                             error={errors.password}
                         />
-                        <label className="flex items-center gap-2 text-sm text-zinc-700">
-                            <input type="checkbox" name="remember" value="true" /> Remember me
-                        </label>
+                        <div className="flex items-center gap-2">
+                            <Checkbox id="remember" name="remember" value="true" />
+                            <Label htmlFor="remember">Remember me</Label>
+                        </div>
                         <Button type="submit" disabled={processing} className="w-full">
                             Log in
                         </Button>
