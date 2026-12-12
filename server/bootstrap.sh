@@ -94,7 +94,7 @@ apt-get install -y -q ca-certificates curl gnupg jq sudo openssl ufw unattended-
 
 log "Installing all pending updates"
 # Lightsail's image can be weeks behind. This brings in every published fix, including the kernel
-# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, per
+# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, linux-aws-7.0 7.0.0-1017, per
 # https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11). A new kernel needs a reboot,
 # which happens at the end of this script.
 apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
@@ -375,7 +375,8 @@ has_user=$(sudo -u "$CONSOLE_USER" psql -tAc "SELECT count(*) FROM users" "$CONS
 log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
 if [[ "$has_user" == "0" ]]; then
 	echo "Create your login with:"
-	echo "  cd $CONSOLE_HOME/current && sudo -u $CONSOLE_USER ./app users:create \"Your Name\" you@example.com"
+	# $CONSOLE_HOME is private to $CONSOLE_USER, so the cd has to run as that user too.
+	echo "  sudo -u $CONSOLE_USER sh -c 'cd $CONSOLE_HOME/current && exec ./app users:create \"Your Name\" you@example.com'"
 fi
 
 if [[ -f /var/run/reboot-required ]]; then

@@ -20,7 +20,7 @@ The script is safe to run again. Each run installs the newest Console Build, run
 5. Create your login. The script prints this command when no user exists yet:
 
    ```sh
-   cd /home/console/current && sudo -u console ./app users:create "Your Name" you@example.com
+   sudo -u console sh -c 'cd /home/console/current && exec ./app users:create "Your Name" you@example.com'
    ```
 
 6. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
