@@ -17,6 +17,8 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
@@ -29,6 +31,7 @@ type Site = {
     live_release: string | null;
     live_commit: string | null;
     deployed_at: string | null;
+    auto_deploy: boolean;
 };
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -36,6 +39,7 @@ type Status = 'queued' | 'running' | 'succeeded' | 'failed';
 type Deployment = {
     id: number;
     kind: 'deploy' | 'revert';
+    trigger: 'manual' | 'push';
     status: Status;
     build_tag: string | null;
     commit: string | null;
@@ -122,7 +126,9 @@ function DeploymentEntry({
                 <span className="font-mono text-sm">{shortSha(deployment.commit) ?? 'latest'}</span>
                 {deployment.build_tag && <Text className="truncate">{deployment.build_tag}</Text>}
                 <span className="ms-auto flex items-center gap-3">
-                    <Text>Manual · {timeAgo(deployment.created_at)}</Text>
+                    <Text>
+                        {deployment.trigger === 'push' ? 'Push' : 'Manual'} · {timeAgo(deployment.created_at)}
+                    </Text>
                     {deployment.status === 'succeeded' &&
                         !isLive &&
                         (deployment.can_revert ? (
@@ -254,6 +260,20 @@ export default function Show({
                     <Text className="text-xs">
                         Add this record at your DNS provider. Caddy gets the HTTPS certificate once it resolves.
                     </Text>
+                </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+                <Switch
+                    id="auto-deploy"
+                    checked={site.auto_deploy}
+                    onCheckedChange={() => router.put(`/sites/${site.name}/auto-deploy`, {}, { preserveScroll: true })}
+                />
+                <div>
+                    <Label htmlFor="auto-deploy" className="font-medium">
+                        Deploy automatically when {site.branch} is pushed to
+                    </Label>
+                    <Text className="text-xs">Each new Build deploys within a minute of GitHub publishing it.</Text>
                 </div>
             </div>
 

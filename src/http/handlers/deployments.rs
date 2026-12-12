@@ -1,10 +1,9 @@
-use laravel::model::create;
 use laravel::prelude::*;
 use serde::Deserialize;
 
 use super::sites;
 use crate::jobs::RunDeployment;
-use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site};
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site};
 
 /// Queues a Deploy of the newest Build. The Console worker runs it.
 pub async fn store(site: Site, session: Session) -> laravel::Result<Redirect> {
@@ -39,24 +38,12 @@ pub async fn revert(site: Site, session: Session, Params(params): Params<RevertP
 }
 
 async fn queue(site: &Site, session: &Session, kind: DeploymentKind, release: Option<String>) -> laravel::Result<()> {
-    let is_busy = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id))
-        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
-        .exists()
-        .await?;
-    if is_busy {
+    if RunDeployment::queue(site, kind, DeploymentTrigger::Manual, release)
+        .await?
+        .is_none()
+    {
         session.flash("status", "A Deployment is already running for this Site.".to_owned());
-        return Ok(());
     }
-
-    let deployment = create!(Deployment {
-        site_id: site.id,
-        kind: kind,
-        status: DeploymentStatus::Queued,
-        release: release,
-    })
-    .await?;
-    RunDeployment { deployment }.dispatch().await?;
 
     Ok(())
 }
