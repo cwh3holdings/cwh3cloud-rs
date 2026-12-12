@@ -7,6 +7,7 @@
 #   ./bootstrap.sh --console-domain console.example.com --email you@example.com
 #   ./bootstrap.sh ... --build build-0123456789ab      install a specific Console Build
 #   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
+#   ./bootstrap.sh ... --no-reboot     don't reboot when a security update needs it
 set -euo pipefail
 
 REPO=cwh3holdings/cwh3cloud-rs
@@ -15,17 +16,15 @@ CONSOLE_USER=console
 CONSOLE_HOME=/home/$CONSOLE_USER
 CONSOLE_PORT=8001
 RELEASES_KEPT=5
-# The fix for CVE-2026-98432, a critical remote flaw in the kernel's TCP handling
-# (https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11).
-KERNEL_FIXED=6.8.0-149
 
 CONSOLE_DOMAIN=""
 ACME_EMAIL=""
 BUILD_TAG=""
 BUILD_FILE=""
+REBOOT=1
 
 usage() {
-	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--build TAG | --build-file PATH]" >&2
+	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--build TAG | --build-file PATH] [--no-reboot]" >&2
 	exit 64
 }
 
@@ -35,6 +34,7 @@ while [[ $# -gt 0 ]]; do
 	--email) ACME_EMAIL="${2:-}"; shift 2 ;;
 	--build) BUILD_TAG="${2:-}"; shift 2 ;;
 	--build-file) BUILD_FILE="${2:-}"; shift 2 ;;
+	--no-reboot) REBOOT=0; shift ;;
 	-h | --help) usage ;;
 	*) echo "Unknown argument: $1" >&2; usage ;;
 	esac
@@ -92,6 +92,27 @@ fi
 apt-get update -q
 apt-get install -y -q ca-certificates curl gnupg jq sudo openssl ufw unattended-upgrades postgresql
 
+log "Installing all pending updates"
+# Lightsail's image can be weeks behind. This brings in every published fix, including the kernel
+# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, per
+# https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11). A new kernel needs a reboot,
+# which happens at the end of this script.
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
+
+log "Checking for PHP"
+# Sites are Laravel Rust only (ADR 0008), so nothing here needs PHP. An image or an earlier setup
+# may have left it installed, and an out-of-date PHP is a security hole, so bring it up to date.
+# CVE-2026-109618 and CVE-2026-109619 are fixed in php8.3 8.3.6-0ubuntu0.24.04.13 (checked
+# 2026-12-11 at https://ubuntu.com/security/CVE-2026-109618 and .../CVE-2026-109619).
+mapfile -t php_packages < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*' 2>/dev/null | awk '$1 == "ii" { print $2 }')
+if ((${#php_packages[@]} == 0)); then
+	echo "PHP is not installed."
+else
+	echo "Upgrading ${#php_packages[@]} PHP packages: ${php_packages[*]}"
+	apt-get install -y -q --only-upgrade "${php_packages[@]}"
+	echo "Nothing on this server uses PHP. To remove it: apt-get purge 'php*' && apt-get autoremove"
+fi
+
 log "Installing Caddy"
 if ! gpg --show-keys "$caddy_keyring" >/dev/null 2>&1; then
 	# Written to a temporary file first, so a failed download can't leave an empty keyring behind...
@@ -114,11 +135,79 @@ else
 	ufw --force enable >/dev/null
 fi
 
+log "Hardening SSH"
+# Key-only logins, no root. Lightsail logs in as "ubuntu" with a key, so this changes nothing for
+# that login. It is skipped if the user running this script has no SSH key, so nobody is locked out.
+admin_user="${SUDO_USER:-root}"
+admin_keys="$(getent passwd "$admin_user" | cut -d: -f6)/.ssh/authorized_keys"
+if ! command -v sshd >/dev/null; then
+	echo "No SSH server installed; skipped."
+elif [[ ! -s "$admin_keys" ]]; then
+	echo "WARNING: $admin_user has no SSH key in $admin_keys, so password logins stay on."
+else
+	# Named 50- so it wins over the image's 60-cloudimg-settings.conf (sshd keeps the first value).
+	cat >/etc/ssh/sshd_config.d/50-cwh3.conf <<'SSH'
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+X11Forwarding no
+AllowAgentForwarding no
+MaxAuthTries 3
+LoginGraceTime 30
+SSH
+	install -d -m 755 -o root -g root /run/sshd
+	if ! sshd -t; then
+		rm -f /etc/ssh/sshd_config.d/50-cwh3.conf
+		echo "The SSH settings failed sshd's check, so they were removed." >&2
+		exit 1
+	fi
+	# Lightsail's browser SSH signs in with a certificate trusted through this CA key. The settings
+	# above leave certificate logins on; this makes sure of it before sshd picks them up.
+	lightsail_ca=/etc/ssh/lightsail_instance_ca.pub
+	if [[ -f "$lightsail_ca" ]] && ! sshd -T 2>/dev/null | grep -qi "^trustedusercakeys $lightsail_ca"; then
+		rm -f /etc/ssh/sshd_config.d/50-cwh3.conf
+		echo "The SSH settings would have turned off Lightsail's browser SSH, so they were removed." >&2
+		exit 1
+	fi
+	systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
+
+log "Hardening the network stack"
+cat >/etc/sysctl.d/90-cwh3-hardening.conf <<'SYSCTL'
+net.ipv4.tcp_syncookies = 1
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv6.conf.all.accept_source_route = 0
+net.ipv4.conf.all.log_martians = 1
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+fs.protected_symlinks = 1
+fs.protected_hardlinks = 1
+SYSCTL
+if [[ "$CONTAINER_TEST" == "1" ]]; then
+	echo "Written, not applied in a container."
+else
+	sysctl -q -p /etc/sysctl.d/90-cwh3-hardening.conf
+fi
+
 log "Enabling automatic security updates"
+# Ubuntu's security updates (and Caddy's) install daily. A kernel update needs a reboot to take
+# effect, so the server reboots itself at 10:00 UTC (2 or 3 AM Pacific) when one is waiting.
 cat >/etc/apt/apt.conf.d/52cwh3-unattended-upgrades <<'UU'
 Unattended-Upgrade::Origins-Pattern {
 	"site=dl.cloudsmith.io,label=caddy-stable";
 };
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "10:00";
 UU
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'UU'
 APT::Periodic::Update-Package-Lists "1";
@@ -282,16 +371,22 @@ caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
 systemctl enable caddy >/dev/null
 systemctl reload-or-restart caddy
 
-log "Checking the kernel"
-running=$(uname -r)
-if dpkg --compare-versions "${running%-*}" lt "$KERNEL_FIXED"; then
-	echo "The running kernel ($running) predates the fix for CVE-2026-98432 ($KERNEL_FIXED)."
-	echo "Run: apt-get update && apt-get -y full-upgrade && reboot"
-fi
-
 has_user=$(sudo -u "$CONSOLE_USER" psql -tAc "SELECT count(*) FROM users" "$CONSOLE_USER")
 log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
 if [[ "$has_user" == "0" ]]; then
 	echo "Create your login with:"
 	echo "  cd $CONSOLE_HOME/current && sudo -u $CONSOLE_USER ./app users:create \"Your Name\" you@example.com"
+fi
+
+if [[ -f /var/run/reboot-required ]]; then
+	echo
+	echo "Security updates need a reboot ($(uname -r) is running)."
+	if [[ "$CONTAINER_TEST" == "1" ]]; then
+		echo "Skipped in a container."
+	elif [[ "$REBOOT" == "1" ]]; then
+		echo "Rebooting in 1 minute; your SSH session will close. Everything starts again on its own."
+		shutdown -r +1 "CWH3 bootstrap: rebooting to finish security updates" >/dev/null 2>&1
+	else
+		echo "Reboot soon with: sudo reboot"
+	fi
 fi

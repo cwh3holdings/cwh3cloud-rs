@@ -1,15 +1,15 @@
 # Shared Server setup
 
-`bootstrap.sh` turns a fresh Ubuntu 24.04 server into the Shared Server and installs the Console. It installs Postgres 16, Caddy (from Caddy's own repo, with automatic HTTPS), 2 GB of swap, the `ufw` firewall and automatic security updates. Then it downloads the newest Console Build from this repo's GitHub releases, checks its SHA-256, and runs it as the `console` user under systemd. Nothing is compiled on the server ([ADR-0007](../docs/adr/0007-sites-are-built-in-github-actions.md)).
+`bootstrap.sh` turns a fresh Ubuntu 24.04 server into the Shared Server and installs the Console. It installs every pending update, then Postgres 16, Caddy (from Caddy's own repo, with automatic HTTPS), 2 GB of swap and the `ufw` firewall. It hardens the server: SSH takes keys only and refuses root, the kernel's network settings are tightened, and security updates install daily, with an automatic reboot at 10:00 UTC (2 or 3 AM Pacific) when a kernel update needs one. If PHP is already installed, it is upgraded, since an old PHP is a security hole; nothing on the server uses it. Then it downloads the newest Console Build from this repo's GitHub releases, checks its SHA-256, and runs it as the `console` user under systemd. Nothing is compiled on the server ([ADR-0007](../docs/adr/0007-sites-are-built-in-github-actions.md)).
 
 The script is safe to run again. Each run installs the newest Console Build, runs its migrations and restarts the Console, so for now running it again is also how the Console gets updated. The last 5 Builds are kept in `/home/console/releases`.
 
 ## Setting up a new Shared Server
 
 1. In Lightsail, create an instance: Linux/Unix, **OS only → Ubuntu 24.04 LTS**, the $7 plan (1 GB). Attach a static IP to it.
-2. In the instance's **Networking** tab, add a firewall rule for **HTTPS (443)** next to the default SSH and HTTP.
+2. In the instance's **Networking** tab, keep **HTTP (80)** and add **HTTPS (443)**, both open to any address. For SSH (22), **Lightsail browser SSH only** is the safest choice if you connect from the Lightsail console; leave it open to any address, or to your own IP, if you use your own SSH client.
 3. In your DNS (Route 53), add an A record for the Console's domain, such as `console.example.com`, pointing at the static IP.
-4. Connect with SSH and run:
+4. Connect with the browser SSH button in Lightsail (or your own SSH client as `ubuntu`) and run:
 
    ```sh
    curl -fsSL -o bootstrap.sh https://raw.githubusercontent.com/cwh3holdings/cwh3cloud-rs/main/server/bootstrap.sh
@@ -25,7 +25,9 @@ The script is safe to run again. Each run installs the newest Console Build, run
 
 6. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
 
-If the script reports that the kernel predates a security fix, run `sudo apt-get update && sudo apt-get -y full-upgrade && sudo reboot`.
+When the updates include a new kernel (a fresh Lightsail image usually needs one, such as the fix for CVE-2026-98432), the script reboots the server one minute after it finishes, which closes your SSH session. Everything starts again on its own; connect again to run step 5. Pass `--no-reboot` to reboot yourself later.
+
+The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu` with a certificate trusted through `/etc/ssh/lightsail_instance_ca.pub`, which key-only logins allow, and the script checks this before applying the settings. If your SSH user has no key in `~/.ssh/authorized_keys`, the script leaves password logins on and prints a warning.
 
 ## What's on the server
 
