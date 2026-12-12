@@ -1,0 +1,13 @@
+# Site template
+
+Copy these files into a Laravel Rust app so CWH3 Cloud can deploy it.
+
+- `.github/workflows/build.yml` builds the app on every push to `main` and attaches `site-build.tar.gz` to a GitHub release named `build-<commit>`. The Console deploys from those releases.
+
+The app needs:
+
+- A `/up` route that returns 200. The Laravel Rust starter has one. A Deployment waits for it before it goes live.
+- Migrations that run with `./app migrate --force`.
+- No `.env` in the repo. CWH3 Cloud writes the Site's `.env` on the server, with `APP_KEY`, `SERVER_PORT` and `DATABASE_URL`.
+
+A Build is a `.tar.gz` holding `app` (the binary), `public/`, `resources/views/` and `build.json`. The Shared Server refuses a Build with symlinks, `.env` files or keys in it.
