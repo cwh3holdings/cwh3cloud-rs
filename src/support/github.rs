@@ -1,6 +1,8 @@
 //! Reads a Site's Builds from its GitHub releases. Public repositories need no token.
 
+use laravel::cache;
 use laravel::http::client;
+use laravel::prelude::*;
 use serde::Deserialize;
 
 /// The asset the Site template's build workflow attaches to each `build-<commit>` release.
@@ -42,6 +44,42 @@ pub async fn latest_build(repository: &str, asset: &str) -> laravel::Result<Opti
         .json()?;
 
     Ok(newest(releases, asset))
+}
+
+/// The most recently published Build, if the repository's releases changed since the last call.
+/// GitHub doesn't count a `304 Not Modified` against the hourly limit for requests without a
+/// token, so this can run every minute.
+pub async fn new_build(repository: &str, asset: &str) -> laravel::Result<Option<Build>> {
+    let etag_key = etag_key(repository);
+    let etag: Option<String> = cache::get(&etag_key).await?;
+
+    let mut request = client::get(format!("https://api.github.com/repos/{repository}/releases"))
+        .query([("per_page", "100")])
+        .header("user-agent", "cwh3-console")
+        .header("accept", "application/vnd.github+json");
+    if let Some(etag) = &etag {
+        request = request.header("if-none-match", etag);
+    }
+    let response = request.await?;
+    if response.status() == 304 {
+        return Ok(None);
+    }
+    let response = response.ensure_successful()?;
+    if let Some(etag) = response.header("etag") {
+        cache::put(&etag_key, etag.to_owned(), 1.day()).await?;
+    }
+
+    Ok(newest(response.json()?, asset))
+}
+
+/// Makes the next `new_build` read the releases again, for a Build that couldn't be handled yet.
+pub async fn check_again(repository: &str) -> laravel::Result<()> {
+    cache::forget(&etag_key(repository)).await?;
+    Ok(())
+}
+
+fn etag_key(repository: &str) -> String {
+    format!("github:releases:{repository}:etag")
 }
 
 fn newest(releases: Vec<Release>, asset_name: &str) -> Option<Build> {

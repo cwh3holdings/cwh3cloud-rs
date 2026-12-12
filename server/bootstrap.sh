@@ -394,9 +394,38 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 EOF
+# The scheduler runs the Console's every-minute tasks, such as auto-deploying new Builds.
+cat >/etc/systemd/system/cwh3-console-schedule.service <<EOF
+[Unit]
+Description=CWH3 Cloud Console scheduled tasks
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=$CONSOLE_USER
+Group=$CONSOLE_USER
+WorkingDirectory=$CONSOLE_HOME/current
+ExecStart=$CONSOLE_HOME/current/app schedule:run
+TimeoutStartSec=5min
+MemoryMax=256M
+PrivateTmp=true
+EOF
+cat >/etc/systemd/system/cwh3-console-schedule.timer <<EOF
+[Unit]
+Description=Run the CWH3 Cloud Console's scheduled tasks every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
 systemctl enable cwh3-console cwh3-console-worker >/dev/null
+systemctl enable --now cwh3-console-schedule.timer >/dev/null
 systemctl restart cwh3-console cwh3-console-worker
 
 for _ in $(seq 1 30); do

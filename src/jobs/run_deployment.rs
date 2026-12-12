@@ -1,10 +1,10 @@
 use laravel::http::client;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::{self, Process};
 use laravel::queue::{Queueable, job};
 
-use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site, console_release_commit};
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site, console_release_commit};
 use crate::support::github;
 
 /// Runs a Deploy or a Revert through the Shared Server's root scripts, and records its log.
@@ -17,6 +17,42 @@ pub struct RunDeployment {
 struct Live {
     release: String,
     commit: String,
+}
+
+impl RunDeployment {
+    /// Queues a Deploy or Revert for the worker. Returns `None` while another one is queued or
+    /// running for the Site, since a Site runs one at a time.
+    pub async fn queue(
+        site: &Site,
+        kind: DeploymentKind,
+        trigger: DeploymentTrigger,
+        release: Option<String>,
+    ) -> laravel::Result<Option<Deployment>> {
+        let is_busy = Deployment::query()
+            .filter(Deployment::site_id.eq(site.id))
+            .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+            .exists()
+            .await?;
+        if is_busy {
+            return Ok(None);
+        }
+
+        let deployment = create!(Deployment {
+            site_id: site.id,
+            kind: kind,
+            trigger: trigger,
+            status: DeploymentStatus::Queued,
+            release: release,
+        })
+        .await?;
+        RunDeployment {
+            deployment: deployment.clone(),
+        }
+        .dispatch()
+        .await?;
+
+        Ok(Some(deployment))
+    }
 }
 
 #[job(timeout = 15.minutes())]
