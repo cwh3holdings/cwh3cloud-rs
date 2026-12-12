@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { RotateCw } from 'lucide-react';
 import { useEffect } from 'react';
 
@@ -130,7 +130,11 @@ function SiteCard({ site }: { site: Site }) {
     return (
         <Card>
             <CardHeader>
-                <CardTitle>{site.name}</CardTitle>
+                <CardTitle>
+                    <Link href={`/sites/${site.name}`} className="hover:underline">
+                        {site.name}
+                    </Link>
+                </CardTitle>
                 <CardDescription>
                     {site.repository} · {site.branch}
                 </CardDescription>
@@ -211,11 +215,16 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
             description="How your Sites and the Shared Server are doing. Refreshes every minute."
         >
             <section className="space-y-4">
-                <h2 className="text-lg font-medium">Sites</h2>
+                <div className="flex items-center">
+                    <h2 className="text-lg font-medium">Sites</h2>
+                    <Button asChild variant="link" className="ml-auto">
+                        <Link href="/sites/create">Create a Site</Link>
+                    </Button>
+                </div>
                 {sites.length === 0 ? (
                     <Card>
                         <CardContent className="text-muted-foreground">
-                            No Sites yet. Creating a Site from the Console is coming next.
+                            No Sites yet. Create one to get started.
                         </CardContent>
                     </Card>
                 ) : (
