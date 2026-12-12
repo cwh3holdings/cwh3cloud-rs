@@ -1,6 +1,10 @@
 import { Form, Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { cn } from '@/lib/utils';
+
 export function AuthLayout({
     title,
     description,
@@ -11,12 +15,16 @@ export function AuthLayout({
     children: ReactNode;
 }) {
     return (
-        <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-6">
-            <main className="w-full max-w-sm">
-                <p className="text-sm font-semibold tracking-wide text-zinc-500">CWH3 Cloud</p>
-                <h1 className="mt-2 text-2xl font-semibold text-zinc-900">{title}</h1>
-                <p className="mt-1 text-sm text-zinc-600">{description}</p>
-                <div className="mt-6">{children}</div>
+        <div className="flex min-h-screen items-center justify-center bg-muted px-6">
+            <main className="w-full max-w-sm space-y-4">
+                <p className="text-center text-sm font-semibold text-muted-foreground">CWH3 Cloud</p>
+                <Card>
+                    <CardHeader>
+                        <CardTitle className="text-xl">{title}</CardTitle>
+                        <CardDescription>{description}</CardDescription>
+                    </CardHeader>
+                    <CardContent>{children}</CardContent>
+                </Card>
             </main>
         </div>
     );
@@ -30,7 +38,10 @@ function NavLink({ href, children }: { href: string; children: ReactNode }) {
         <Link
             href={href}
             aria-current={isCurrent ? 'page' : undefined}
-            className={isCurrent ? 'font-medium text-zinc-900' : 'text-zinc-600 hover:text-zinc-900'}
+            className={cn(
+                'text-sm transition-colors hover:text-foreground',
+                isCurrent ? 'font-medium text-foreground' : 'text-muted-foreground',
+            )}
         >
             {children}
         </Link>
@@ -39,23 +50,23 @@ function NavLink({ href, children }: { href: string; children: ReactNode }) {
 
 export function AppLayout({ title, children }: { title: string; children: ReactNode }) {
     return (
-        <div className="min-h-screen bg-zinc-50">
-            <header className="border-b border-zinc-200 bg-white">
-                <nav className="mx-auto flex max-w-5xl items-center gap-6 px-6 py-3 text-sm">
-                    <Link href="/" className="font-semibold text-zinc-900">
+        <div className="min-h-screen bg-muted">
+            <header className="border-b bg-background">
+                <nav className="mx-auto flex h-14 max-w-5xl items-center gap-6 px-6">
+                    <Link href="/" className="font-semibold">
                         CWH3 Cloud
                     </Link>
                     <NavLink href="/">Dashboard</NavLink>
                     <NavLink href="/settings/security">Security</NavLink>
                     <Form action="/logout" method="post" className="ml-auto">
-                        <button type="submit" className="text-zinc-600 hover:text-zinc-900">
+                        <Button type="submit" variant="ghost" size="sm">
                             Log out
-                        </button>
+                        </Button>
                     </Form>
                 </nav>
             </header>
             <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
-                <h1 className="text-2xl font-semibold text-zinc-900">{title}</h1>
+                <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
                 {children}
             </main>
         </div>

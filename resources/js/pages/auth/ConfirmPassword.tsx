@@ -1,15 +1,16 @@
 import { Form } from '@inertiajs/react';
 
+import { FormField } from '@/components/form-field';
 import { AuthLayout } from '@/components/layouts';
-import { Button, Field } from '@/components/ui';
+import { Button } from '@/components/ui/button';
 
 export default function ConfirmPassword() {
     return (
         <AuthLayout title="Confirm your password" description="This page holds secrets, so enter your password again.">
-            <Form action="/confirm-password" method="post" className="space-y-4">
+            <Form action="/confirm-password" method="post" className="grid gap-4">
                 {({ errors, processing }) => (
                     <>
-                        <Field
+                        <FormField
                             label="Password"
                             name="password"
                             type="password"
