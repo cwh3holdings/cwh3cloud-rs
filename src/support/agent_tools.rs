@@ -1,12 +1,14 @@
-//! The tools the Console's MCP server offers coding agents. Each Agent Token belongs to one Site,
-//! so every tool answers about that Site only, and none of them changes anything.
+//! The tools the Console's MCP server offers agents. An Agent Token belongs to one Site, so its
+//! tools answer about that Site only. An app the owner approved in the browser (OAuth) reads every
+//! Site, and names the Site in each call. None of the tools changes anything.
 
 use laravel::prelude::*;
 use laravel::process::Process;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::models::{Deployment, Site};
-use crate::support::{shared_server, site_database, site_environment, site_logs};
+use crate::support::{caddy, shared_server, site_database, site_environment, site_logs};
 
 /// What the server tells an agent when it connects.
 pub const INSTRUCTIONS: &str = "CWH3 Cloud hosts this Site: a Laravel Rust app on a shared Ubuntu \
@@ -23,14 +25,42 @@ about this one Site only, and only reads: it can't change, deploy or set up anyt
 To change anything, such as deploying or editing the .env, ask the person you work for to do it \
 from the Site's page in the Console (the console_url in get-site).";
 
+/// What the server tells an app the owner approved in the browser, which reads every Site.
+pub const SERVER_INSTRUCTIONS: &str = "CWH3 Cloud runs every Site on one shared Ubuntu server \
+(Postgres 16, Caddy), managed from the CWH3 Cloud Console. The owner approved read-only access to \
+every Site: this server only reads, and can't change, deploy or set up anything.
+
+- list-sites: every Site with its main Domain, live Release, last Deployment and whether it answers.
+- get-certificates: every Domain with the certificate Caddy serves for it and the last error Caddy logged.
+- get-server-status: whether the shared server is healthy: its services, memory, disk and load.
+- get-site, list-deployments, get-deployment, read-logs, list-env-names (names only, never values) \
+and get-database-schema (tables only, never rows) each take the Site's name, from list-sites.
+
+To change anything, such as deploying or editing a .env, ask the person you work for to do it \
+from the Console.";
+
+/// Which Sites a call may read.
+pub enum Scope {
+    /// One Site, for an Agent Token.
+    Site(Box<Site>),
+    /// Every Site, for an app the owner approved in the browser.
+    Server,
+}
+
 /// The most log lines an agent can ask for at once.
 const MAX_LOG_LINES: u64 = 2000;
 /// A Deployment's output is cut to its last this many characters, which hold why it failed.
 const MAX_OUTPUT_CHARS: usize = 20_000;
 
-/// Every tool, as `tools/list` describes it.
-pub fn definitions() -> Vec<Value> {
-    let tool = |name: &str, title: &str, description: &str, properties: Value, required: &[&str]| {
+/// Every tool, as `tools/list` describes it. A `server_wide` caller reads every Site, so each
+/// tool about one Site also takes that Site's name, and two more tools list them all.
+pub fn definitions(server_wide: bool) -> Vec<Value> {
+    let tool = |name: &str, title: &str, description: &str, mut properties: Value, required: &[&str]| {
+        let mut required: Vec<&str> = required.to_vec();
+        if server_wide && name != "get-server-status" {
+            properties["site"] = json!({ "type": "string", "description": "The Site's name, from list-sites." });
+            required.insert(0, "site");
+        }
         json!({
             "name": name,
             "title": title,
@@ -45,7 +75,7 @@ pub fn definitions() -> Vec<Value> {
         })
     };
 
-    vec![
+    let mut tools = vec![
         tool(
             "get-site",
             "Get the Site",
@@ -95,16 +125,66 @@ pub fn definitions() -> Vec<Value> {
             json!({}),
             &[],
         ),
-    ]
+    ];
+
+    if server_wide {
+        let server_tool = |name: &str, title: &str, description: &str| {
+            json!({
+                "name": name,
+                "title": title,
+                "description": description,
+                "inputSchema": { "type": "object", "properties": {}, "required": [], "additionalProperties": false },
+                "annotations": { "readOnlyHint": true, "openWorldHint": false },
+            })
+        };
+        tools.insert(
+            0,
+            server_tool(
+                "list-sites",
+                "List the Sites",
+                "Every Site with its main Domain, GitHub repository, live Release, its last Deployment's status and whether it answers on /up.",
+            ),
+        );
+        tools.push(server_tool(
+            "get-certificates",
+            "Get the certificates",
+            "Every Domain of every Site with the TLS certificate Caddy serves for it, when it expires, and the last error Caddy logged trying to get one.",
+        ));
+    }
+
+    tools
 }
 
-/// Whether a tool by this name exists.
-pub fn exists(name: &str) -> bool {
-    definitions().iter().any(|tool| tool["name"] == name)
+/// Whether a tool by this name exists for this kind of caller.
+pub fn exists(name: &str, server_wide: bool) -> bool {
+    definitions(server_wide).iter().any(|tool| tool["name"] == name)
 }
 
-/// Runs a tool for a Site. `Err` is a message for the agent, such as a Deployment that isn't found.
-pub async fn call(site: &Site, name: &str, arguments: &Value) -> laravel::Result<Result<Value, String>> {
+/// Runs a tool. `Err` is a message for the agent, such as a Deployment that isn't found.
+pub async fn call(scope: &Scope, name: &str, arguments: &Value) -> laravel::Result<Result<Value, String>> {
+    match scope {
+        Scope::Site(site) => call_for_site(site, name, arguments).await,
+        Scope::Server => match name {
+            "list-sites" => Ok(Ok(json!({ "sites": list_sites().await? }))),
+            "get-certificates" => Ok(Ok(certificates().await?)),
+            "get-server-status" => Ok(Ok(json!({ "server": shared_server::health().await }))),
+            _ => {
+                let Some(site_name) = arguments.get("site").and_then(Value::as_str) else {
+                    return Ok(Err("Give the Site's name, from list-sites.".to_owned()));
+                };
+                match Site::query().filter(Site::name.eq(site_name)).first().await? {
+                    Some(site) => call_for_site(&site, name, arguments).await,
+                    None => Ok(Err(format!(
+                        "There is no Site named {site_name}. list-sites has them all."
+                    ))),
+                }
+            }
+        },
+    }
+}
+
+/// Runs a tool about one Site.
+async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::Result<Result<Value, String>> {
     Ok(match name {
         "get-site" => Ok(get_site(site).await),
         "list-deployments" => {
@@ -124,6 +204,55 @@ pub async fn call(site: &Site, name: &str, arguments: &Value) -> laravel::Result
         "get-server-status" => Ok(json!({ "server": shared_server::health().await })),
         _ => Err(format!("There is no tool named {name}.")),
     })
+}
+
+async fn list_sites() -> laravel::Result<Vec<Value>> {
+    let sites = Site::query().order_by(Site::name).get().await?;
+
+    // Each /up check can take up to two seconds, so they run side by side.
+    let mut checks = JoinSet::new();
+    for (index, site) in sites.iter().enumerate() {
+        let port = site.port;
+        checks.spawn(async move { (index, shared_server::site_response_ms(port).await) });
+    }
+    let mut answers = vec![None; sites.len()];
+    while let Some(Ok((index, response_ms))) = checks.join_next().await {
+        answers[index] = response_ms;
+    }
+
+    let mut rows = Vec::with_capacity(sites.len());
+    for (site, response_ms) in sites.iter().zip(answers) {
+        let last = Deployment::query()
+            .filter(Deployment::site_id.eq(site.id))
+            .order_by(Deployment::id.desc())
+            .first()
+            .await?;
+        rows.push(json!({
+            "name": site.name,
+            "main_domain": site.domain,
+            "repository": site.repository,
+            "branch": site.branch,
+            "auto_deploy": site.auto_deploy,
+            "live_release": site.live_release,
+            "deployed_at": site.deployed_at,
+            "last_deployment": last.as_ref().map(|deployment| summary(deployment, None)),
+            "answers_up": response_ms.is_some(),
+            "response_ms": response_ms,
+        }));
+    }
+
+    Ok(rows)
+}
+
+async fn certificates() -> laravel::Result<Value> {
+    let running = shared_server::unit_status("caddy.service")
+        .await
+        .is_some_and(|service| service.state == "active");
+
+    Ok(json!({
+        "caddy_running": running,
+        "domains": caddy::domains(running).await?,
+    }))
 }
 
 /// A whole-number argument, the default when it's left out, never above `max`.
@@ -269,11 +398,34 @@ mod tests {
 
     #[test]
     fn every_tool_only_reads() {
-        for tool in definitions() {
-            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{}", tool["name"]);
-            assert!(exists(tool["name"].as_str().unwrap()));
+        for server_wide in [false, true] {
+            for tool in definitions(server_wide) {
+                assert_eq!(tool["annotations"]["readOnlyHint"], true, "{}", tool["name"]);
+                assert!(exists(tool["name"].as_str().unwrap(), server_wide));
+            }
+            assert!(!exists("deploy", server_wide));
         }
-        assert!(!exists("deploy"));
+    }
+
+    #[test]
+    fn only_a_server_wide_caller_lists_every_site() {
+        assert!(!exists("list-sites", false));
+        assert!(!exists("get-certificates", false));
+        assert!(exists("list-sites", true));
+        assert!(exists("get-certificates", true));
+    }
+
+    #[test]
+    fn a_server_wide_caller_names_the_site() {
+        let tools = definitions(true);
+        let logs = tools.iter().find(|tool| tool["name"] == "read-logs").unwrap();
+        assert_eq!(logs["inputSchema"]["required"][0], "site");
+        let status = tools.iter().find(|tool| tool["name"] == "get-server-status").unwrap();
+        assert_eq!(status["inputSchema"]["required"], json!([]));
+
+        let site_tools = definitions(false);
+        let logs = site_tools.iter().find(|tool| tool["name"] == "read-logs").unwrap();
+        assert!(logs["inputSchema"]["properties"].get("site").is_none());
     }
 
     #[test]

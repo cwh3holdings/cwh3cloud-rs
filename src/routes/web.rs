@@ -4,8 +4,9 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    agents, auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment, logs, queue,
-    scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, server_updates, sites, skills,
+    agents, auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment, logs, oauth,
+    queue, scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, server_updates, sites,
+    skills,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -64,6 +65,9 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}/agents", agents::show);
             route.post("/sites/{site}/agents", agents::store);
             route.delete("/sites/{site}/agents/{token}", agents::destroy);
+            route.delete("/sites/{site}/agents/apps/{grant}", agents::destroy_app);
+            route.get("/oauth/authorize", oauth::authorize_show);
+            route.post("/oauth/authorize", oauth::authorize_store);
             route.get("/sites/{site}/domains", domains::show);
             route.post("/sites/{site}/domains", domains::store);
             route.delete("/sites/{site}/domains/{domain}", domains::destroy);

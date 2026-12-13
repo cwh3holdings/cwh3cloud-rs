@@ -22,9 +22,12 @@ import { timeAgo } from '@/lib/time';
 
 type Token = { id: number; name: string; last_used_at: string | null; created_at: string };
 
+type App = { id: number; name: string; approved_at: string; last_used_at: string | null };
+
 type Props = {
     site: { name: string };
     tokens: Token[];
+    apps: App[];
     new_token: string | null;
     mcp_url: string;
 };
@@ -84,7 +87,37 @@ function Revoke({ site, token }: { site: Props['site']; token: Token }) {
     );
 }
 
-export default function Agents({ site, tokens, new_token, mcp_url }: Props) {
+function RevokeApp({ site, app }: { site: Props['site']; app: App }) {
+    return (
+        <AlertDialog>
+            <AlertDialogTrigger asChild>
+                <Button variant="ghost" size="sm" className="ms-auto">
+                    Revoke
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Revoke “{app.name}”?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        It can no longer read any Site. To use it again, you&apos;ll need to approve it again.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                        onClick={() =>
+                            router.delete(`/sites/${site.name}/agents/apps/${app.id}`, { preserveScroll: true })
+                        }
+                    >
+                        Revoke
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
+export default function Agents({ site, tokens, apps, new_token, mcp_url }: Props) {
     const form = useForm({ name: '' });
     const command = `claude mcp add --transport http cwh3-cloud ${mcp_url} --header "Authorization: Bearer ${new_token ?? TOKEN_PLACEHOLDER}"`;
 
@@ -156,6 +189,32 @@ export default function Agents({ site, tokens, new_token, mcp_url }: Props) {
                         Make token
                     </Button>
                 </form>
+            </section>
+
+            <section className="space-y-4">
+                <SectionHeader title="Apps approved in the browser" />
+                <Text>
+                    An app such as Claude can connect to <span className="font-mono text-xs">{mcp_url}</span> as a
+                    custom connector. You sign in here and approve it, and it gets read-only access to every Site.
+                </Text>
+                {apps.length === 0 ? (
+                    <Text>No apps approved yet.</Text>
+                ) : (
+                    <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
+                        {apps.map((app) => (
+                            <div key={app.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                                <div>
+                                    <Heading>{app.name}</Heading>
+                                    <Text>
+                                        Approved {timeAgo(app.approved_at)} ·{' '}
+                                        {app.last_used_at ? `last used ${timeAgo(app.last_used_at)}` : 'never used'}
+                                    </Text>
+                                </div>
+                                <RevokeApp site={site} app={app} />
+                            </div>
+                        ))}
+                    </div>
+                )}
             </section>
 
             <section className="space-y-3">

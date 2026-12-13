@@ -4,11 +4,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use laravel::process;
+use laravel::prelude::*;
+use laravel::process::{self, Process};
 use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::net::TcpStream;
+use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use tokio_rustls::rustls::crypto::{CryptoProvider, ring, verify_tls12_signature, verify_tls13_signature};
@@ -18,6 +20,10 @@ use x509_cert::Certificate as X509;
 use x509_cert::der::Decode;
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
+
+use crate::models::Site;
+
+const LOG_SCRIPT: &str = "/opt/cwh3/bin/cwh3-caddy-log";
 
 /// The longest certificate error shown; Let's Encrypt's details can run long.
 const MAX_ERROR_CHARS: usize = 400;
@@ -43,6 +49,74 @@ pub enum CertificateState {
     RenewalOverdue,
     WrongDomain,
     Expired,
+}
+
+/// One Domain Caddy answers on.
+#[derive(Debug, Serialize)]
+pub struct DomainRow {
+    pub domain: String,
+    pub site: String,
+    /// The Site's main Domain, when this one only redirects there.
+    pub redirect_to: Option<String>,
+    pub certificate: Option<Certificate>,
+    /// The newest try Caddy logged at getting this Domain's certificate.
+    pub last_attempt: Option<CertificateAttempt>,
+}
+
+/// Every Domain of every Site, with the certificate Caddy serves for it when Caddy is
+/// `running`, and the newest certificate error Caddy logged for it.
+pub async fn domains(running: bool) -> laravel::Result<Vec<DomainRow>> {
+    let mut rows = Vec::new();
+    for site in Site::query().order_by(Site::name).get().await? {
+        for domain in std::iter::once(&site.domain).chain(&site.aliases.0) {
+            rows.push(row(domain, &site.name, None));
+        }
+        for domain in &site.redirect_domains.0 {
+            rows.push(row(domain, &site.name, Some(site.domain.clone())));
+        }
+    }
+
+    let mut attempts = logged_attempts().await;
+    for row in &mut rows {
+        row.last_attempt = attempts.remove(&row.domain);
+    }
+
+    // Each lookup is a TLS handshake with Caddy, so they run side by side.
+    if running {
+        let mut lookups = JoinSet::new();
+        for (index, row) in rows.iter().enumerate() {
+            let domain = row.domain.clone();
+            lookups.spawn(async move { (index, certificate(&domain).await) });
+        }
+        while let Some(Ok((index, certificate))) = lookups.join_next().await {
+            rows[index].certificate = certificate;
+        }
+    }
+
+    Ok(rows)
+}
+
+fn row(domain: &str, site: &str, redirect_to: Option<String>) -> DomainRow {
+    DomainRow {
+        domain: domain.to_owned(),
+        site: site.to_owned(),
+        redirect_to,
+        certificate: None,
+        last_attempt: None,
+    }
+}
+
+/// What Caddy logged about getting certificates, read through its whitelisted root script
+/// (docs/adr/0006), or nothing when the journal can't be read.
+async fn logged_attempts() -> HashMap<String, CertificateAttempt> {
+    match Process::new(["sudo", "-n", LOG_SCRIPT])
+        .timeout(15.seconds())
+        .run()
+        .await
+    {
+        Ok(result) if result.successful() => certificate_attempts(&result.output()),
+        _ => HashMap::new(),
+    }
 }
 
 /// Caddy's version, like "v2.8.4", or `None` when it isn't installed.
