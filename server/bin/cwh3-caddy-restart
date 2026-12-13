@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Restarts Caddy, so it asks Let's Encrypt again for every certificate it is
+# missing instead of waiting out the pause it takes after failed tries. Every
+# Site is unreachable for a second or two while Caddy restarts.
+# Run by the Console through sudo (docs/adr/0006). Takes no arguments.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "Run as root." >&2; exit 1; }
+[[ $# -eq 0 ]] || { echo "Usage: cwh3-caddy-restart" >&2; exit 64; }
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+	{ echo "The Caddy config is invalid, so Caddy wasn't restarted." >&2; exit 65; }
+systemctl restart caddy.service

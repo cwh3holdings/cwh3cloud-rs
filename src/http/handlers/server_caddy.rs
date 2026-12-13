@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use laravel::process::{self, Process};
 use serde::Serialize;
 use tokio::task::JoinSet;
 
 use crate::models::Site;
-use crate::support::caddy::{self, Certificate};
+use crate::support::caddy::{self, Certificate, CertificateAttempt};
 use crate::support::shared_server;
 
 /// One Domain Caddy answers on.
@@ -14,7 +18,12 @@ struct DomainRow {
     /// The Site's main Domain, when this one only redirects there.
     redirect_to: Option<String>,
     certificate: Option<Certificate>,
+    /// The newest try Caddy logged at getting this Domain's certificate.
+    last_attempt: Option<CertificateAttempt>,
 }
+
+const LOG_SCRIPT: &str = "/opt/cwh3/bin/cwh3-caddy-log";
+const RESTART_SCRIPT: &str = "/opt/cwh3/bin/cwh3-caddy-restart";
 
 /// Caddy's state, version and memory, and every Domain it serves with its certificate.
 pub async fn show() -> laravel::Result<Page> {
@@ -32,6 +41,11 @@ pub async fn show() -> laravel::Result<Page> {
         for domain in &site.redirect_domains.0 {
             rows.push(row(domain, &site.name, Some(site.domain.clone())));
         }
+    }
+
+    let mut attempts = certificate_attempts().await;
+    for row in &mut rows {
+        row.last_attempt = attempts.remove(&row.domain);
     }
 
     // Each lookup is a TLS handshake with Caddy, so they run side by side.
@@ -63,5 +77,36 @@ fn row(domain: &str, site: &str, redirect_to: Option<String>) -> DomainRow {
         site: site.to_owned(),
         redirect_to,
         certificate: None,
+        last_attempt: None,
     }
+}
+
+/// What Caddy logged about getting certificates, read through its whitelisted root script
+/// (docs/adr/0006), or nothing when the journal can't be read.
+async fn certificate_attempts() -> HashMap<String, CertificateAttempt> {
+    match Process::new(["sudo", "-n", LOG_SCRIPT])
+        .timeout(15.seconds())
+        .run()
+        .await
+    {
+        Ok(result) if result.successful() => caddy::certificate_attempts(&result.output()),
+        _ => Default::default(),
+    }
+}
+
+/// Restarts Caddy through its whitelisted root script, so it tries again at once for every
+/// certificate it is missing.
+pub async fn restart(session: Session) -> laravel::Result<Redirect> {
+    let restarted = process::run(["sudo", "-n", RESTART_SCRIPT])
+        .await
+        .is_ok_and(|result| result.successful());
+
+    let status = if restarted {
+        "Caddy restarted and is asking Let's Encrypt again for any certificate it's missing. This page shows the result within a minute or two."
+    } else {
+        "Caddy couldn't be restarted. Check `journalctl -u caddy` on the server."
+    };
+    session.flash("status", status.to_owned());
+
+    Ok(redirect!(show))
 }
