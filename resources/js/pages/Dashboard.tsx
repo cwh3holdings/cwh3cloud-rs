@@ -4,20 +4,9 @@ import { useEffect } from 'react';
 
 import { Callout } from '@/components/callout';
 import { AppLayout } from '@/components/layouts';
+import { RestartServerButton } from '@/components/restart-server-button';
 import { Heading, SectionHeader, Text, TextLink, linkedPanel, panel } from '@/components/typography';
-import {
-    AlertDialog,
-    AlertDialogAction,
-    AlertDialogCancel,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-    AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { duration, shortSha, timeAgo } from '@/lib/time';
 
@@ -157,31 +146,6 @@ function SiteCard({ site }: { site: Site }) {
     );
 }
 
-function RestartButton() {
-    return (
-        <AlertDialog>
-            <AlertDialogTrigger asChild>
-                <Button variant="outline" size="sm">
-                    <RotateCw />
-                    Restart
-                </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-                <AlertDialogHeader>
-                    <AlertDialogTitle>Restart the Shared Server?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                        Every Site, and the Console, is offline until it is back up.
-                    </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={() => router.post('/server/restart')}>Restart</AlertDialogAction>
-                </AlertDialogFooter>
-            </AlertDialogContent>
-        </AlertDialog>
-    );
-}
-
 export default function Dashboard({ sites, server }: { sites: Site[]; server: Server }) {
     useEffect(() => {
         const timer = window.setInterval(() => router.reload({ only: ['sites', 'server'] }), REFRESH_MS);
@@ -220,7 +184,13 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
                     <SectionHeader title="Shared Server">
                         <div className="flex flex-wrap items-center gap-3">
                             {server.uptime_seconds !== null && <Text>Up for {duration(server.uptime_seconds)}</Text>}
-                            <RestartButton />
+                            <Link
+                                href="/server/updates"
+                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
+                            >
+                                Updates
+                            </Link>
+                            <RestartServerButton />
                         </div>
                     </SectionHeader>
 
@@ -229,7 +199,9 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
                             variant="warning"
                             icon={<RotateCw />}
                             heading="Ubuntu installed updates that take effect once the Shared Server restarts."
-                        />
+                        >
+                            <TextLink href="/server/updates">See which packages need it</TextLink>
+                        </Callout>
                     )}
 
                     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

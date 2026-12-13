@@ -15,6 +15,7 @@ pub mod server_cpu;
 pub mod server_memory;
 pub mod server_postgres;
 pub mod server_restart;
+pub mod server_updates;
 pub mod settings;
 pub mod sites;
 
