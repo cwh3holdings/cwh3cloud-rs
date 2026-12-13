@@ -59,6 +59,7 @@ Always created: Linux user, folders, systemd service, Postgres database and role
 - Each Site's pages in the Console: Domains, Deployments, Services, Environment (`.env` editor with the last 10 versions kept), Commands, Logs (the app's log and Caddy's access log), Database (tables and columns, never data), and Agent access.
 - The dashboard shows each Site's health (`/up`, live Deployment) and the Shared Server's (Postgres, Caddy, memory, disk, CPU history, last backup).
 - Coding agents read a Site's state from the Console's MCP server at `/mcp` with an Agent Token. The tools only read, and never return `.env` values or database contents.
+- `/skills` is public, so it needs no sign-in. It lists the Claude skills in `templates/skills` (built into the binary) and serves each `SKILL.md` and an install script, so a Claude session in a Site's repo can install them from a URL.
 - Monitoring: an external uptime check on each Site's `/up`, and a Lightsail alarm on CPU burst credits.
 - No staging environments. If a Site needs one, it's another Site.
 - Backups: every night at 03:00 UTC `cwh3-backup-databases` dumps each Site's database and the Console's to `/var/backups/cwh3/databases`, keeping the newest 7 of each. They stay on the Shared Server, so they don't protect against losing the server; copying them off it is not built yet. To restore one by hand: `sudo -u postgres pg_restore --clean --if-exists -d <site> <dump>`.
