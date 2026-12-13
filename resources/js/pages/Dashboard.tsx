@@ -262,9 +262,13 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
                         <ResourceCard label="Memory" usage={server.memory} href="/server/memory" />
                         <ResourceCard label="Disk" usage={server.disk} />
                         {server.load !== null && (
-                            <div className={cn(panel, 'space-y-2')}>
+                            <div className={cn(linkedPanel, 'relative space-y-2')}>
                                 <div className="flex items-baseline justify-between gap-2">
-                                    <Heading>CPU</Heading>
+                                    <Heading>
+                                        <Link href="/server/cpu" className="after:absolute after:inset-0">
+                                            CPU
+                                        </Link>
+                                    </Heading>
                                     {cpuPercent !== null && <Text>{cpuPercent}%</Text>}
                                 </div>
                                 {cpuPercent !== null && <UsageBar percent={cpuPercent} />}
