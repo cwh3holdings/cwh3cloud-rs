@@ -62,6 +62,7 @@ Always created: Linux user, folders, systemd service, Postgres database and role
 - Monitoring: an external uptime check on each Site's `/up`, and a Lightsail alarm on CPU burst credits.
 - No staging environments. If a Site needs one, it's another Site.
 - Backups: every night at 03:00 UTC `cwh3-backup-databases` dumps each Site's database and the Console's to `/var/backups/cwh3/databases`, keeping the newest 7 of each. They stay on the Shared Server, so they don't protect against losing the server; copying them off it is not built yet. To restore one by hand: `sudo -u postgres pg_restore --clean --if-exists -d <site> <dump>`.
+- CPU history: every minute `cwh3-cpu-sample` adds how busy the CPUs were to `/var/lib/cwh3/cpu-history`, which keeps 7 days for the Console's CPU page.
 
 ## Deferred
 - Passkeys for the Console login.

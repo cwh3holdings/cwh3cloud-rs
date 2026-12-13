@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Records how busy the Shared Server's CPUs are, run every minute by
+# cwh3-cpu-history.timer (installed by bootstrap.sh), for the Console's CPU
+# page. Each line of /var/lib/cwh3/cpu-history is
+#   <unix time> <used %> <steal %> <1-minute load>
+# where used and steal are averaged since the previous run, from /proc/stat.
+# Steal is time the cloud host gave this server's CPUs to other machines.
+# Lines older than 7 days are dropped once an hour.
+set -euo pipefail
+
+STATE_DIR=${CWH3_STATE_DIR:-/var/lib/cwh3}
+HISTORY="$STATE_DIR/cpu-history"
+COUNTERS="$STATE_DIR/cpu-counters"
+KEEP_SECONDS=$((7 * 86400))
+
+read -r _ user nice system idle iowait irq softirq steal _ </proc/stat
+total=$((user + nice + system + idle + iowait + irq + softirq + steal))
+idle=$((idle + iowait))
+now=$(date +%s)
+
+install -d -m 755 "$STATE_DIR"
+if [[ -r "$COUNTERS" ]] && read -r last_total last_idle last_steal <"$COUNTERS"; then
+	elapsed=$((total - last_total))
+	if ((elapsed > 0)); then
+		read -r load _ </proc/loadavg
+		awk -v elapsed="$elapsed" -v idle="$((idle - last_idle))" -v steal="$((steal - last_steal))" \
+			-v now="$now" -v load="$load" \
+			'BEGIN { printf "%d %.1f %.1f %s\n", now, 100 * (elapsed - idle - steal) / elapsed, 100 * steal / elapsed, load }' \
+			>>"$HISTORY"
+		chmod 644 "$HISTORY"
+	fi
+fi
+printf '%s %s %s\n' "$total" "$idle" "$steal" >"$COUNTERS"
+
+if [[ -e "$HISTORY" ]] && (((now / 60) % 60 == 0)); then
+	awk -v from="$((now - KEEP_SECONDS))" '$1 >= from' "$HISTORY" >"$HISTORY.tmp"
+	chmod 644 "$HISTORY.tmp"
+	mv "$HISTORY.tmp" "$HISTORY"
+fi

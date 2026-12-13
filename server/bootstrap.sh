@@ -448,10 +448,30 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
+# Every minute, how busy the CPUs are is added to /var/lib/cwh3/cpu-history for the Console's CPU page.
+cat >/etc/systemd/system/cwh3-cpu-history.service <<EOF
+[Unit]
+Description=Record CWH3 Cloud CPU use
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cwh3/bin/cwh3-cpu-sample
+EOF
+cat >/etc/systemd/system/cwh3-cpu-history.timer <<EOF
+[Unit]
+Description=Record CWH3 Cloud CPU use every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
 systemctl enable cwh3-console cwh3-console-worker >/dev/null
-systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer >/dev/null
+systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer cwh3-cpu-history.timer >/dev/null
 systemctl restart cwh3-console cwh3-console-worker
 
 for _ in $(seq 1 30); do
