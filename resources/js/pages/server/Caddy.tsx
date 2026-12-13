@@ -26,9 +26,8 @@ type DomainRow = {
 };
 
 type Props = {
-    service: { state: string; since: string | null } | null;
+    service: { state: string; since: string | null; memory: number | null } | null;
     version: string | null;
-    memory: number | null;
     acme_email: string | null;
     domains: DomainRow[];
 };
@@ -91,7 +90,7 @@ function Stat({ label, value }: { label: string; value: string }) {
     );
 }
 
-export default function Caddy({ service, version, memory, acme_email, domains }: Props) {
+export default function Caddy({ service, version, acme_email, domains }: Props) {
     const sites = new Set(usePage<SharedProps>().props.site_names);
     const running = service?.state === 'active';
     const [variant, label] = stateBadge(service?.state);
@@ -135,7 +134,7 @@ export default function Caddy({ service, version, memory, acme_email, domains }:
                             : '—'
                     }
                 />
-                <Stat label="Memory" value={memory === null ? '—' : formatBytes(memory)} />
+                <Stat label="Memory" value={service?.memory ? formatBytes(service.memory) : '—'} />
             </div>
 
             <section className="space-y-4">

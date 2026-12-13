@@ -20,13 +20,6 @@ use x509_cert::ext::pkix::name::GeneralName;
 /// How long to wait for Caddy to answer one handshake.
 const TLS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether Caddy's systemd service is running, and since when.
-#[derive(Debug, PartialEq, Serialize)]
-pub struct Service {
-    pub state: String,
-    pub since: Option<Timestamp>,
-}
-
 /// The certificate Caddy serves for one Domain.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Certificate {
@@ -58,43 +51,6 @@ pub async fn version() -> Option<String> {
             .trim_start_matches('v')
             .starts_with(|c: char| c.is_ascii_digit()))
     .then(|| version.to_owned())
-}
-
-/// Caddy's systemd state ("active", "failed", ...) and when it last started.
-pub async fn service() -> Option<Service> {
-    let result = process::run([
-        "systemctl",
-        "show",
-        "caddy.service",
-        "--property=ActiveState,ActiveEnterTimestamp,LoadState",
-        "--timestamp=unix",
-    ])
-    .await
-    .ok()?;
-
-    parse_service(&result.output())
-}
-
-fn parse_service(output: &str) -> Option<Service> {
-    let value = |key: &str| {
-        output
-            .lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .map(str::trim)
-    };
-    let state = if value("LoadState") == Some("not-found") {
-        "missing"
-    } else {
-        value("ActiveState")?
-    };
-    let since = value("ActiveEnterTimestamp")
-        .and_then(|stamp| stamp.strip_prefix('@')?.parse().ok())
-        .and_then(|seconds| Timestamp::from_second(seconds).ok());
-
-    Some(Service {
-        state: state.to_owned(),
-        since: since.filter(|_| state == "active"),
-    })
 }
 
 /// The email Let's Encrypt sends certificate notices to, from Caddy's global options.
@@ -290,28 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn the_service_state_and_acme_email_are_read_from_their_text() {
-        let running = parse_service("LoadState=loaded\nActiveState=active\nActiveEnterTimestamp=@1797186942\n");
-        assert_eq!(
-            running,
-            Some(Service {
-                state: "active".to_owned(),
-                since: Some(at(ISSUED))
-            })
-        );
-        assert_eq!(
-            parse_service("LoadState=not-found\nActiveState=inactive\n")
-                .unwrap()
-                .state,
-            "missing"
-        );
-        assert_eq!(
-            parse_service("ActiveState=failed\nActiveEnterTimestamp=@1797186942\n")
-                .unwrap()
-                .since,
-            None
-        );
-
+    fn the_acme_email_is_read_from_caddys_global_options() {
         assert_eq!(
             acme_email("{\n\temail ops@example.com\n}\n").as_deref(),
             Some("ops@example.com")

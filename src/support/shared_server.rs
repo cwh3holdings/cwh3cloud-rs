@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use laravel::http::client;
 use laravel::process;
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 /// The systemd services the Shared Server can't work without.
@@ -83,6 +84,57 @@ pub async fn public_ipv4() -> Option<String> {
         .map(|address| address.ip().to_string())
 }
 
+/// A systemd service's state ("active", "failed", "missing", ...) and, while
+/// it is active, when it started.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct UnitStatus {
+    pub state: String,
+    pub since: Option<Timestamp>,
+    /// What Linux charges the service for, in bytes.
+    pub memory: Option<u64>,
+}
+
+/// How a systemd service is doing, or `None` when systemd can't be asked.
+pub async fn unit_status(unit: &str) -> Option<UnitStatus> {
+    let result = process::run([
+        "systemctl",
+        "show",
+        unit,
+        "--property=ActiveState,ActiveEnterTimestamp,LoadState",
+        "--timestamp=unix",
+    ])
+    .await
+    .ok()?;
+    let memory = read(&format!("/sys/fs/cgroup/system.slice/{unit}/memory.current"))
+        .await
+        .and_then(|bytes| bytes.trim().parse().ok());
+
+    parse_unit_status(&result.output(), memory)
+}
+
+fn parse_unit_status(output: &str, memory: Option<u64>) -> Option<UnitStatus> {
+    let value = |key: &str| {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    let state = if value("LoadState") == Some("not-found") {
+        "missing"
+    } else {
+        value("ActiveState")?
+    };
+    let since = value("ActiveEnterTimestamp")
+        .and_then(|stamp| stamp.strip_prefix('@')?.parse().ok())
+        .and_then(|seconds| Timestamp::from_second(seconds).ok());
+
+    Some(UnitStatus {
+        state: state.to_owned(),
+        since: since.filter(|_| state == "active"),
+        memory: memory.filter(|_| state == "active"),
+    })
+}
+
 async fn read(path: &str) -> Option<String> {
     tokio::fs::read_to_string(path).await.ok()
 }
@@ -141,6 +193,30 @@ fn parse_df(text: &str) -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_units_state_start_and_memory_are_read_from_systemctl() {
+        let started = Timestamp::from_second(1_797_186_942).unwrap();
+        assert_eq!(
+            parse_unit_status(
+                "LoadState=loaded\nActiveState=active\nActiveEnterTimestamp=@1797186942\n",
+                Some(4096)
+            ),
+            Some(UnitStatus {
+                state: "active".to_owned(),
+                since: Some(started),
+                memory: Some(4096)
+            })
+        );
+        assert_eq!(
+            parse_unit_status("LoadState=not-found\nActiveState=inactive\n", None)
+                .unwrap()
+                .state,
+            "missing"
+        );
+        let failed = parse_unit_status("ActiveState=failed\nActiveEnterTimestamp=@1797186942\n", Some(1)).unwrap();
+        assert_eq!((failed.since, failed.memory), (None, None));
+    }
 
     #[test]
     fn reads_proc_and_df_output() {

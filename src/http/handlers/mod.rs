@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod auto_deploy;
 pub mod commands;
+pub mod console_queue;
 pub mod dashboard;
 pub mod database;
 pub mod deployments;
