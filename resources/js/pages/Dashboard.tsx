@@ -65,16 +65,24 @@ function UsageBar({ percent }: { percent: number }) {
     );
 }
 
-function ResourceCard({ label, usage }: { label: string; usage: Usage | null }) {
+function ResourceCard({ label, usage, href }: { label: string; usage: Usage | null; href?: string }) {
     if (!usage) {
         return null;
     }
     const percent = Math.round((usage.used_bytes / usage.total_bytes) * 100);
 
     return (
-        <div className={cn(panel, 'space-y-2')}>
+        <div className={cn(href ? linkedPanel : panel, 'relative space-y-2')}>
             <div className="flex items-baseline justify-between gap-2">
-                <Heading>{label}</Heading>
+                <Heading>
+                    {href ? (
+                        <Link href={href} className="after:absolute after:inset-0">
+                            {label}
+                        </Link>
+                    ) : (
+                        label
+                    )}
+                </Heading>
                 <Text>{percent}%</Text>
             </div>
             <UsageBar percent={percent} />
@@ -234,7 +242,7 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
                     </div>
 
                     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                        <ResourceCard label="Memory" usage={server.memory} />
+                        <ResourceCard label="Memory" usage={server.memory} href="/server/memory" />
                         <ResourceCard label="Disk" usage={server.disk} />
                         {server.load !== null && (
                             <div className={cn(panel, 'space-y-2')}>

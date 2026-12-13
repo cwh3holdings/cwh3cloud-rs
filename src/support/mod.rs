@@ -1,5 +1,6 @@
 pub mod background;
 pub mod github;
+pub mod server_memory;
 pub mod shared_server;
 pub mod site_commands;
 pub mod site_database;
