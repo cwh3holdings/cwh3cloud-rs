@@ -18,10 +18,11 @@ fn schedule(schedule: &mut Schedule) {
 }
 
 /// Deploys each new Build of the Sites that have auto-deploy on. A Build that was deployed
-/// before, even if that Deployment failed, isn't deployed again by itself.
+/// before, even if that Deployment failed, or that is already live isn't deployed again by itself.
 pub async fn deploy_new_builds() -> laravel::Result<()> {
     let sites = Site::query().filter(Site::auto_deploy.eq(true)).get().await?;
-    for site in sites {
+    for mut site in sites {
+        site.sync_console_release().await?;
         let asset = if site.is_console() {
             github::CONSOLE_BUILD_ASSET
         } else {
@@ -35,6 +36,9 @@ pub async fn deploy_new_builds() -> laravel::Result<()> {
                 continue;
             }
         };
+        if site.is_live_commit(&build.commit) {
+            continue;
+        }
         let already_deployed = Deployment::query()
             .filter(Deployment::site_id.eq(site.id))
             .filter(Deployment::build_tag.eq(&build.tag))

@@ -98,6 +98,34 @@ async fn a_build_that_was_deployed_before_is_not_deployed_again(_app: Applicatio
 }
 
 #[laravel::test]
+async fn a_build_that_is_already_live_is_not_deployed(_app: Application) -> laravel::Result<()> {
+    // The Console is updated by `cwh3-update` too, which makes its newest Build live without a
+    // Deployment for it.
+    create!(Site {
+        name: "demo",
+        repository: "example/demo",
+        domain: "demo.example.com",
+        port: 8101,
+        auto_deploy: true,
+        live_release: Some("build-bbbbbbbbbbbb".to_owned()),
+        live_commit: Some("bbbbbbbbbbbb".to_owned()),
+    })
+    .await?;
+    let queue = queue::fake();
+    let _http = client::fake().with(
+        "api.github.com/repos/example/demo/releases*",
+        releases("build-bbbbbbbbbbbb"),
+    );
+
+    app::console::deploy_new_builds().await?;
+
+    queue.assert_nothing_pushed();
+    assert_eq!(Deployment::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn sites_without_auto_deploy_are_not_checked(_app: Application) -> laravel::Result<()> {
     demo_site(false).await?;
     let queue = queue::fake();
