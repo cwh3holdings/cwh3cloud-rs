@@ -10,6 +10,7 @@ pub mod domains;
 pub mod environment;
 pub mod logs;
 pub mod mcp;
+pub mod oauth;
 pub mod queue;
 pub mod scheduler;
 pub mod server_caddy;
