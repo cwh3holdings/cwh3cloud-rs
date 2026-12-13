@@ -1,4 +1,5 @@
 use app::models::{Site, SiteCommand, SiteCommandStatus, User};
+use laravel::db::Json;
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -97,10 +98,11 @@ async fn only_a_command_name_can_start_the_line(app: Application) -> laravel::Re
 async fn the_page_lists_the_history_and_on_request_the_sites_commands(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let site = demo_site().await?;
+    let arguments = Json(vec!["migrate:status".to_owned()]);
     create!(SiteCommand {
         site_id: site.id,
         command: "migrate:status",
-        arguments: r#"["migrate:status"]"#,
+        arguments: arguments,
         status: SiteCommandStatus::Running,
     })
     .await?;

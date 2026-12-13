@@ -6,7 +6,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.id();
             table.foreign_id("site_id").constrained().cascade_on_delete();
             table.text("command");
-            table.text("arguments");
+            table.jsonb("arguments");
             table.string("status");
             table.text("output").nullable();
             table.integer("exit_code").nullable();

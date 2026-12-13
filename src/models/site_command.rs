@@ -1,3 +1,4 @@
+use laravel::db::Json;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -19,8 +20,8 @@ pub struct SiteCommand {
     pub site_id: u64,
     /// The command as it is shown and put back in the box by "Use again".
     pub command: String,
-    /// The arguments it runs with, as a JSON array of strings.
-    pub arguments: String,
+    /// The arguments it runs with, the command's name first.
+    pub arguments: Json<Vec<String>>,
     pub status: SiteCommandStatus,
     pub output: Option<String>,
     pub exit_code: Option<i32>,
@@ -33,9 +34,5 @@ pub struct SiteCommand {
 impl SiteCommand {
     pub fn is_finished(&self) -> bool {
         matches!(self.status, SiteCommandStatus::Succeeded | SiteCommandStatus::Failed)
-    }
-
-    pub fn argument_list(&self) -> Vec<String> {
-        serde_json::from_str(&self.arguments).unwrap_or_default()
     }
 }

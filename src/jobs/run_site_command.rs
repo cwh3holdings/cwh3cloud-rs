@@ -1,3 +1,4 @@
+use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::Process;
@@ -26,7 +27,7 @@ impl RunSiteCommand {
         let command = create!(SiteCommand {
             site_id: site.id,
             command: site_commands::line(&arguments),
-            arguments: serde_json::to_string(&arguments).map_err(laravel::Error::from)?,
+            arguments: Json(arguments),
             status: SiteCommandStatus::Queued,
         })
         .await?;
@@ -55,7 +56,7 @@ impl RunSiteCommand {
         .await?;
 
         let mut invocation = vec!["sudo".to_owned(), "-n".to_owned(), SCRIPT.to_owned(), site.name.clone()];
-        invocation.extend(command.argument_list());
+        invocation.extend(command.arguments.0.iter().cloned());
         let result = Process::new(invocation).timeout(11.minutes()).run().await;
 
         let (status, output, exit_code) = match result {
