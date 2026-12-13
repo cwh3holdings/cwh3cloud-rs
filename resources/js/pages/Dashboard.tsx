@@ -46,6 +46,9 @@ type Server = {
 
 const REFRESH_MS = 60_000;
 
+/** The services that have a page of their own. */
+const SERVICE_PAGES: Record<string, string> = { postgresql: '/server/postgres' };
+
 function bytes(value: number): string {
     const gigabytes = value / 1024 ** 3;
     return gigabytes >= 1 ? `${gigabytes.toFixed(1)} GB` : `${Math.round(value / 1024 ** 2)} MB`;
@@ -227,9 +230,23 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
 
                     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         {server.services.map((service) => (
-                            <div key={service.unit} className={cn(panel, 'space-y-2')}>
+                            <div
+                                key={service.unit}
+                                className={cn(SERVICE_PAGES[service.unit] ? linkedPanel : panel, 'relative space-y-2')}
+                            >
                                 <div className="flex items-center justify-between gap-2">
-                                    <Heading>{service.name}</Heading>
+                                    <Heading>
+                                        {SERVICE_PAGES[service.unit] ? (
+                                            <Link
+                                                href={SERVICE_PAGES[service.unit]}
+                                                className="after:absolute after:inset-0"
+                                            >
+                                                {service.name}
+                                            </Link>
+                                        ) : (
+                                            service.name
+                                        )}
+                                    </Heading>
                                     <Badge variant={service.running ? 'green' : 'red'}>
                                         {service.running ? 'Running' : 'Stopped'}
                                     </Badge>
