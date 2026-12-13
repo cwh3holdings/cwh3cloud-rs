@@ -5,11 +5,11 @@ import { SettingsLayout } from '@/components/settings-layout';
 import { Button } from '@/components/ui/button';
 
 interface Props {
-    name: string;
+    user_name: string;
     email: string;
 }
 
-export default function Profile({ name, email }: Props) {
+export default function Profile({ user_name, email }: Props) {
     return (
         <SettingsLayout heading="Profile" subheading="Update your name and email address">
             <Form action="/settings/profile" method="put" className="my-6 w-full space-y-6">
@@ -19,7 +19,7 @@ export default function Profile({ name, email }: Props) {
                             label="Name"
                             name="name"
                             type="text"
-                            defaultValue={name}
+                            defaultValue={user_name}
                             required
                             autoFocus
                             autoComplete="name"

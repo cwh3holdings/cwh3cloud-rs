@@ -16,7 +16,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     Ok(inertia::render(
         "sites/Queue",
         props! {
-            status => status(&site).await?,
+            queue => status(&site).await?,
             site,
         },
     ))

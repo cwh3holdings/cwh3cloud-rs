@@ -17,7 +17,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     Ok(inertia::render(
         "sites/Scheduler",
         props! {
-            status => status(&site).await?,
+            scheduler => status(&site).await?,
             tasks => tasks(&site).await?,
             site,
         },

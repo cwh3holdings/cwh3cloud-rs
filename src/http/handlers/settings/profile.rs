@@ -18,7 +18,7 @@ pub async fn show(user: Authenticated<User>) -> Page {
     inertia::render(
         "settings/Profile",
         props! {
-            name => user.name.clone(),
+            user_name => user.name.clone(),
             email => user.email.clone(),
         },
     )

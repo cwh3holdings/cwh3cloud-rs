@@ -28,7 +28,7 @@ type Status = {
 
 type Props = {
     site: { name: string };
-    status: Status | null;
+    scheduler: Status | null;
     tasks: string | null;
 };
 
@@ -50,7 +50,7 @@ function LastRun({ status }: { status: Status }) {
     );
 }
 
-export default function Scheduler({ site, status, tasks }: Props) {
+export default function Scheduler({ site, scheduler: status, tasks }: Props) {
     const [switching, setSwitching] = useState(false);
 
     const switchScheduler = (action: 'on' | 'off') => {

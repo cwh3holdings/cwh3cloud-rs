@@ -32,10 +32,12 @@ async fn the_queue_page_shows_the_workers_status(app: Application) -> laravel::R
         .assert_ok()
         .assert_inertia()
         .component("sites/Queue")
-        .equals("status.enabled", true)
-        .equals("status.worker", "active")
-        .equals("status.waiting", 2)
-        .equals("status.failed", Value::Null);
+        .equals("queue.enabled", true)
+        .equals("queue.worker", "active")
+        .equals("queue.waiting", 2)
+        .equals("queue.failed", Value::Null)
+        // The flash message keeps its own prop: the layout shows it as text.
+        .equals("status", Value::Null);
 
     Ok(())
 }
@@ -56,7 +58,7 @@ async fn the_queue_page_says_when_the_server_cannot_answer(app: Application) -> 
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("status", Value::Null);
+        .equals("queue", Value::Null);
 
     Ok(())
 }
@@ -132,8 +134,9 @@ async fn the_scheduler_page_lists_the_live_releases_tasks(app: Application) -> l
         .assert_ok()
         .assert_inertia()
         .component("sites/Scheduler")
-        .equals("status.enabled", true)
-        .equals("status.last_run", "2026-12-13T17:00:00Z")
+        .equals("scheduler.enabled", true)
+        .equals("scheduler.last_run", "2026-12-13T17:00:00Z")
+        .equals("status", Value::Null)
         .equals("tasks", "0 * * * *  reports:send  Next due: in 12 minutes");
 
     Ok(())
