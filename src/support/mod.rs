@@ -1,3 +1,4 @@
+pub mod agent_tools;
 pub mod background;
 pub mod caddy;
 pub mod console_queue;

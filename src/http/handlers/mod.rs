@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod auth;
 pub mod auto_deploy;
 pub mod commands;
@@ -8,6 +9,7 @@ pub mod deployments;
 pub mod domains;
 pub mod environment;
 pub mod logs;
+pub mod mcp;
 pub mod queue;
 pub mod scheduler;
 pub mod server_caddy;

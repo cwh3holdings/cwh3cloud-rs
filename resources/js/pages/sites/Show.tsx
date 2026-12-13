@@ -350,6 +350,15 @@ export default function Show({
                     <Text className="ms-auto">Read the logs →</Text>
                 </Link>
 
+                <Link
+                    href={`/sites/${site.name}/agents`}
+                    className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                >
+                    <Heading>Agent access</Heading>
+                    <Text>Tokens that let a coding agent read this Site through the Console&apos;s MCP server.</Text>
+                    <Text className="ms-auto">Manage tokens →</Text>
+                </Link>
+
                 {!is_console && (
                     <Link
                         href={`/sites/${site.name}/environment`}
