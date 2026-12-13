@@ -312,6 +312,17 @@ export default function Show({
 
                 {!is_console && (
                     <Link
+                        href={`/sites/${site.name}/database`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>Database</Heading>
+                        <Text>Its tables and nightly backups.</Text>
+                        <Text className="ms-auto">See the database →</Text>
+                    </Link>
+                )}
+
+                {!is_console && (
+                    <Link
                         href={`/sites/${site.name}/queue`}
                         className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1')}
                     >

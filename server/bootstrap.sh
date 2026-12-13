@@ -422,10 +422,33 @@ AccuracySec=1s
 [Install]
 WantedBy=timers.target
 EOF
+# Every night, each database is dumped to /var/backups/cwh3 on this server.
+cat >/etc/systemd/system/cwh3-backup-databases.service <<EOF
+[Unit]
+Description=Back up the CWH3 Cloud databases
+After=postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cwh3/bin/cwh3-backup-databases
+EOF
+cat >/etc/systemd/system/cwh3-backup-databases.timer <<EOF
+[Unit]
+Description=Back up the CWH3 Cloud databases every night
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
 systemctl enable cwh3-console cwh3-console-worker >/dev/null
-systemctl enable --now cwh3-console-schedule.timer >/dev/null
+systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer >/dev/null
 systemctl restart cwh3-console cwh3-console-worker
 
 for _ in $(seq 1 30); do

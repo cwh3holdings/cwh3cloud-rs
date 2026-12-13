@@ -1,0 +1,199 @@
+import { router } from '@inertiajs/react';
+import { Search } from 'lucide-react';
+import { useMemo, useState } from 'react';
+
+import { AppLayout } from '@/components/layouts';
+import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { formatBytes } from '@/lib/bytes';
+import { timeAgo } from '@/lib/time';
+
+type Column = { name: string; type: string; nullable: boolean; primary: boolean };
+type ForeignKey = { columns: string[]; foreign_table: string; foreign_columns: string[] };
+type Table = { name: string; columns: Column[]; foreign_keys: ForeignKey[] };
+type Backup = { taken_at: string; size: number };
+
+type Props = {
+    site: { name: string };
+    info: { size: number | null; connections: number | null } | null;
+    tables: Table[] | null;
+    backups: Backup[] | null;
+};
+
+function summary(info: Props['info']): string {
+    if (info === null) {
+        return "couldn't read it from the Shared Server";
+    }
+    const parts = [];
+    if (info.size !== null) {
+        parts.push(formatBytes(info.size));
+    }
+    if (info.connections !== null) {
+        parts.push(info.connections === 1 ? '1 connection' : `${info.connections} connections`);
+    }
+
+    return parts.join(' · ');
+}
+
+function Backups({ site, backups }: { site: Props['site']; backups: Backup[] | null }) {
+    const [running, setRunning] = useState(false);
+
+    return (
+        <div className="space-y-3">
+            <SectionHeader title="Backups">
+                <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={running}
+                    onClick={() =>
+                        router.post(
+                            `/sites/${site.name}/database/backups`,
+                            {},
+                            {
+                                preserveScroll: true,
+                                onStart: () => setRunning(true),
+                                onFinish: () => setRunning(false),
+                            },
+                        )
+                    }
+                >
+                    {running ? 'Backing up…' : 'Back up now'}
+                </Button>
+            </SectionHeader>
+            {backups === null ? (
+                <Text>Couldn't list the backups from the Shared Server.</Text>
+            ) : backups.length === 0 ? (
+                <Text>No backups yet. The first runs tonight at 03:00 UTC.</Text>
+            ) : (
+                <ul className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
+                    {backups.map((backup) => (
+                        <li key={backup.taken_at} className="flex items-center gap-3 px-4 py-2 text-sm">
+                            <span title={backup.taken_at}>{timeAgo(backup.taken_at)}</span>
+                            <span className="ms-auto text-zinc-500 tabular-nums dark:text-zinc-400">
+                                {formatBytes(backup.size)}
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            <Text className="text-xs">
+                Every night at 03:00 UTC, the newest 7 kept, on the Shared Server itself, so they don't protect against
+                losing the server.
+            </Text>
+        </div>
+    );
+}
+
+function TableCard({ table, referencedBy }: { table: Table; referencedBy: string[] }) {
+    const foreign = new Map(
+        table.foreign_keys
+            .filter((key) => key.columns.length === 1)
+            .map((key) => [key.columns[0], `${key.foreign_table}.${key.foreign_columns.join(', ')}`]),
+    );
+
+    return (
+        <div className={`${panel} space-y-2`} id={`table-${table.name}`}>
+            <h3 className="font-mono text-sm font-medium">{table.name}</h3>
+            <ul className="space-y-1 text-xs">
+                {table.columns.map((column) => (
+                    <li key={column.name} className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono">{column.name}</span>
+                        {column.primary && <Badge variant="amber">PK</Badge>}
+                        {foreign.has(column.name) && (
+                            <a href={`#table-${foreign.get(column.name)?.split('.')[0]}`}>
+                                <Badge variant="blue">→ {foreign.get(column.name)}</Badge>
+                            </a>
+                        )}
+                        <span className="ms-auto text-zinc-500 dark:text-zinc-400">
+                            {column.type}
+                            {column.nullable ? ', nullable' : ''}
+                        </span>
+                    </li>
+                ))}
+            </ul>
+            {table.foreign_keys
+                .filter((key) => key.columns.length > 1)
+                .map((key) => (
+                    <Text key={key.columns.join(',')} className="text-xs">
+                        ({key.columns.join(', ')}) → {key.foreign_table} ({key.foreign_columns.join(', ')})
+                    </Text>
+                ))}
+            {referencedBy.length > 0 && <Text className="text-xs">Referenced by {referencedBy.join(', ')}</Text>}
+        </div>
+    );
+}
+
+function Schema({ tables }: { tables: Table[] | null }) {
+    const [filter, setFilter] = useState('');
+    const referencedBy = useMemo(() => {
+        const references = new Map<string, string[]>();
+        for (const table of tables ?? []) {
+            for (const key of table.foreign_keys) {
+                references.set(key.foreign_table, [...(references.get(key.foreign_table) ?? []), table.name]);
+            }
+        }
+
+        return references;
+    }, [tables]);
+    const shown = (tables ?? []).filter((table) => table.name.includes(filter.trim().toLowerCase()));
+
+    return (
+        <div className="space-y-3">
+            <SectionHeader title="Tables">
+                {tables !== null && tables.length > 0 && (
+                    <div className="relative">
+                        <Search className="absolute top-2.5 left-2.5 size-4 text-zinc-400" />
+                        <Input
+                            value={filter}
+                            onChange={(event) => setFilter(event.target.value)}
+                            placeholder="Filter tables"
+                            className="h-9 w-48 ps-8"
+                        />
+                    </div>
+                )}
+            </SectionHeader>
+            {tables === null ? (
+                <Text>Couldn't read the tables from the Shared Server.</Text>
+            ) : tables.length === 0 ? (
+                <Text>The database has no tables yet. They appear after a Deployment runs its migrations.</Text>
+            ) : (
+                <>
+                    <Text>
+                        {tables.length === 1 ? '1 table' : `${tables.length} tables`}. Only their structure is shown,
+                        never their rows.
+                    </Text>
+                    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                        {shown.map((table) => (
+                            <TableCard
+                                key={table.name}
+                                table={table}
+                                referencedBy={referencedBy.get(table.name) ?? []}
+                            />
+                        ))}
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
+export default function Database({ site, info, tables, backups }: Props) {
+    return (
+        <AppLayout
+            title="Database"
+            description={
+                <>
+                    <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
+                    {' · '}
+                    <span className="font-mono">{site.name}</span>
+                    {` · ${summary(info)}`}
+                </>
+            }
+        >
+            <Backups site={site} backups={backups} />
+            <Schema tables={tables} />
+        </AppLayout>
+    );
+}

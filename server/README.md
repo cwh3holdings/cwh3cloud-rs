@@ -59,6 +59,7 @@ sudo /opt/cwh3/bin/cwh3-site-create demo demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-deploy demo < build.tar.gz
 sudo /opt/cwh3/bin/cwh3-site-revert demo <release>
 sudo /opt/cwh3/bin/cwh3-site-command demo migrate:status
+sudo /opt/cwh3/bin/cwh3-site-database demo backup
 sudo /opt/cwh3/bin/cwh3-site-domains demo redirect www.demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-env demo show
 sudo /opt/cwh3/bin/cwh3-site-logs demo 50

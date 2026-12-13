@@ -37,7 +37,7 @@ The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../
 
 The Site's service `cwh3-site-<site>` runs `current/app` as the Site's user on `127.0.0.1:<port>`, with `APP_BASE_PATH` set to `current`, a 192 MB memory limit, and `Restart=on-failure`. It can read its home but only write to `shared/storage`.
 
-Built so far (server side only): `cwh3-site-create`, `cwh3-site-deploy`, `cwh3-site-revert`, `cwh3-site-command` (a console command, run as the Site's user), `cwh3-site-domains` (a Site's extra Domains, served or redirected), `cwh3-site-env` (a Site's .env, with its last 10 versions), `cwh3-site-logs` (the newest entries a Site wrote to the journal), `cwh3-site-queue` (a Site's queue worker) and `cwh3-site-schedule` (a Site's every-minute scheduler) in `server/bin`, installed by bootstrap into `/opt/cwh3/bin`. The Console calls them through `sudo` and runs its jobs in the `cwh3-console-worker` service. The Console is listed as a Site named `console` too: `cwh3-console-deploy` and `cwh3-console-revert` switch its Release, and `cwh3-console-restart` restarts it a few seconds later and switches back if it doesn't answer `/up`.
+Built so far (server side only): `cwh3-site-create`, `cwh3-site-deploy`, `cwh3-site-revert`, `cwh3-site-command` (a console command, run as the Site's user), `cwh3-site-database` (a Site's database size, tables and backups), `cwh3-site-domains` (a Site's extra Domains, served or redirected), `cwh3-site-env` (a Site's .env, with its last 10 versions), `cwh3-site-logs` (the newest entries a Site wrote to the journal), `cwh3-site-queue` (a Site's queue worker) and `cwh3-site-schedule` (a Site's every-minute scheduler) in `server/bin`, installed by bootstrap into `/opt/cwh3/bin`. The Console calls them through `sudo` and runs its jobs in the `cwh3-console-worker` service. The Console is listed as a Site named `console` too: `cwh3-console-deploy` and `cwh3-console-revert` switch its Release, and `cwh3-console-restart` restarts it a few seconds later and switches back if it doesn't answer `/up`.
 
 ## Creating a Site
 Always created: Linux user, folders, systemd service, Postgres database and role, `.env` (with a fresh `APP_KEY` and `DATABASE_URL`), scoped IAM user, Domain (Route 53 record and Caddy entry). Domains can be added or removed later. Each one either serves the Site or redirects to its main Domain with a 308.
@@ -61,6 +61,7 @@ Always created: Linux user, folders, systemd service, Postgres database and role
 - Coding agents read a Site's state from the Console's MCP server at `/mcp` with an Agent Token. The tools only read, and never return `.env` values or database contents.
 - Monitoring: an external uptime check on each Site's `/up`, and a Lightsail alarm on CPU burst credits.
 - No staging environments. If a Site needs one, it's another Site.
+- Backups: every night at 03:00 UTC `cwh3-backup-databases` dumps each Site's database and the Console's to `/var/backups/cwh3/databases`, keeping the newest 7 of each. They stay on the Shared Server, so they don't protect against losing the server; copying them off it is not built yet. To restore one by hand: `sudo -u postgres pg_restore --clean --if-exists -d <site> <dump>`.
 
 ## Deferred
 - Passkeys for the Console login.

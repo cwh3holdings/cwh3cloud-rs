@@ -223,3 +223,30 @@ UNIT
 restart_site_worker() {
 	systemctl try-restart "$SITE_WORKER_UNIT" 2>/dev/null || true
 }
+
+# Nightly dumps of every Site's database, and the Console's, stay on this
+# server. They don't survive losing the server; copy them off it for that.
+BACKUPS_DIR=/var/backups/cwh3/databases
+BACKUPS_KEPT=7
+
+# backup_database DATABASE
+# Dumps DATABASE (pg_dump's custom format) to
+# $BACKUPS_DIR/DATABASE/<UTC time>.dump, readable only by root, and removes
+# all but the newest $BACKUPS_KEPT. Prints the dump's path.
+backup_database() {
+	local db="$1" dir="$BACKUPS_DIR/$1" stamp size free
+	stamp=$(date -u +%Y%m%dT%H%M%SZ)
+	install -d -m 700 -o root -g root "$BACKUPS_DIR" "$dir"
+	size=$(runuser -u postgres -- psql -X -tAc "SELECT pg_database_size('$db')" </dev/null)
+	free=$(df --output=avail -B1 "$dir" | tail -n 1)
+	((free > size * 2)) || die "Not enough free disk to back up $db: it is $size bytes and $free are free."
+	if ! runuser -u postgres -- pg_dump --format=custom "$db" </dev/null >"$dir/$stamp.dump.tmp"; then
+		rm -f "$dir/$stamp.dump.tmp"
+		die "pg_dump couldn't back up $db."
+	fi
+	chmod 600 "$dir/$stamp.dump.tmp"
+	mv "$dir/$stamp.dump.tmp" "$dir/$stamp.dump"
+	find "$dir" -maxdepth 1 -name '*.dump' -printf '%f\n' | sort -r | tail -n +$((BACKUPS_KEPT + 1)) |
+		while read -r old; do rm -f "$dir/$old"; done
+	echo "$dir/$stamp.dump"
+}

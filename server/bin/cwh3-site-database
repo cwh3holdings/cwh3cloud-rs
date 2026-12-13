@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Reads a Site's database for the Console's Database page, and backs it up.
+# It never prints the data in the tables.
+#
+#   cwh3-site-database NAME info      prints key=value lines:
+#                                       size=<bytes>
+#                                       connections=<open connections>
+#   cwh3-site-database NAME schema    prints the tables in its public schema as
+#                                     one JSON array of {name, columns: [{name,
+#                                     type, nullable, primary}], foreign_keys:
+#                                     [{columns, foreign_table, foreign_columns}]},
+#                                     read as the Site's own database role
+#   cwh3-site-database NAME backups   lists its backups, newest first, one per
+#                                     line: <UTC time, like 20261213T030000Z> <bytes>
+#   cwh3-site-database NAME backup    backs it up now (cwh3-backup-databases
+#                                     does every night) and prints the time
+#
+# The Console runs this through sudo (docs/adr/0006).
+#
+# Exit codes: 64 usage, 65 bad input, 75 a backup is already running.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME info|schema|backups|backup" 64
+NAME="$1"
+ACTION="$2"
+check_site_name "$NAME"
+load_site "$NAME"
+
+SCHEMA_SQL=$(
+	cat <<'SQL'
+SELECT coalesce(json_agg(t ORDER BY t.name), '[]') FROM (
+  SELECT c.relname AS name,
+    (SELECT json_agg(json_build_object(
+        'name', a.attname,
+        'type', format_type(a.atttypid, a.atttypmod),
+        'nullable', NOT a.attnotnull,
+        'primary', coalesce(a.attnum = ANY (p.indkey), false)) ORDER BY a.attnum)
+     FROM pg_attribute a
+     LEFT JOIN pg_index p ON p.indrelid = c.oid AND p.indisprimary
+     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns,
+    (SELECT coalesce(json_agg(json_build_object(
+        'columns', (SELECT json_agg(f.attname ORDER BY k.ord)
+                    FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute f ON f.attrelid = con.conrelid AND f.attnum = k.attnum),
+        'foreign_table', ft.relname,
+        'foreign_columns', (SELECT json_agg(f.attname ORDER BY k.ord)
+                    FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute f ON f.attrelid = con.confrelid AND f.attnum = k.attnum))
+        ORDER BY con.conname), '[]')
+     FROM pg_constraint con JOIN pg_class ft ON ft.oid = con.confrelid
+     WHERE con.conrelid = c.oid AND con.contype = 'f') AS foreign_keys
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind IN ('r', 'p') AND n.nspname = 'public' AND NOT c.relispartition
+) t
+SQL
+)
+
+case "$ACTION" in
+info)
+	runuser -u postgres -- psql -X -q -t -A -F '=' -v ON_ERROR_STOP=1 </dev/null -c "
+		SELECT 'size', pg_database_size('$NAME')
+		UNION ALL
+		SELECT 'connections', count(*) FROM pg_stat_activity WHERE datname = '$NAME'"
+	;;
+schema)
+	runuser -u "$NAME" -- env -i PATH=/usr/bin:/bin HOME="$SITE_HOME" \
+		psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$NAME" -c "$SCHEMA_SQL" </dev/null
+	;;
+backups)
+	[[ -d "$BACKUPS_DIR/$NAME" ]] || exit 0
+	find "$BACKUPS_DIR/$NAME" -maxdepth 1 -name '*.dump' -printf '%f %s\n' | sed 's/\.dump / /' | sort -r
+	;;
+backup)
+	exec 9>"/run/lock/cwh3-backup-$NAME.lock"
+	flock -n 9 || die "A backup of '$NAME' is already running." 75
+	dump=$(backup_database "$NAME")
+	dump=${dump##*/}
+	echo "Backed up $NAME (${dump%.dump})."
+	;;
+*)
+	die "Usage: $0 NAME info|schema|backups|backup" 64
+	;;
+esac
