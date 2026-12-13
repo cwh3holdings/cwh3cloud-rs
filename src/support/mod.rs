@@ -1,3 +1,4 @@
+pub mod background;
 pub mod github;
 pub mod shared_server;
 pub mod site_commands;

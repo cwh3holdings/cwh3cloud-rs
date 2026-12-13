@@ -1,0 +1,128 @@
+//! Reads what `cwh3-site-queue` and `cwh3-site-schedule` report about a Site's
+//! queue worker and scheduler.
+
+use std::collections::HashMap;
+
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+/// The Site's queue worker, from `cwh3-site-queue NAME status`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct QueueStatus {
+    pub enabled: bool,
+    /// systemd's state for the worker: `active`, `inactive`, `failed` and so on.
+    pub worker: String,
+    /// Bytes the worker uses, while it runs.
+    pub memory: Option<u64>,
+    /// `QUEUE_CONNECTION` in the Site's .env, if set.
+    pub connection: Option<String>,
+    /// Jobs due now on the default queue, or `None` when the Site has no jobs table.
+    pub waiting: Option<u64>,
+    /// Failed jobs, or `None` when the Site has no failed_jobs table.
+    pub failed: Option<u64>,
+}
+
+/// The Site's scheduler, from `cwh3-site-schedule NAME status`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ScheduleStatus {
+    pub enabled: bool,
+    /// systemd's state for the every-minute run: `active` while one runs.
+    pub state: String,
+    pub last_run: Option<Timestamp>,
+    pub last_exit: Option<i32>,
+}
+
+/// The `key=value` lines a status prints. Later lines win.
+fn values(output: &str) -> HashMap<&str, &str> {
+    output
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect()
+}
+
+fn text(values: &HashMap<&str, &str>, key: &str) -> Option<String> {
+    values
+        .get(key)
+        .filter(|value| !value.is_empty())
+        .map(|value| (*value).to_owned())
+}
+
+fn number<T: std::str::FromStr>(values: &HashMap<&str, &str>, key: &str) -> Option<T> {
+    values.get(key).and_then(|value| value.parse().ok())
+}
+
+pub fn queue_status(output: &str) -> QueueStatus {
+    let values = values(output);
+
+    QueueStatus {
+        enabled: values.get("enabled") == Some(&"yes"),
+        worker: text(&values, "worker").unwrap_or_else(|| "unknown".to_owned()),
+        memory: number(&values, "memory"),
+        connection: text(&values, "connection"),
+        waiting: number(&values, "waiting"),
+        failed: number(&values, "failed"),
+    }
+}
+
+pub fn schedule_status(output: &str) -> ScheduleStatus {
+    let values = values(output);
+
+    ScheduleStatus {
+        enabled: values.get("enabled") == Some(&"yes"),
+        state: text(&values, "state").unwrap_or_else(|| "unknown".to_owned()),
+        last_run: number(&values, "last_run").and_then(|seconds| Timestamp::from_second(seconds).ok()),
+        last_exit: number(&values, "last_exit"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queue_status_reads_every_value() {
+        let status =
+            queue_status("enabled=yes\nworker=active\nmemory=12582912\nconnection=database\nwaiting=3\nfailed=0\n");
+
+        assert_eq!(
+            status,
+            QueueStatus {
+                enabled: true,
+                worker: "active".to_owned(),
+                memory: Some(12_582_912),
+                connection: Some("database".to_owned()),
+                waiting: Some(3),
+                failed: Some(0),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_tables_and_empty_values_read_as_none() {
+        let status =
+            queue_status("enabled=no\nworker=inactive\nmemory=\nconnection=\nwaiting=missing\nfailed=missing\n");
+
+        assert!(!status.enabled);
+        assert_eq!(status.memory, None);
+        assert_eq!(status.connection, None);
+        assert_eq!(status.waiting, None);
+        assert_eq!(status.failed, None);
+    }
+
+    #[test]
+    fn a_schedule_status_reads_the_last_run() {
+        let status = schedule_status("enabled=yes\nstate=inactive\nlast_run=1797181200\nlast_exit=1\n");
+
+        assert!(status.enabled);
+        assert_eq!(
+            status.last_run.map(|time| time.to_string()).as_deref(),
+            Some("2026-12-13T17:00:00Z")
+        );
+        assert_eq!(status.last_exit, Some(1));
+        assert_eq!(
+            schedule_status("enabled=no\nstate=inactive\nlast_run=\nlast_exit=\n").last_run,
+            None
+        );
+    }
+}

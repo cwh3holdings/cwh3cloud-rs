@@ -52,6 +52,9 @@ load_site() {
 	SITE_PORT=$(sed -n 's/^SITE_PORT=\([0-9]*\)$/\1/p' "$conf")
 	SITE_DOMAIN=$(sed -n 's/^SITE_DOMAIN=\(.*\)$/\1/p' "$conf")
 	SITE_UNIT="cwh3-site-$1.service"
+	SITE_WORKER_UNIT="cwh3-site-$1-worker.service"
+	SITE_SCHEDULE_UNIT="cwh3-site-$1-schedule.service"
+	SITE_SCHEDULE_TIMER="cwh3-site-$1-schedule.timer"
 	[[ -n "$SITE_PORT" && -n "$SITE_DOMAIN" ]] || die "$conf is incomplete." 1
 }
 
@@ -145,4 +148,78 @@ CADDY
 		fi
 	} >"$CADDY_SITES_DIR/$name.caddy.new"
 	mv "$CADDY_SITES_DIR/$name.caddy.new" "$CADDY_SITES_DIR/$name.caddy"
+}
+
+# The hardening every unit that runs a Site's code gets, as in its main service.
+site_unit_sandbox() {
+	local name="$1" home="/home/$1"
+	cat <<UNIT
+User=$name
+Group=$name
+WorkingDirectory=$home/current
+Environment=APP_BASE_PATH=$home/current
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=$home/shared/storage
+ProtectHome=tmpfs
+BindReadOnlyPaths=$home
+BindPaths=$home/shared/storage
+UNIT
+}
+
+# write_site_background_units NAME
+# Writes the Site's queue worker service and its every-minute scheduler
+# (a oneshot service and its timer). Writing them turns nothing on.
+write_site_background_units() {
+	local name="$1" home="/home/$1"
+	cat >"/etc/systemd/system/cwh3-site-$name-worker.service" <<UNIT
+[Unit]
+Description=CWH3 Site $name queue worker
+After=network.target postgresql.service
+ConditionPathExists=$home/current/app
+
+[Service]
+$(site_unit_sandbox "$name")
+ExecStart=$home/current/app queue:work
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=60
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	cat >"/etc/systemd/system/cwh3-site-$name-schedule.service" <<UNIT
+[Unit]
+Description=CWH3 Site $name scheduled tasks
+After=network.target postgresql.service
+ConditionPathExists=$home/current/app
+
+[Service]
+Type=oneshot
+$(site_unit_sandbox "$name")
+ExecStart=$home/current/app schedule:run
+TimeoutStartSec=1h
+MemoryMax=128M
+UNIT
+	cat >"/etc/systemd/system/cwh3-site-$name-schedule.timer" <<UNIT
+[Unit]
+Description=Run CWH3 Site $name's scheduled tasks every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+UNIT
+	systemctl daemon-reload
+}
+
+# Restarts the Site's queue worker, if it is running, so it runs the live
+# Release with the current .env.
+restart_site_worker() {
+	systemctl try-restart "$SITE_WORKER_UNIT" 2>/dev/null || true
 }

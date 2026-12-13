@@ -32,7 +32,7 @@ if [[ "$NAME" == "$CONSOLE_USER" ]]; then
 else
 	check_site_name "$NAME"
 	load_site "$NAME"
-	UNITS=("$SITE_UNIT")
+	UNITS=("$SITE_UNIT" "$SITE_WORKER_UNIT" "$SITE_SCHEDULE_UNIT")
 fi
 
 ARGS=()

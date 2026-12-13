@@ -310,6 +310,26 @@ export default function Show({
                     </Link>
                 )}
 
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/queue`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1')}
+                    >
+                        <Heading>Queue</Heading>
+                        <Text>Runs the Site's queued jobs in the background.</Text>
+                    </Link>
+                )}
+
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/scheduler`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1')}
+                    >
+                        <Heading>Scheduler</Heading>
+                        <Text>Runs the Site's scheduled tasks when they're due.</Text>
+                    </Link>
+                )}
+
                 <Link
                     href={`/sites/${site.name}/logs`}
                     className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}

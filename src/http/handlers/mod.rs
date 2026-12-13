@@ -6,6 +6,21 @@ pub mod deployments;
 pub mod domains;
 pub mod environment;
 pub mod logs;
+pub mod queue;
+pub mod scheduler;
 pub mod server_restart;
 pub mod settings;
 pub mod sites;
+
+/// What a server script said: its last line of output when it worked, or the
+/// fallback and its last line of errors when it didn't.
+fn script_message(result: &laravel::process::ProcessResult, fallback: &str) -> String {
+    let last_line = |text: &str| text.trim().lines().last().unwrap_or_default().to_owned();
+    if result.successful() {
+        return last_line(&result.output());
+    }
+    let reason = last_line(&result.error_output());
+    tracing::error!(command = %result.command(), %reason, "server script failed");
+
+    format!("{fallback} {reason}").trim_end().to_owned()
+}

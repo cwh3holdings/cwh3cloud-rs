@@ -92,6 +92,7 @@ if ! wait_until_up "$SITE_PORT"; then
 	fi
 	exit 1
 fi
+restart_site_worker
 
 echo "==> Removing old Releases"
 find "$SITE_HOME/releases" -mindepth 1 -maxdepth 1 -type d -name '*.tmp' -mmin +60 -exec rm -rf {} +

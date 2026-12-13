@@ -62,6 +62,8 @@ sudo /opt/cwh3/bin/cwh3-site-command demo migrate:status
 sudo /opt/cwh3/bin/cwh3-site-domains demo redirect www.demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-env demo show
 sudo /opt/cwh3/bin/cwh3-site-logs demo 50
+sudo /opt/cwh3/bin/cwh3-site-queue demo status
+sudo /opt/cwh3/bin/cwh3-site-schedule demo on
 ```
 
 ## Trying the script in a container
