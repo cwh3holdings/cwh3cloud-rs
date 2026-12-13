@@ -7,7 +7,7 @@ pub async fn show() -> laravel::Result<Page> {
     Ok(inertia::render(
         "server/Postgres",
         props! {
-            status => postgres::status().await,
+            postgres => postgres::status().await,
         },
     ))
 }

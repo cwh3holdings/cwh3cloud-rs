@@ -22,8 +22,10 @@ async fn the_postgres_page_lists_every_database(app: Application) -> laravel::Re
         .assert_ok()
         .assert_inertia()
         .component("server/Postgres")
-        .has("status.version")
-        .has("status.databases.0.name")
+        .has("postgres.version")
+        .has("postgres.databases.0.name")
+        // The flash message keeps its own prop: the layout shows it as text.
+        .equals("status", serde_json::Value::Null)
         .equals("site_names.0", "demo");
 
     Ok(())

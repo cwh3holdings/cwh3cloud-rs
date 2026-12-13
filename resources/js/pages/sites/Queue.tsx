@@ -30,7 +30,7 @@ type Status = {
 
 type Props = {
     site: { name: string };
-    status: Status | null;
+    queue: Status | null;
 };
 
 function WorkerBadge({ status }: { status: Status }) {
@@ -61,7 +61,7 @@ function describe(status: Status): string {
     return "The worker isn't running yet. It starts once the Site has a live Deployment.";
 }
 
-export default function Queue({ site, status }: Props) {
+export default function Queue({ site, queue: status }: Props) {
     const [switching, setSwitching] = useState(false);
     const enabled = status?.enabled ?? false;
 
@@ -69,7 +69,7 @@ export default function Queue({ site, status }: Props) {
         if (!enabled) {
             return;
         }
-        const timer = window.setInterval(() => router.reload({ only: ['status'] }), 5000);
+        const timer = window.setInterval(() => router.reload({ only: ['queue'] }), 5000);
 
         return () => window.clearInterval(timer);
     }, [enabled]);

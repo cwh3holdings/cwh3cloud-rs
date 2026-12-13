@@ -17,7 +17,7 @@ type Status = {
     databases: Database[];
 };
 
-type Props = { status: Status | null };
+type Props = { postgres: Status | null };
 
 const REFRESH_MS = 60_000;
 
@@ -32,12 +32,12 @@ function summary(status: Status): string {
     return parts.join(' · ');
 }
 
-export default function Postgres({ status }: Props) {
+export default function Postgres({ postgres: status }: Props) {
     const { site_names } = usePage<SharedProps>().props;
     const sites = new Set(site_names);
 
     useEffect(() => {
-        const timer = setInterval(() => router.reload({ only: ['status'] }), REFRESH_MS);
+        const timer = setInterval(() => router.reload({ only: ['postgres'] }), REFRESH_MS);
 
         return () => clearInterval(timer);
     }, []);
