@@ -131,3 +131,4 @@ if systemctl is-active --quiet "$SITE_UNIT"; then
 		echo "Restarted the Site, but it isn't answering /up. Check the new settings." >&2
 	fi
 fi
+restart_site_worker

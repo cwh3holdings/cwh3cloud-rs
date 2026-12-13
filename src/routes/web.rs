@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    auto_deploy, commands, dashboard, deployments, domains, environment, logs, server_restart, sites,
+    auto_deploy, commands, dashboard, deployments, domains, environment, logs, queue, scheduler, server_restart, sites,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -46,6 +46,10 @@ pub fn routes(route: &mut Router) {
             route.delete("/sites/{site}/domains/{domain}", domains::destroy);
             route.get("/sites/{site}/commands", commands::show);
             route.post("/sites/{site}/commands", commands::store);
+            route.get("/sites/{site}/queue", queue::show);
+            route.post("/sites/{site}/queue", queue::update);
+            route.get("/sites/{site}/scheduler", scheduler::show);
+            route.post("/sites/{site}/scheduler", scheduler::update);
 
             // Shows the Site's secrets, so it asks for the password again (every 3 hours at most).
             route.middleware(require_password_confirmation).group(|route| {

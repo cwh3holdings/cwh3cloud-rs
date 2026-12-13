@@ -110,6 +110,8 @@ fn source(record: &Value) -> Option<&'static str> {
         Some("systemd")
     } else if field(record, "_SYSTEMD_UNIT").is_some_and(|unit| unit.ends_with("-worker.service")) {
         Some("worker")
+    } else if field(record, "_SYSTEMD_UNIT").is_some_and(|unit| unit.ends_with("-schedule.service")) {
+        Some("scheduler")
     } else {
         None
     }

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Turns a Site's scheduler on or off, and reports on it, for the Console's
+# Scheduler page. The scheduler is `app schedule:run`, run at the start of
+# every minute as the Site's user by cwh3-site-NAME-schedule.timer, which runs
+# whatever the Site schedules when it is due. Nothing stays running between
+# minutes.
+#
+#   cwh3-site-schedule NAME on       turns the scheduler on
+#   cwh3-site-schedule NAME off      turns it off, letting a running task finish
+#   cwh3-site-schedule NAME status   prints key=value lines:
+#                                      enabled=yes|no
+#                                      state=active|inactive|failed|...
+#                                      last_run=<epoch seconds the last run started>|
+#                                      last_exit=<its exit code>|
+#
+# The Console lists the tasks with `cwh3-site-command NAME schedule:list`.
+# It runs this through sudo (docs/adr/0006).
+#
+# Exit codes: 64 usage, 65 bad input.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME on|off|status" 64
+NAME="$1"
+ACTION="$2"
+check_site_name "$NAME"
+load_site "$NAME"
+
+case "$ACTION" in
+on)
+	write_site_background_units "$NAME"
+	systemctl enable --now "$SITE_SCHEDULE_TIMER" >/dev/null 2>&1
+	echo "Turned on $NAME's scheduler. From the start of the next minute, its scheduled tasks run when they are due."
+	;;
+off)
+	systemctl disable --now "$SITE_SCHEDULE_TIMER" >/dev/null 2>&1 || true
+	echo "Turned off $NAME's scheduler. A task running now finishes; nothing new starts until it is turned on again."
+	;;
+status)
+	if [[ "$(systemctl is-enabled "$SITE_SCHEDULE_TIMER" 2>/dev/null || true)" == enabled ]]; then
+		echo enabled=yes
+	else
+		echo enabled=no
+	fi
+	echo "state=$(systemctl is-active "$SITE_SCHEDULE_UNIT" 2>/dev/null || true)"
+	started=$(systemctl show --timestamp=unix -p ExecMainStartTimestamp --value "$SITE_SCHEDULE_UNIT" 2>/dev/null || true)
+	last_run=
+	last_exit=
+	if [[ "$started" =~ ^@([0-9]+)$ ]]; then
+		last_run="${BASH_REMATCH[1]}"
+		last_exit=$(systemctl show -p ExecMainStatus --value "$SITE_SCHEDULE_UNIT" 2>/dev/null || true)
+		[[ "$last_exit" =~ ^[0-9]+$ ]] || last_exit=
+		# A run stopped by a signal (such as the 1-hour limit) has no exit code.
+		result=$(systemctl show -p Result --value "$SITE_SCHEDULE_UNIT" 2>/dev/null || true)
+		if [[ "$last_exit" == 0 && -n "$result" && "$result" != success ]]; then
+			last_exit=1
+		fi
+	fi
+	echo "last_run=$last_run"
+	echo "last_exit=$last_exit"
+	;;
+*)
+	die "Usage: $0 NAME on|off|status" 64
+	;;
+esac

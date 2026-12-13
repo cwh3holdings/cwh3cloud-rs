@@ -20,7 +20,7 @@ type Level = 'error' | 'warning' | 'info' | 'debug' | 'trace';
 type Entry = {
     time: string | null;
     level: Level | null;
-    source: 'systemd' | 'worker' | null;
+    source: 'systemd' | 'worker' | 'scheduler' | null;
     summary: string;
     text: string;
 };
@@ -46,6 +46,7 @@ const LEVEL_COLORS = {
 const SOURCE_LABELS = {
     systemd: 'Service',
     worker: 'Worker',
+    scheduler: 'Scheduler',
 } as const;
 
 function isShown(entry: Entry, shown: Shown): boolean {

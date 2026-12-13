@@ -30,4 +30,5 @@ if ! wait_until_up "$SITE_PORT"; then
 	systemctl restart "$SITE_UNIT"
 	exit 1
 fi
+restart_site_worker
 echo "release=$RELEASE"

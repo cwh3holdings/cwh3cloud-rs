@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Turns a Site's queue worker on or off, and reports on it, for the Console's
+# Queue page. Sites queue their jobs in their own database
+# (QUEUE_CONNECTION=database, which cwh3-site-create writes).
+#
+# The worker is cwh3-site-NAME-worker.service, which runs `app queue:work` as
+# the Site's user. A Deployment, a Revert and a saved .env restart it.
+#
+#   cwh3-site-queue NAME on       turns the worker on
+#   cwh3-site-queue NAME off      turns it off, letting a running job finish
+#   cwh3-site-queue NAME status   prints key=value lines:
+#                                   enabled=yes|no
+#                                   worker=active|inactive|failed|...
+#                                   memory=<bytes, while it runs>
+#                                   connection=<QUEUE_CONNECTION in the .env, if set>
+#                                   waiting=<jobs due now, incl. running ones>|missing
+#                                   failed=<failed jobs>|missing
+#                                 (missing: the Site has no such table yet)
+#
+# The Console runs this through sudo (docs/adr/0006). The counts are read as
+# the Site's own database user, never as a superuser.
+#
+# Exit codes: 64 usage, 65 bad input.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME on|off|status" 64
+NAME="$1"
+ACTION="$2"
+check_site_name "$NAME"
+load_site "$NAME"
+ENV_FILE="$SITE_HOME/shared/.env"
+
+# One value from the Site's database, as the Site's own role (peer login over
+# the local socket).
+site_sql() {
+	runuser -u "$NAME" -- env -i PATH=/usr/bin:/bin HOME="$SITE_HOME" \
+		psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$NAME" -c "$1" </dev/null 2>/dev/null
+}
+
+# How many rows of TABLE match WHERE, or "missing" when there's no TABLE.
+count_rows() {
+	local table="$1" where="$2" exists
+	exists=$(site_sql "SELECT to_regclass('public.$table') IS NOT NULL") || { echo missing; return; }
+	if [[ "$exists" != t ]]; then
+		echo missing
+		return
+	fi
+	site_sql "SELECT count(*) FROM public.$table WHERE $where" || echo missing
+}
+
+case "$ACTION" in
+on)
+	write_site_background_units "$NAME"
+	systemctl enable --now "$SITE_WORKER_UNIT" >/dev/null 2>&1
+	echo "Turned on $NAME's queue worker."
+	;;
+off)
+	systemctl disable --now --no-block "$SITE_WORKER_UNIT" >/dev/null 2>&1 || true
+	echo "Turned off $NAME's queue worker. A job it is running finishes first; jobs queued from now on wait until it is turned on again."
+	;;
+status)
+	if [[ "$(systemctl is-enabled "$SITE_WORKER_UNIT" 2>/dev/null || true)" == enabled ]]; then
+		echo enabled=yes
+	else
+		echo enabled=no
+	fi
+	echo "worker=$(systemctl is-active "$SITE_WORKER_UNIT" 2>/dev/null || true)"
+	memory=$(systemctl show -p MemoryCurrent --value "$SITE_WORKER_UNIT" 2>/dev/null || true)
+	[[ "$memory" =~ ^[0-9]+$ ]] || memory=
+	echo "memory=$memory"
+	connection=$(sed -n 's/^QUEUE_CONNECTION=["'"'"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+	echo "connection=$connection"
+	# Jobs on the default queue (the one the worker runs) that are due now.
+	echo "waiting=$(count_rows jobs "queue = 'default' AND available_at <= now()")"
+	echo "failed=$(count_rows failed_jobs "true")"
+	;;
+*)
+	die "Usage: $0 NAME on|off|status" 64
+	;;
+esac
