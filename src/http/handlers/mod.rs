@@ -9,6 +9,7 @@ pub mod environment;
 pub mod logs;
 pub mod queue;
 pub mod scheduler;
+pub mod server_caddy;
 pub mod server_memory;
 pub mod server_postgres;
 pub mod server_restart;
