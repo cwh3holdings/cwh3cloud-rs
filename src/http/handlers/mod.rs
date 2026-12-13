@@ -10,6 +10,7 @@ pub mod logs;
 pub mod queue;
 pub mod scheduler;
 pub mod server_memory;
+pub mod server_postgres;
 pub mod server_restart;
 pub mod settings;
 pub mod sites;

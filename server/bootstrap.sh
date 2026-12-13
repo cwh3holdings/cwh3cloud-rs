@@ -258,6 +258,9 @@ fi
 if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$CONSOLE_USER'" | grep -q 1; then
 	sudo -u postgres createdb --owner "$CONSOLE_USER" "$CONSOLE_USER"
 fi
+# Lets the Console's Postgres page read every database's size and connections,
+# without reading what is in them.
+sudo -u postgres psql -q -v ON_ERROR_STOP=1 -c "GRANT pg_read_all_stats TO \"$CONSOLE_USER\""
 
 log "Downloading the Console Build"
 work=$(mktemp -d)
