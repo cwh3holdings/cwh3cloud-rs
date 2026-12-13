@@ -5,7 +5,7 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{appearance, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment, logs, queue,
-    scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, sites,
+    scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, server_updates, sites,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -42,6 +42,8 @@ pub fn routes(route: &mut Router) {
             route.delete("/server/queue-worker/failed/{job}", console_queue::dismiss);
             route.get("/server/memory", server_memory::show);
             route.get("/server/postgres", server_postgres::show);
+            route.get("/server/updates", server_updates::show);
+            route.post("/server/updates", server_updates::store);
             route.get("/sites/create", sites::create);
             route.post("/sites", sites::store);
             route.get("/sites/{site}", sites::show);

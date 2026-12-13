@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Updates the Shared Server from the Console's Updates page: runs `cwh3-update` in the background
+# for the Console Build that is live, which installs every pending Ubuntu update and reapplies
+# bootstrap.sh's setup. It never reboots; the Updates page says when a reboot is needed.
+#
+# Run by the Console through sudo (docs/adr/0006) with no arguments, which starts the
+# cwh3-server-update unit and returns. The unit runs this script again with --run.
+# The run's state is written to /var/lib/cwh3/server-update/status as
+# state=running|succeeded|failed, started=, finished= (Unix seconds), build= and exit_code=,
+# and its output to output.log beside it, readable by the Console's user only.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+UNIT=cwh3-server-update.service
+STATE_DIR=/var/lib/cwh3/server-update
+STATUS_FILE="$STATE_DIR/status"
+LOG_FILE="$STATE_DIR/output.log"
+
+# write_status STATE STARTED BUILD [FINISHED EXIT_CODE]
+write_status() {
+	install -d -m 755 /var/lib/cwh3 "$STATE_DIR"
+	printf 'state=%s\nstarted=%s\nbuild=%s\nfinished=%s\nexit_code=%s\n' \
+		"$1" "$2" "$3" "${4:-}" "${5:-}" >"$STATUS_FILE.tmp"
+	chmod 644 "$STATUS_FILE.tmp"
+	mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+
+start() {
+	[[ $# -eq 0 ]] || die "Usage: cwh3-server-update" 64
+	if systemctl is-active --quiet "$UNIT"; then
+		die "An update is already running." 75
+	fi
+	local release
+	release=$(current_release "$CONSOLE_HOME")
+	[[ "$release" =~ ^build-[0-9a-f]{12}$ ]] ||
+		die "The live Console Release ($release) wasn't installed from GitHub. Run sudo cwh3-update on the server." 65
+	systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+	systemd-run --quiet --unit "${UNIT%.service}" --description "CWH3 server update" \
+		/opt/cwh3/bin/cwh3-server-update --run "$release"
+	echo "started=$release"
+}
+
+run() {
+	[[ $# -eq 1 && "$1" =~ ^build-[0-9a-f]{12}$ ]] || die "Usage: cwh3-server-update --run BUILD_TAG" 64
+	local build="$1" started code
+	started=$(date +%s)
+	write_status running "$started" "$build"
+	install -m 640 -o root -g "$CONSOLE_USER" /dev/null "$LOG_FILE"
+	# A Console Deployment at the same time would race this one for the Console's Release.
+	exec 9>/run/lock/cwh3-site-console.lock
+	if ! flock -w 60 9; then
+		echo "A Deployment of the Console is running. Try again when it has finished." >"$LOG_FILE"
+		write_status failed "$started" "$build" "$(date +%s)" 75
+		return 75
+	fi
+	code=0
+	/usr/local/sbin/cwh3-update --build "$build" --no-reboot </dev/null >"$LOG_FILE" 2>&1 9>&- || code=$?
+	local state=succeeded
+	((code == 0)) || state=failed
+	write_status "$state" "$started" "$build" "$(date +%s)" "$code"
+	return "$code"
+}
+
+# The update reinstalls this very file, so it runs from a function that bash has read in full.
+main() {
+	require_root
+	if [[ "${1:-}" == "--run" ]]; then
+		shift
+		run "$@"
+	else
+		start "$@"
+	fi
+}
+main "$@"; exit $?

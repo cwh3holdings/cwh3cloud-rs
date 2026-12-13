@@ -44,7 +44,9 @@ fi
 
 # Root-only, outside the Site's home, so the Site can't change its history.
 HISTORY="/var/lib/cwh3/env-history/$NAME"
-install -d -m 0700 /var/lib/cwh3 /var/lib/cwh3/env-history "$HISTORY"
+# The Console reads other files in /var/lib/cwh3, so only the history is private.
+install -d -m 0755 /var/lib/cwh3
+install -d -m 0700 /var/lib/cwh3/env-history "$HISTORY"
 
 # One change at a time per Site.
 exec 9>"/run/lock/cwh3-site-env-$NAME.lock"

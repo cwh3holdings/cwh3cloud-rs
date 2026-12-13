@@ -537,6 +537,15 @@ if [[ "$(user_count)" == "0" && -t 0 ]]; then
 	done
 fi
 
+log "Recording this setup for the Console's Updates page"
+# The Console compares this with the bootstrap.sh in its own Build to tell when the server's
+# setup differs from the Console's.
+install -d -m 755 /var/lib/cwh3
+printf 'bootstrap_sha256=%s\napplied=%s\nbuild=%s\n' \
+	"$(sha256sum "${BASH_SOURCE[0]}" | cut -d ' ' -f 1)" "$(date +%s)" "$BUILD_TAG" >/var/lib/cwh3/server-setup.tmp
+chmod 644 /var/lib/cwh3/server-setup.tmp
+mv /var/lib/cwh3/server-setup.tmp /var/lib/cwh3/server-setup
+
 log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
 if [[ "$(user_count)" == "0" ]]; then
 	echo "Create your login with:"
