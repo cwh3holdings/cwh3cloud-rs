@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Reads and changes a Site's .env (/home/NAME/shared/.env) for the Console's
+# Environment page. Saving keeps the file it replaces in a root-only history
+# (the last 10), then restarts the Site so it reads the new .env.
+#
+#   cwh3-site-env NAME show [VERSION]  prints the .env, or an earlier version
+#   cwh3-site-env NAME versions        lists the earlier versions, newest first
+#   cwh3-site-env NAME save SHA256     replaces the .env with stdin, but only
+#                                      if the .env's SHA-256 is still SHA256
+#
+# The SHA-256 check means a save never overwrites a change made since the
+# Console read the file. Putting an earlier version back is "show VERSION"
+# followed by "save".
+#
+# The Console runs this through sudo (server/sudoers/cwh3-console), so it is
+# safe with any arguments: it only touches the .env of a Site cwh3-site-create
+# made, never the Console's own, whose mistakes the Console couldn't fix.
+#
+# Exit codes: 64 usage, 65 bad input, 75 the .env changed since it was read.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+KEEP=10
+MAX_BYTES=65536
+VERSION_PATTERN='^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$'
+
+usage() {
+	die "Usage: $0 NAME show [VERSION] | NAME versions | NAME save SHA256 < new-env" 64
+}
+
+require_root
+[[ $# -ge 2 ]] || usage
+NAME="$1"
+ACTION="$2"
+check_site_name "$NAME"
+load_site "$NAME"
+
+SHARED="$SITE_HOME/shared"
+ENV_FILE="$SHARED/.env"
+if [[ -L "$SHARED" || ! -f "$ENV_FILE" || -L "$ENV_FILE" ]]; then
+	die "$ENV_FILE is missing. Create the Site first."
+fi
+
+# Root-only, outside the Site's home, so the Site can't change its history.
+HISTORY="/var/lib/cwh3/env-history/$NAME"
+install -d -m 0700 /var/lib/cwh3 /var/lib/cwh3/env-history "$HISTORY"
+
+# One change at a time per Site.
+exec 9>"/run/lock/cwh3-site-env-$NAME.lock"
+flock 9
+
+versions() {
+	find "$HISTORY" -maxdepth 1 -type f -name '*.env' -printf '%f\n' | sed 's/\.env$//' | sort -r
+}
+
+case "$ACTION" in
+show)
+	if [[ $# -eq 2 ]]; then
+		cat "$ENV_FILE"
+	elif [[ $# -eq 3 && "$3" =~ $VERSION_PATTERN && -f "$HISTORY/$3.env" ]]; then
+		cat "$HISTORY/$3.env"
+	elif [[ $# -eq 3 ]]; then
+		die "There is no earlier version called '$3'." 65
+	else
+		usage
+	fi
+	exit 0
+	;;
+versions)
+	[[ $# -eq 2 ]] || usage
+	versions
+	exit 0
+	;;
+save)
+	[[ $# -eq 3 ]] || usage
+	EXPECTED="$3"
+	[[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || die "Not a SHA-256: $EXPECTED" 65
+	;;
+*)
+	usage
+	;;
+esac
+
+NEW_ENV=$(mktemp "$SHARED/.env.XXXXXX")
+trap 'rm -f "$NEW_ENV"' EXIT
+head -c $((MAX_BYTES + 1)) >"$NEW_ENV"
+
+if (($(stat -c %s "$NEW_ENV") > MAX_BYTES)); then
+	die "The new .env is over $((MAX_BYTES / 1024)) KB." 65
+fi
+if [[ $(tr -d '\000' <"$NEW_ENV" | wc -c) != $(stat -c %s "$NEW_ENV") ]] || ! iconv -f UTF-8 -t UTF-8 "$NEW_ENV" >/dev/null 2>&1; then
+	die "The new .env must be plain UTF-8 text." 65
+fi
+if [[ -s "$NEW_ENV" && "$(tail -c 1 "$NEW_ENV" | od -An -c | tr -d ' ')" != '\n' ]]; then
+	printf '\n' >>"$NEW_ENV"
+fi
+
+current=$(sha256sum "$ENV_FILE" | cut -d' ' -f1)
+if [[ "$current" != "$EXPECTED" ]]; then
+	die "The .env changed since it was read. Nothing was saved; load it again." 75
+fi
+if cmp -s "$NEW_ENV" "$ENV_FILE"; then
+	echo "No changes to save."
+	exit 0
+fi
+
+# Keep the version being replaced, named after when it was replaced (UTC).
+version=$(date -u +%Y%m%dT%H%M%SZ)
+n=1
+while [[ -e "$HISTORY/$version.env" ]]; do
+	n=$((n + 1))
+	version="$(date -u +%Y%m%dT%H%M%SZ)-$n"
+done
+install -m 0600 -o root -g root "$ENV_FILE" "$HISTORY/$version.env"
+versions | tail -n +$((KEEP + 1)) | while read -r old; do rm -f "$HISTORY/$old.env"; done
+
+chown "$NAME:$NAME" "$NEW_ENV"
+chmod 0600 "$NEW_ENV"
+mv -f "$NEW_ENV" "$ENV_FILE"
+trap - EXIT
+echo "Saved the .env. The one it replaced is kept as $version."
+
+# A running Site read its .env when it started, so restart it. A Site that
+# isn't running yet reads the new one when its first Deployment starts it.
+if systemctl is-active --quiet "$SITE_UNIT"; then
+	systemctl restart "$SITE_UNIT"
+	if wait_until_up "$SITE_PORT"; then
+		echo "Restarted the Site."
+	else
+		echo "Restarted the Site, but it isn't answering /up. Check the new settings." >&2
+	fi
+fi

@@ -58,6 +58,7 @@ Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and i
 sudo /opt/cwh3/bin/cwh3-site-create demo demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-deploy demo < build.tar.gz
 sudo /opt/cwh3/bin/cwh3-site-revert demo <release>
+sudo /opt/cwh3/bin/cwh3-site-env demo show
 ```
 
 ## Trying the script in a container

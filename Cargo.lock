@@ -666,11 +666,13 @@ dependencies = [
 name = "cwh3-console"
 version = "0.1.0"
 dependencies = [
+ "dotenvy",
  "laravel-rust",
  "mimalloc",
  "qrcode",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "totp-rs",
