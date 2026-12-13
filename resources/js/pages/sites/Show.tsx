@@ -1,9 +1,9 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { RadioTower, Undo2 } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
-import { Heading, Text, TextLink, panel } from '@/components/typography';
+import { Heading, Text, TextLink, linkedPanel, panel } from '@/components/typography';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -177,12 +177,14 @@ export default function Show({
     deployments,
     is_busy,
     server_ip,
+    is_console,
     response_ms,
 }: {
     site: Site;
     deployments: Deployment[];
     is_busy: boolean;
     server_ip: string | null;
+    is_console: boolean;
     response_ms: number | null;
 }) {
     useEffect(() => {
@@ -261,6 +263,17 @@ export default function Show({
                         Add this record at your DNS provider. Caddy gets the HTTPS certificate once it resolves.
                     </Text>
                 </div>
+
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/environment`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>Environment</Heading>
+                        <Text>The Site's .env: its settings and secrets.</Text>
+                        <Text className="ms-auto">Edit the .env →</Text>
+                    </Link>
+                )}
             </div>
 
             <div className="flex items-center gap-3">

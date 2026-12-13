@@ -133,6 +133,7 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
         "sites/Show",
         props! {
             response_ms => shared_server::site_response_ms(site.port).await,
+            is_console => site.is_console(),
             site,
             deployments => rows,
             is_busy,

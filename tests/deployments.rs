@@ -80,7 +80,7 @@ async fn a_build_that_fails_its_checksum_is_not_installed(app: Application) -> l
         .await
         .assert_redirect_to("/sites/demo");
 
-    processes.assert_not_ran("sudo *");
+    assert!(processes.ran().iter().all(|process| process.program() != "sudo"));
     assert_eq!(Site::find_or_fail(site.id).await?.live_release, None);
     let deployment = Deployment::query().first_or_fail().await?;
     assert_eq!(deployment.status, DeploymentStatus::Failed);
