@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Backs up every Site's database and the Console's, run nightly by
+# cwh3-backup-databases.timer (installed by bootstrap.sh). Each dump goes to
+# /var/backups/cwh3/databases/<database>/<UTC time>.dump, and the newest 7 of
+# each are kept (see backup_database in lib/cwh3-site.sh).
+#
+# How the run ended is written to /var/lib/cwh3/last-backup as
+# finished=<UTC time> and result=succeeded|failed, for the Console.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+STATUS_FILE=/var/lib/cwh3/last-backup
+
+record_result() {
+	local code=$? result=succeeded
+	((code == 0)) || result=failed
+	install -d -m 755 "${STATUS_FILE%/*}"
+	printf 'finished=%s\nresult=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$result" >"$STATUS_FILE.tmp"
+	chmod 644 "$STATUS_FILE.tmp"
+	mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+trap record_result EXIT
+
+databases=("$CONSOLE_USER")
+for conf in "$SITES_CONF_DIR"/*.conf; do
+	[[ -e "$conf" ]] || continue
+	name=$(basename "$conf" .conf)
+	[[ "$name" =~ ^[a-z][a-z0-9_]{1,30}$ ]] && databases+=("$name")
+done
+
+failed=0
+for db in "${databases[@]}"; do
+	exec 9>"/run/lock/cwh3-backup-$db.lock"
+	flock 9
+	if dump=$( (backup_database "$db") 2>&1); then
+		echo "Backed up $db to $dump"
+	else
+		echo "FAILED to back up $db: $dump" >&2
+		failed=1
+	fi
+	exec 9>&-
+done
+
+exit "$failed"
