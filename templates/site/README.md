@@ -11,3 +11,5 @@ The app needs:
 - No `.env` in the repo. CWH3 Cloud writes the Site's `.env` on the server, with `APP_KEY`, `SERVER_PORT` and `DATABASE_URL`.
 
 A Build is a `.tar.gz` holding `app` (the binary), `public/`, `resources/views/` and `build.json`. The Shared Server refuses a Build with symlinks, `.env` files or keys in it.
+
+A Claude session in the app's repo can learn all this from the `cwh3-cloud-rust-site-setup` skill: ask it to install the skills from the Console's `/skills` page.

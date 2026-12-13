@@ -5,11 +5,16 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     agents, auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment, logs, queue,
-    scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, server_updates, sites,
+    scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, server_updates, sites, skills,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
 pub fn routes(route: &mut Router) {
+    // Public, so that a Claude session in a Site's repo can install the skills from a URL...
+    route.get("/skills", skills::index);
+    route.get("/skills/install.sh", skills::install);
+    route.get("/skills/{skill}/SKILL.md", skills::show);
+
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", session::create);
         route.post("/login", session::store);
