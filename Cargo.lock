@@ -675,8 +675,10 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "totp-rs",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

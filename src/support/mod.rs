@@ -1,4 +1,5 @@
 pub mod background;
+pub mod caddy;
 pub mod github;
 pub mod postgres;
 pub mod server_memory;
