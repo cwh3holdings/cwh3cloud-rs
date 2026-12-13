@@ -264,6 +264,17 @@ export default function Show({
                     </Text>
                 </div>
 
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/commands`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>Commands</Heading>
+                        <Text>Run the Site's console commands as its own Linux user.</Text>
+                        <Text className="ms-auto">Run a command →</Text>
+                    </Link>
+                )}
+
                 <Link
                     href={`/sites/${site.name}/logs`}
                     className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
