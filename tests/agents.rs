@@ -1,0 +1,166 @@
+use app::models::{AgentToken, Deployment, DeploymentKind, DeploymentStatus, Site, User};
+use laravel::model::create;
+use laravel::process;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+
+const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+
+async fn site(name: &str, port: i32) -> laravel::Result<Site> {
+    create!(Site {
+        name: name,
+        repository: format!("example/{name}"),
+        domain: format!("{name}.example.com"),
+        port: port,
+    })
+    .await
+}
+
+fn call(id: u64, tool: &str, arguments: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": arguments } })
+}
+
+#[laravel::test]
+async fn a_new_token_is_shown_once_and_can_be_revoked(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let demo = site("demo", 8101).await?;
+
+    app.post("/sites/demo/agents")
+        .acting_as(&user)
+        .form([("name", "Laptop")])
+        .await
+        .assert_redirect_to("/sites/demo/agents");
+
+    let token = AgentToken::query().first().await?.unwrap();
+    assert_eq!((token.site_id, token.name.as_str()), (demo.id, "Laptop"));
+    assert_eq!(token.token_hash.len(), 64, "only the hash is kept");
+
+    app.get("/sites/demo/agents")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("sites/Agents")
+        .equals("tokens.0.name", "Laptop")
+        .equals("new_token", Value::Null);
+
+    app.delete(format!("/sites/demo/agents/{}", token.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/demo/agents");
+    assert!(AgentToken::query().first().await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_mcp_server_needs_a_valid_token(app: Application) -> laravel::Result<()> {
+    let demo = site("demo", 8101).await?;
+    AgentToken::issue(&demo, "Laptop").await?;
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+    app.post("/mcp").json(ping.clone()).await.assert_unauthorized();
+    app.post("/mcp")
+        .token("cwh3_not-a-real-token")
+        .json(ping)
+        .await
+        .assert_unauthorized();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_connects_and_lists_the_read_only_tools(app: Application) -> laravel::Result<()> {
+    let demo = site("demo", 8101).await?;
+    let (token, _) = AgentToken::issue(&demo, "Laptop").await?;
+
+    app.post("/mcp")
+        .token(&token)
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } }))
+        .await
+        .assert_ok()
+        .assert_json_path("result.protocolVersion", "2025-03-26")
+        .assert_json_path("result.serverInfo.name", "CWH3 Cloud");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .await
+        .assert_status(202);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+        .await
+        .assert_ok()
+        .assert_json_path("result.tools.0.name", "get-site")
+        .assert_json_path("result.tools.0.annotations.readOnlyHint", true);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }))
+        .await
+        .assert_json_path("error.code", -32601);
+
+    app.get("/mcp").token(&token).await.assert_status(405);
+    app.post("/mcp")
+        .token(&token)
+        .header("origin", "https://elsewhere.example.com")
+        .json(json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }))
+        .await
+        .assert_forbidden();
+
+    let used = AgentToken::query().first().await?.unwrap();
+    assert!(used.last_used_at.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn tools_answer_about_the_tokens_site_only(app: Application) -> laravel::Result<()> {
+    let demo = site("demo", 8101).await?;
+    let other = site("other", 8102).await?;
+    let (token, _) = AgentToken::issue(&demo, "Laptop").await?;
+    let theirs = create!(Deployment {
+        site_id: other.id,
+        kind: DeploymentKind::Deploy,
+        status: DeploymentStatus::Failed,
+        output: "secret failure",
+    })
+    .await?;
+    let _processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-env demo show",
+        "APP_KEY=base64:not-for-agents\nDB_PASSWORD=hunter2\n",
+    );
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(1, "get-site", json!({})))
+        .await
+        .assert_ok()
+        .assert_json_path("result.structuredContent.name", "demo")
+        .assert_json_path("result.isError", false);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(2, "get-deployment", json!({ "id": theirs.id })))
+        .await
+        .assert_json_path("result.isError", true)
+        .assert_dont_see("secret failure");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(3, "list-env-names", json!({})))
+        .await
+        .assert_json_path("result.structuredContent.names", json!(["APP_KEY", "DB_PASSWORD"]))
+        .assert_dont_see("hunter2")
+        .assert_dont_see("not-for-agents");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(4, "deploy", json!({})))
+        .await
+        .assert_json_path("error.code", -32602);
+
+    Ok(())
+}
