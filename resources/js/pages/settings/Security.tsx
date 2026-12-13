@@ -4,7 +4,7 @@ import { ShieldAlert } from 'lucide-react';
 import { Callout } from '@/components/callout';
 import { FormField } from '@/components/form-field';
 import { SettingsLayout } from '@/components/settings-layout';
-import { Heading, Text } from '@/components/typography';
+import { Heading, Subheading, Text } from '@/components/typography';
 import { Button } from '@/components/ui/button';
 
 interface Props {
@@ -19,8 +19,8 @@ export default function Security({ twoFactorEnabled, setupSecret, setupQrCode, r
 
     return (
         <SettingsLayout
-            heading="Two-factor authentication"
-            subheading="Manage your two-factor authentication settings"
+            heading="Update password"
+            subheading="Ensure your account is using a long, random password to stay secure"
             notice={
                 !twoFactorEnabled && (
                     <Callout
@@ -33,7 +33,46 @@ export default function Security({ twoFactorEnabled, setupSecret, setupQrCode, r
                 )
             }
         >
-            <div className="space-y-6 text-sm">
+            <Form action="/settings/password" method="put" resetOnError resetOnSuccess className="mt-6 space-y-6">
+                {({ errors, processing }) => (
+                    <>
+                        <FormField
+                            label="Current password"
+                            name="current_password"
+                            type="password"
+                            required
+                            autoComplete="current-password"
+                            error={errors.current_password}
+                        />
+                        <FormField
+                            label="New password"
+                            name="password"
+                            type="password"
+                            required
+                            autoComplete="new-password"
+                            error={errors.password}
+                        />
+                        <FormField
+                            label="Confirm password"
+                            name="password_confirmation"
+                            type="password"
+                            required
+                            autoComplete="new-password"
+                            error={errors.password_confirmation}
+                        />
+                        <Button type="submit" disabled={processing}>
+                            Save
+                        </Button>
+                    </>
+                )}
+            </Form>
+
+            <section className="mt-12 space-y-1">
+                <Heading>Two-factor authentication</Heading>
+                <Subheading>Manage your two-factor authentication settings</Subheading>
+            </section>
+
+            <div className="mt-6 space-y-6 text-sm">
                 {Array.isArray(recoveryCodes) && (
                     <div className="space-y-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
                         <Heading>2FA recovery codes</Heading>

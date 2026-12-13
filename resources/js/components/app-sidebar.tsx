@@ -146,7 +146,7 @@ export function AppSidebar() {
                                     </DropdownMenuLabel>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem asChild>
-                                        <Link href="/settings/security">
+                                        <Link href="/settings/profile">
                                             <Settings />
                                             Settings
                                         </Link>
