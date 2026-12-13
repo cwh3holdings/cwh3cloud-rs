@@ -52,6 +52,10 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
         invalid!(name => "That name is used by the Shared Server. Pick another one.");
     }
 
+    if let Some(owner) = super::domains::owner(&form.domain).await? {
+        invalid!(domain => format!("{} already belongs to {owner}.", form.domain));
+    }
+
     // Until the GitHub App is connected, Builds can only be downloaded from public repositories.
     let repository = client::get(format!("https://api.github.com/repos/{}", form.repository))
         .header("user-agent", "cwh3-console")

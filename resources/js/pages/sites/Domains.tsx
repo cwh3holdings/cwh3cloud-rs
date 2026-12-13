@@ -1,0 +1,176 @@
+import { router, useForm } from '@inertiajs/react';
+
+import { AppLayout } from '@/components/layouts';
+import { SectionHeader, Text, TextLink } from '@/components/typography';
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+
+type Props = {
+    site: { name: string; domain: string; aliases: string[]; redirect_domains: string[] };
+    server_ip: string | null;
+};
+
+type Role = 'redirect' | 'serve';
+
+function DomainLink({ domain }: { domain: string }) {
+    return (
+        <TextLink href={`https://${domain}`} target="_blank" rel="noreferrer" className="truncate">
+            {domain}
+        </TextLink>
+    );
+}
+
+function Remove({ site, domain, what }: { site: Props['site']; domain: string; what: string }) {
+    return (
+        <AlertDialog>
+            <AlertDialogTrigger asChild>
+                <Button variant="ghost" size="sm" className="ms-auto">
+                    Remove
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>
+                        Stop {domain} {what}?
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>
+                        Its DNS record stays at your DNS provider; delete it there if you no longer need it.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                        onClick={() =>
+                            router.delete(`/sites/${site.name}/domains/${encodeURIComponent(domain)}`, {
+                                preserveScroll: true,
+                            })
+                        }
+                    >
+                        Remove
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
+export default function Domains({ site, server_ip }: Props) {
+    const form = useForm<{ domain: string; role: Role }>({ domain: '', role: 'redirect' });
+    const roles: { value: Role; label: string; description: string }[] = [
+        {
+            value: 'redirect',
+            label: `Redirect to ${site.domain}`,
+            description: `Keeps the path, so /about goes to ${site.domain}/about.`,
+        },
+        { value: 'serve', label: 'Serve this Site', description: 'The Site answers on this Domain too.' },
+    ];
+
+    return (
+        <AppLayout
+            title="Domains"
+            description={
+                <>
+                    <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
+                    {
+                        ' · Adding a Domain makes Caddy answer on it and get it an HTTPS certificate. The Site is not deployed again.'
+                    }
+                </>
+            }
+        >
+            <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
+                <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                    <DomainLink domain={site.domain} />
+                    <Badge variant="green">Main</Badge>
+                </div>
+                {site.aliases.map((domain) => (
+                    <div key={`serve-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                        <DomainLink domain={domain} />
+                        <Text>Serves this Site</Text>
+                        <Remove site={site} domain={domain} what="answering for this Site" />
+                    </div>
+                ))}
+                {site.redirect_domains.map((domain) => (
+                    <div key={`redirect-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                        <DomainLink domain={domain} />
+                        <Text>Redirects to {site.domain}</Text>
+                        <Remove site={site} domain={domain} what="redirecting to this Site" />
+                    </div>
+                ))}
+            </div>
+
+            <form
+                className="max-w-lg space-y-4"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    form.post(`/sites/${site.name}/domains`, {
+                        preserveScroll: true,
+                        onSuccess: () => form.reset(),
+                    });
+                }}
+            >
+                <div className="space-y-2">
+                    <Label htmlFor="domain">Add a Domain</Label>
+                    <Input
+                        id="domain"
+                        value={form.data.domain}
+                        onChange={(event) => form.setData('domain', event.target.value)}
+                        placeholder="www.example.com"
+                        autoComplete="off"
+                        aria-invalid={form.errors.domain ? true : undefined}
+                        required
+                    />
+                    {form.errors.domain && <p className="text-sm text-destructive">{form.errors.domain}</p>}
+                </div>
+                <fieldset className="space-y-3">
+                    {roles.map((role) => (
+                        <label key={role.value} className="flex cursor-pointer gap-3">
+                            <input
+                                type="radio"
+                                name="role"
+                                value={role.value}
+                                checked={form.data.role === role.value}
+                                onChange={() => form.setData('role', role.value)}
+                                className="mt-1"
+                            />
+                            <span>
+                                <span className="block text-sm font-medium">{role.label}</span>
+                                <span className="block text-sm text-zinc-500 dark:text-zinc-400">
+                                    {role.description}
+                                </span>
+                            </span>
+                        </label>
+                    ))}
+                </fieldset>
+                <Button type="submit" disabled={form.processing}>
+                    Add Domain
+                </Button>
+            </form>
+
+            <div className="space-y-3">
+                <SectionHeader title="DNS" />
+                <Text>
+                    Each Domain needs an A record at your DNS provider pointing to{' '}
+                    {server_ip ? (
+                        <span className="font-mono text-xs">{server_ip}</span>
+                    ) : (
+                        "the same IP address as the Console's Domain"
+                    )}
+                    . Caddy gets the HTTPS certificate once it resolves.
+                </Text>
+            </div>
+        </AppLayout>
+    );
+}

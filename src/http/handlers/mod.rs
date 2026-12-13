@@ -3,6 +3,7 @@ pub mod auto_deploy;
 pub mod commands;
 pub mod dashboard;
 pub mod deployments;
+pub mod domains;
 pub mod environment;
 pub mod logs;
 pub mod server_restart;
