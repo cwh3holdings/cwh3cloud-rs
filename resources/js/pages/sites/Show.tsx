@@ -264,6 +264,15 @@ export default function Show({
                     </Text>
                 </div>
 
+                <Link
+                    href={`/sites/${site.name}/logs`}
+                    className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                >
+                    <Heading>Logs</Heading>
+                    <Text>What the Site's app wrote while it ran, newest first.</Text>
+                    <Text className="ms-auto">Read the logs →</Text>
+                </Link>
+
                 {!is_console && (
                     <Link
                         href={`/sites/${site.name}/environment`}

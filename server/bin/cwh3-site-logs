@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Prints the newest entries a Site's service wrote to the journal, for the
+# Console's Logs page. Rust Sites log to stderr, which systemd keeps in the
+# journal, along with systemd's own messages about starting and stopping the
+# Site.
+#
+#   cwh3-site-logs NAME LINES   prints at most the newest LINES entries,
+#                               oldest first, one JSON object per line
+#
+# NAME may also be "console" for the Console's own web app and its worker.
+#
+# The Console runs this through sudo (server/sudoers/cwh3-console), so it is
+# safe with any arguments: it only reads the journal of the Console or of a
+# Site cwh3-site-create made.
+#
+# Exit codes: 64 usage, 65 bad input.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+MAX_LINES=16000
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME LINES" 64
+NAME="$1"
+LINES="$2"
+[[ "$LINES" =~ ^[1-9][0-9]{0,4}$ && "$LINES" -le $MAX_LINES ]] ||
+	die "LINES is a number from 1 to $MAX_LINES." 65
+
+if [[ "$NAME" == "$CONSOLE_USER" ]]; then
+	UNITS=("${CONSOLE_UNITS[@]}")
+else
+	check_site_name "$NAME"
+	load_site "$NAME"
+	UNITS=("$SITE_UNIT")
+fi
+
+ARGS=()
+for unit in "${UNITS[@]}"; do
+	ARGS+=("--unit=$unit")
+done
+
+exec journalctl --no-pager --quiet --output=json \
+	--output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_PID,_SYSTEMD_UNIT \
+	--lines="$LINES" "${ARGS[@]}"
