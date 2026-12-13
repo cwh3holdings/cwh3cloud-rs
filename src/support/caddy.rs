@@ -1,11 +1,13 @@
 //! Caddy, the web server in front of every Site, and the HTTPS certificates it serves.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::process;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -16,6 +18,9 @@ use x509_cert::Certificate as X509;
 use x509_cert::der::Decode;
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
+
+/// The longest certificate error shown; Let's Encrypt's details can run long.
+const MAX_ERROR_CHARS: usize = 400;
 
 /// How long to wait for Caddy to answer one handshake.
 const TLS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -207,6 +212,71 @@ impl ServerCertVerifier for AnyCertificate {
     }
 }
 
+/// The newest try Caddy logged at getting a certificate for one Domain.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct CertificateAttempt {
+    pub at: Timestamp,
+    /// Why it failed, or `None` when Caddy got the certificate.
+    pub error: Option<String>,
+}
+
+/// The newest certificate try for each Domain, from Caddy's JSON log entries (one per
+/// line, oldest first), as `cwh3-caddy-log` prints them.
+pub fn certificate_attempts(log: &str) -> HashMap<String, CertificateAttempt> {
+    let mut attempts = HashMap::new();
+    for entry in log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str);
+        let Some(domain) = text("identifier") else {
+            continue;
+        };
+        if !text("logger").is_some_and(|logger| logger.starts_with("tls")) {
+            continue;
+        }
+        let error = if text("msg") == Some("certificate obtained successfully") {
+            None
+        } else if text("level") == Some("error") {
+            let detail = entry
+                .pointer("/problem/detail")
+                .and_then(Value::as_str)
+                .or_else(|| text("error"));
+            let Some(detail) = detail else {
+                continue;
+            };
+            Some(readable_error(detail))
+        } else {
+            continue;
+        };
+        let at = entry
+            .get("ts")
+            .and_then(Value::as_f64)
+            .and_then(|seconds| Timestamp::from_microsecond((seconds * 1_000_000.0) as i64).ok());
+        let Some(at) = at else {
+            continue;
+        };
+
+        attempts.insert(domain.to_owned(), CertificateAttempt { at, error });
+    }
+
+    attempts
+}
+
+/// Drops the status code and ACME error type Caddy puts before Let's Encrypt's own words,
+/// like "HTTP 400 urn:ietf:params:acme:error:dns - ", and shortens long details.
+fn readable_error(error: &str) -> String {
+    let error = error.trim();
+    let error = error
+        .find("urn:ietf:params:acme:error:")
+        .and_then(|start| error[start..].find(" - ").map(|end| &error[start + end + 3..]))
+        .unwrap_or(error);
+    if error.chars().count() <= MAX_ERROR_CHARS {
+        return error.to_owned();
+    }
+
+    let mut short: String = error.chars().take(MAX_ERROR_CHARS).collect();
+    short.push('…');
+    short
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +322,43 @@ mod tests {
             Some("ops@example.com")
         );
         assert_eq!(acme_email("example.com {\n}\n"), None);
+    }
+
+    const LOG: &str = concat!(
+        r#"{"level":"info","ts":1797181200.5,"logger":"tls.obtain","msg":"acquiring lock","identifier":"demo.example.com"}"#,
+        "\n",
+        r#"{"level":"error","ts":1797181201.0,"logger":"tls.issuance.acme.acme_client","msg":"challenge failed","identifier":"demo.example.com","problem":{"type":"urn:ietf:params:acme:error:dns","detail":"DNS problem: NXDOMAIN looking up A for demo.example.com"}}"#,
+        "\n",
+        r#"{"level":"error","ts":1797181202.0,"logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"demo.example.com","error":"HTTP 400 urn:ietf:params:acme:error:dns - DNS problem: NXDOMAIN looking up A for demo.example.com - check that a DNS record exists for this domain"}"#,
+        "\n",
+        r#"{"level":"error","ts":1797181203.0,"logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"old.example.com","error":"rate limited"}"#,
+        "\n",
+        r#"{"level":"info","ts":1797181300.0,"logger":"tls.obtain","msg":"certificate obtained successfully","identifier":"old.example.com"}"#,
+        "\n",
+        "not json\n",
+    );
+
+    #[test]
+    fn the_newest_try_for_each_domain_is_kept() {
+        let attempts = certificate_attempts(LOG);
+
+        let demo = &attempts["demo.example.com"];
+        assert_eq!(
+            demo.error.as_deref(),
+            Some(
+                "DNS problem: NXDOMAIN looking up A for demo.example.com - check that a DNS record exists for this domain"
+            )
+        );
+        assert_eq!(demo.at, Timestamp::from_second(1797181202).unwrap());
+        assert_eq!(attempts["old.example.com"].error, None);
+        assert_eq!(attempts.len(), 2);
+    }
+
+    #[test]
+    fn long_errors_are_shortened() {
+        let error = readable_error(&"x".repeat(1000));
+
+        assert_eq!(error.chars().count(), MAX_ERROR_CHARS + 1);
+        assert!(error.ends_with('…'));
     }
 }

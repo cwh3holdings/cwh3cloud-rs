@@ -45,6 +45,7 @@ pub fn routes(route: &mut Router) {
             route.get("/settings/appearance", appearance::show);
             route.post("/server/restart", server_restart::store);
             route.get("/server/caddy", server_caddy::show);
+            route.post("/server/caddy/restart", server_caddy::restart);
             route.get("/server/cpu", server_cpu::show);
             route.get("/server/queue-worker", console_queue::show);
             route.delete("/server/queue-worker/failed", console_queue::dismiss_all);

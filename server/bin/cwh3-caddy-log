@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Prints what Caddy logged in the last 30 days about getting HTTPS certificates,
+# for the Console's Caddy page: Caddy's own JSON log entries, one per line,
+# oldest first, at most the newest 2000.
+# Run by the Console through sudo (docs/adr/0006). Takes no arguments.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "Run as root." >&2; exit 1; }
+[[ $# -eq 0 ]] || { echo "Usage: cwh3-caddy-log" >&2; exit 64; }
+journalctl --unit=caddy.service --no-pager --quiet --output=cat --since=-30d |
+	{ grep -F '"logger":"tls' || true; } | tail -n 2000

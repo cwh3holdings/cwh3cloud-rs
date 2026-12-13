@@ -1,12 +1,25 @@
 import { Link, router, usePage } from '@inertiajs/react';
+import { RotateCw } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
 import { Heading, panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import { Alert, AlertTitle } from '@/components/ui/alert';
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { formatBytes } from '@/lib/bytes';
-import { duration } from '@/lib/time';
+import { duration, timeAgo } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { SharedProps } from '@/types/shared';
 
@@ -18,11 +31,17 @@ type Certificate = {
     state: 'valid' | 'renewal-overdue' | 'wrong-domain' | 'expired';
 };
 
+type CertificateAttempt = {
+    at: string;
+    error: string | null;
+};
+
 type DomainRow = {
     domain: string;
     site: string;
     redirect_to: string | null;
     certificate: Certificate | null;
+    last_attempt: CertificateAttempt | null;
 };
 
 type Props = {
@@ -55,9 +74,14 @@ function stateBadge(state: string | undefined): [BadgeVariant, string] {
     }
 }
 
-function certificateBadge(certificate: Certificate | null, running: boolean): [BadgeVariant, string] {
+function certificateBadge(row: DomainRow, running: boolean): [BadgeVariant, string] {
+    const { certificate } = row;
     if (certificate === null) {
-        return running ? ['amber', 'None yet'] : ['zinc', 'Unknown'];
+        if (!running) {
+            return ['zinc', 'Unknown'];
+        }
+
+        return row.last_attempt?.error ? ['red', "Couldn't get one"] : ['amber', 'None yet'];
     }
     switch (certificate.state) {
         case 'valid':
@@ -79,6 +103,33 @@ function expiry(certificate: Certificate): string {
     }
 
     return `Expires ${date}, in ${days} ${days === 1 ? 'day' : 'days'}`;
+}
+
+function RestartCaddyButton() {
+    return (
+        <AlertDialog>
+            <AlertDialogTrigger asChild>
+                <Button variant="outline" size="sm">
+                    <RotateCw />
+                    Try again now
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Restart Caddy?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        After a failed try, Caddy waits longer each time before it asks Let's Encrypt again, up to a
+                        day. Restarting it makes it ask at once for every certificate it is missing. Every Site is
+                        unreachable for a second or two while it restarts.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => router.post('/server/caddy/restart')}>Restart</AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -139,7 +190,9 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
 
             <section className="space-y-4">
                 <div className="space-y-1">
-                    <SectionHeader title="Domains and certificates" />
+                    <SectionHeader title="Domains and certificates">
+                        {service && service.state !== 'missing' && <RestartCaddyButton />}
+                    </SectionHeader>
                     <Text>
                         Serving {siteCount} {siteCount === 1 ? 'Site' : 'Sites'} on {domains.length}{' '}
                         {domains.length === 1 ? 'Domain' : 'Domains'}. Caddy gets each certificate from Let's Encrypt
@@ -149,7 +202,7 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
                 </div>
                 <ul className="space-y-3">
                     {domains.map((row) => {
-                        const [certificateVariant, certificateLabel] = certificateBadge(row.certificate, running);
+                        const [certificateVariant, certificateLabel] = certificateBadge(row, running);
 
                         return (
                             <li key={row.domain} className={cn(panel, 'space-y-1')}>
@@ -176,6 +229,11 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
                                     {row.certificate &&
                                         ` · ${expiry(row.certificate)}${row.certificate.issuer ? ` · ${row.certificate.issuer}` : ''}`}
                                 </Text>
+                                {row.last_attempt?.error && (
+                                    <Text className="text-red-500 dark:text-red-400">
+                                        Last try {timeAgo(row.last_attempt.at)}: {row.last_attempt.error}
+                                    </Text>
+                                )}
                             </li>
                         );
                     })}
