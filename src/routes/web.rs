@@ -5,7 +5,7 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{appearance, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     auto_deploy, commands, dashboard, database, deployments, domains, environment, logs, queue, scheduler,
-    server_restart, sites,
+    server_memory, server_restart, sites,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -35,6 +35,7 @@ pub fn routes(route: &mut Router) {
             route.get("/", dashboard::show);
             route.get("/settings/appearance", appearance::show);
             route.post("/server/restart", server_restart::store);
+            route.get("/server/memory", server_memory::show);
             route.get("/sites/create", sites::create);
             route.post("/sites", sites::store);
             route.get("/sites/{site}", sites::show);
