@@ -1,3 +1,4 @@
+use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
@@ -12,6 +13,12 @@ pub struct Site {
     pub branch: String,
     /// Its main Domain.
     pub domain: String,
+    /// More Domains that serve the Site.
+    #[default]
+    pub aliases: Json<Vec<String>>,
+    /// Domains that redirect to the main Domain, keeping the path.
+    #[default]
+    pub redirect_domains: Json<Vec<String>>,
     pub port: i32,
     #[default]
     pub auto_deploy: bool,
@@ -25,6 +32,16 @@ pub struct Site {
 impl Site {
     /// The Site name the Console has for itself.
     pub const CONSOLE: &str = "console";
+
+    /// The most Domains a Site answers on, the main one included. cwh3-site-domains checks the same.
+    pub const MAX_DOMAINS: usize = 10;
+
+    /// Every Domain the Site answers on, served or redirected, the main one first.
+    pub fn all_domains(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.domain.as_str())
+            .chain(self.aliases.0.iter().map(String::as_str))
+            .chain(self.redirect_domains.0.iter().map(String::as_str))
+    }
 
     /// Whether this is the Console itself, which bootstrap.sh installs and its own scripts deploy.
     pub fn is_console(&self) -> bool {

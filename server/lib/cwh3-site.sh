@@ -96,3 +96,53 @@ schedule_console_restart() {
 	systemd-run --quiet --collect --unit "cwh3-console-restart-$(date +%s)" --on-active=5 \
 		/opt/cwh3/bin/cwh3-console-restart "$previous"
 }
+
+# Prints the name of the Caddy file (a Site's name, or "console") whose site
+# addresses include DOMAIN, served or redirected. Returns 1 when none does.
+domain_owner() {
+	local domain="$1" file
+	for file in "$CADDY_SITES_DIR"/*.caddy; do
+		[[ -e "$file" ]] || continue
+		if grep -E '^[^[:space:]#].*\{[[:space:]]*$' "$file" | sed 's/{[[:space:]]*$//' |
+			tr ',' '\n' | tr -d ' \t' | grep -qxF "$domain"; then
+			basename "$file" .caddy
+			return 0
+		fi
+	done
+	return 1
+}
+
+# write_site_caddy NAME PORT SERVED REDIRECTED
+# Writes the Site's Caddy file: SERVED (space-separated, the main Domain
+# first) proxy to the Site, and REDIRECTED (maybe empty) redirect to the main
+# Domain, keeping the path. Caddy shows a short note until the Site runs.
+write_site_caddy() {
+	local name="$1" port="$2" served="$3" redirected="$4" main
+	main="${served%% *}"
+	install -d -m 755 "$CADDY_SITES_DIR"
+	{
+		cat <<CADDY
+${served// /, } {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:$port
+	handle_errors 502 503 {
+		respond "$name isn't running. Deploy it from the Console." 503
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
+CADDY
+		if [[ -n "$redirected" ]]; then
+			cat <<CADDY
+
+${redirected// /, } {
+	redir https://$main{uri} permanent
+}
+CADDY
+		fi
+	} >"$CADDY_SITES_DIR/$name.caddy.new"
+	mv "$CADDY_SITES_DIR/$name.caddy.new" "$CADDY_SITES_DIR/$name.caddy"
+}

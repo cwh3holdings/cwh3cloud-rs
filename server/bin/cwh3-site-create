@@ -24,12 +24,9 @@ conf="$SITES_CONF_DIR/$NAME.conf"
 home="/home/$NAME"
 
 # A Domain belongs to one Site, and the Console's own Domain to none.
-for other in "$CADDY_SITES_DIR"/*.caddy; do
-	[[ -e "$other" && "$other" != "$CADDY_SITES_DIR/$NAME.caddy" ]] || continue
-	if head -n 1 "$other" | tr -d '{ ' | tr ',' '\n' | grep -qxF "$DOMAIN"; then
-		die "$DOMAIN already belongs to '$(basename "$other" .caddy)'." 65
-	fi
-done
+if owner=$(domain_owner "$DOMAIN") && [[ "$owner" != "$NAME" ]]; then
+	die "$DOMAIN already belongs to '$owner'." 65
+fi
 
 # An existing Linux user must be this Site, never a system account.
 if id "$NAME" >/dev/null 2>&1; then
@@ -135,22 +132,11 @@ systemctl daemon-reload
 systemctl enable "cwh3-site-$NAME.service" >/dev/null
 
 # Caddy proxies the Domain to the Site, and shows a short note until the first
-# Deployment is running.
-install -d -m 755 "$CADDY_SITES_DIR"
-cat >"$CADDY_SITES_DIR/$NAME.caddy" <<CADDY
-$DOMAIN {
-	encode zstd gzip
-	reverse_proxy 127.0.0.1:$port
-	handle_errors 502 503 {
-		respond "$NAME isn't running. Deploy it from the Console." 503
-	}
-	header {
-		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
-	}
-}
-CADDY
+# Deployment is running. An existing Site keeps the Domains it was given since
+# (cwh3-site-domains).
+if [[ ! -f "$CADDY_SITES_DIR/$NAME.caddy" ]]; then
+	write_site_caddy "$NAME" "$port" "$DOMAIN" ""
+fi
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
 	die "Caddy rejected the new config; see: caddy validate --config /etc/caddy/Caddyfile"
 systemctl reload caddy

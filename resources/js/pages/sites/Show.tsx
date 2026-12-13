@@ -27,6 +27,8 @@ type Site = {
     repository: string;
     branch: string;
     domain: string;
+    aliases: string[];
+    redirect_domains: string[];
     port: number;
     live_release: string | null;
     live_commit: string | null;
@@ -241,10 +243,43 @@ export default function Show({
                                 {isUp ? `Up · ${response_ms} ms` : 'Not answering'}
                             </Text>
                         </li>
+                        {site.aliases.map((domain) => (
+                            <li key={domain} className="flex items-center gap-2 text-sm">
+                                <span className="size-2 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+                                <TextLink
+                                    href={`https://${domain}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="truncate"
+                                >
+                                    {domain}
+                                </TextLink>
+                                <Text className="ms-auto shrink-0 text-xs">Serves this Site</Text>
+                            </li>
+                        ))}
+                        {site.redirect_domains.map((domain) => (
+                            <li key={domain} className="flex items-center gap-2 text-sm">
+                                <span className="size-2 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+                                <TextLink
+                                    href={`https://${domain}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="truncate"
+                                >
+                                    {domain}
+                                </TextLink>
+                                <Text className="ms-auto shrink-0 text-xs">Redirects</Text>
+                            </li>
+                        ))}
                     </ul>
                     <Text className="text-xs">
                         Checked with a request to /up on the Site, each time this page loads.
                     </Text>
+                    {!is_console && (
+                        <TextLink href={`/sites/${site.name}/domains`} className="block text-sm">
+                            Add or remove Domains →
+                        </TextLink>
+                    )}
                 </div>
 
                 <div className={cn(panel, 'space-y-3')}>
