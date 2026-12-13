@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
-use crate::http::handlers::settings::{appearance, recovery_codes, security, two_factor};
+use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     agents, auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment, logs, queue,
     scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, server_updates, sites,
@@ -25,6 +25,7 @@ pub fn routes(route: &mut Router) {
         // Reachable before two-factor sign-in is set up, so that it can be set up...
         route.middleware(require_password_confirmation).group(|route| {
             route.get("/settings/security", security::show);
+            route.put("/settings/password", password::update);
             route.post("/settings/two-factor", two_factor::store);
             route.put("/settings/two-factor", two_factor::update);
             route.delete("/settings/two-factor", two_factor::destroy);
@@ -33,6 +34,9 @@ pub fn routes(route: &mut Router) {
 
         route.middleware(require_two_factor).group(|route| {
             route.get("/", dashboard::show);
+            route.redirect("/settings", "/settings/profile");
+            route.get("/settings/profile", profile::show);
+            route.put("/settings/profile", profile::update);
             route.get("/settings/appearance", appearance::show);
             route.post("/server/restart", server_restart::store);
             route.get("/server/caddy", server_caddy::show);

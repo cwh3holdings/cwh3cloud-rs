@@ -7,6 +7,7 @@ import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
 
 const PAGES = [
+    { href: '/settings/profile', label: 'Profile' },
     { href: '/settings/security', label: 'Security' },
     { href: '/settings/appearance', label: 'Appearance' },
 ];
