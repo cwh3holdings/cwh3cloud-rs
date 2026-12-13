@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { RadioTower, Undo2 } from 'lucide-react';
+import { ChevronRight, RadioTower, Undo2 } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
@@ -111,12 +111,16 @@ function DeploymentEntry({
     return (
         <details
             className={cn(
-                'rounded-xl border p-4',
+                'group rounded-xl border p-4',
                 isLive ? 'border-green-500/60 dark:border-green-500/50' : 'border-zinc-200 dark:border-zinc-700',
             )}
-            open={isFirst && !isFinished(deployment)}
+            open={isFirst && (!isFinished(deployment) || deployment.status === 'failed')}
         >
-            <summary className="flex cursor-pointer flex-wrap items-center gap-3">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center gap-3 [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                    aria-hidden
+                    className="size-4 shrink-0 text-zinc-500 transition-transform group-open:rotate-90"
+                />
                 {isLive ? (
                     <Badge variant="green">
                         <RadioTower />

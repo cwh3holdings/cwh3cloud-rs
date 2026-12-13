@@ -48,6 +48,15 @@ impl Site {
         self.name == Self::CONSOLE
     }
 
+    /// Whether the live Release was built from `commit` (a full or 12-character SHA). The Console
+    /// can be updated outside the Console (bootstrap.sh, `cwh3-update`), so its newest Build may
+    /// already be live without a Deployment for it.
+    pub fn is_live_commit(&self, commit: &str) -> bool {
+        self.live_commit.as_deref().is_some_and(|live| {
+            !live.is_empty() && !commit.is_empty() && (live.starts_with(commit) || commit.starts_with(live))
+        })
+    }
+
     /// Records the Release the Console really runs. After a Deploy or Revert of the Console,
     /// cwh3-console-restart switches back if the new Release doesn't come up, which only shows
     /// once the Console is running again.
