@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    auto_deploy, commands, dashboard, database, deployments, domains, environment, logs, queue, scheduler,
-    server_caddy, server_cpu, server_memory, server_postgres, server_restart, sites,
+    auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment, logs, queue,
+    scheduler, server_caddy, server_cpu, server_memory, server_postgres, server_restart, sites,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -37,6 +37,9 @@ pub fn routes(route: &mut Router) {
             route.post("/server/restart", server_restart::store);
             route.get("/server/caddy", server_caddy::show);
             route.get("/server/cpu", server_cpu::show);
+            route.get("/server/queue-worker", console_queue::show);
+            route.delete("/server/queue-worker/failed", console_queue::dismiss_all);
+            route.delete("/server/queue-worker/failed/{job}", console_queue::dismiss);
             route.get("/server/memory", server_memory::show);
             route.get("/server/postgres", server_postgres::show);
             route.get("/sites/create", sites::create);

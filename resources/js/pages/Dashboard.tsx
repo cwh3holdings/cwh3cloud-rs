@@ -47,7 +47,11 @@ type Server = {
 const REFRESH_MS = 60_000;
 
 /** The services that have a page of their own. */
-const SERVICE_PAGES: Record<string, string> = { caddy: '/server/caddy', postgresql: '/server/postgres' };
+const SERVICE_PAGES: Record<string, string> = {
+    caddy: '/server/caddy',
+    'cwh3-console-worker': '/server/queue-worker',
+    postgresql: '/server/postgres',
+};
 
 function bytes(value: number): string {
     const gigabytes = value / 1024 ** 3;

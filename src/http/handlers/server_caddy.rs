@@ -4,6 +4,7 @@ use tokio::task::JoinSet;
 
 use crate::models::Site;
 use crate::support::caddy::{self, Certificate};
+use crate::support::shared_server;
 
 /// One Domain Caddy answers on.
 #[derive(Serialize)]
@@ -17,12 +18,8 @@ struct DomainRow {
 
 /// Caddy's state, version and memory, and every Domain it serves with its certificate.
 pub async fn show() -> laravel::Result<Page> {
-    let service = caddy::service().await;
+    let service = shared_server::unit_status("caddy.service").await;
     let running = service.as_ref().is_some_and(|service| service.state == "active");
-    let memory = tokio::fs::read_to_string("/sys/fs/cgroup/system.slice/caddy.service/memory.current")
-        .await
-        .ok()
-        .and_then(|bytes| bytes.trim().parse::<u64>().ok());
     let caddyfile = tokio::fs::read_to_string("/etc/caddy/Caddyfile")
         .await
         .unwrap_or_default();
@@ -54,7 +51,6 @@ pub async fn show() -> laravel::Result<Page> {
         props! {
             service,
             version => caddy::version().await,
-            memory,
             acme_email => caddy::acme_email(&caddyfile),
             domains => rows,
         },

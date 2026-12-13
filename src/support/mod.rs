@@ -1,5 +1,6 @@
 pub mod background;
 pub mod caddy;
+pub mod console_queue;
 pub mod cpu_history;
 pub mod github;
 pub mod postgres;
