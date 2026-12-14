@@ -3,6 +3,11 @@
 # Environment page. Saving keeps the file it replaces in a root-only history
 # (the last 10), then restarts the Site so it reads the new .env.
 #
+# NAME "console" is the Console's own .env. The Console checks a new one
+# before it saves it, and the restart runs a few seconds later through
+# cwh3-console-env-restart, which puts the replaced .env back if the Console
+# doesn't come back with the new one.
+#
 #   cwh3-site-env NAME show [VERSION]  prints the .env, or an earlier version
 #   cwh3-site-env NAME versions        lists the earlier versions, newest first
 #   cwh3-site-env NAME save SHA256     replaces the .env with stdin, but only
@@ -14,16 +19,14 @@
 #
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
 # safe with any arguments: it only touches the .env of a Site cwh3-site-create
-# made, never the Console's own, whose mistakes the Console couldn't fix.
+# made, or the Console's own.
 #
 # Exit codes: 64 usage, 65 bad input, 75 the .env changed since it was read.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
-KEEP=10
 MAX_BYTES=65536
-VERSION_PATTERN='^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$'
 
 usage() {
 	die "Usage: $0 NAME show [VERSION] | NAME versions | NAME save SHA256 < new-env" 64
@@ -33,20 +36,24 @@ require_root
 [[ $# -ge 2 ]] || usage
 NAME="$1"
 ACTION="$2"
-check_site_name "$NAME"
-load_site "$NAME"
-
-SHARED="$SITE_HOME/shared"
+if [[ "$NAME" == console ]]; then
+	OWNER="$CONSOLE_USER"
+	SHARED="$CONSOLE_HOME/shared"
+else
+	check_site_name "$NAME"
+	load_site "$NAME"
+	OWNER="$NAME"
+	SHARED="$SITE_HOME/shared"
+fi
 ENV_FILE="$SHARED/.env"
 if [[ -L "$SHARED" || ! -f "$ENV_FILE" || -L "$ENV_FILE" ]]; then
 	die "$ENV_FILE is missing. Create the Site first."
 fi
 
-# Root-only, outside the Site's home, so the Site can't change its history.
-HISTORY="/var/lib/cwh3/env-history/$NAME"
+HISTORY="$ENV_HISTORY_DIR/$NAME"
 # The Console reads other files in /var/lib/cwh3, so only the history is private.
 install -d -m 0755 /var/lib/cwh3
-install -d -m 0700 /var/lib/cwh3/env-history "$HISTORY"
+install -d -m 0700 "$ENV_HISTORY_DIR" "$HISTORY"
 
 # One change at a time per Site.
 exec 9>"/run/lock/cwh3-site-env-$NAME.lock"
@@ -60,7 +67,7 @@ case "$ACTION" in
 show)
 	if [[ $# -eq 2 ]]; then
 		cat "$ENV_FILE"
-	elif [[ $# -eq 3 && "$3" =~ $VERSION_PATTERN && -f "$HISTORY/$3.env" ]]; then
+	elif [[ $# -eq 3 && "$3" =~ $ENV_VERSION_PATTERN && -f "$HISTORY/$3.env" ]]; then
 		cat "$HISTORY/$3.env"
 	elif [[ $# -eq 3 ]]; then
 		die "There is no earlier version called '$3'." 65
@@ -108,20 +115,22 @@ if cmp -s "$NEW_ENV" "$ENV_FILE"; then
 fi
 
 # Keep the version being replaced, named after when it was replaced (UTC).
-version=$(date -u +%Y%m%dT%H%M%SZ)
-n=1
-while [[ -e "$HISTORY/$version.env" ]]; do
-	n=$((n + 1))
-	version="$(date -u +%Y%m%dT%H%M%SZ)-$n"
-done
-install -m 0600 -o root -g root "$ENV_FILE" "$HISTORY/$version.env"
-versions | tail -n +$((KEEP + 1)) | while read -r old; do rm -f "$HISTORY/$old.env"; done
+version=$(keep_env_version "$ENV_FILE" "$HISTORY")
 
-chown "$NAME:$NAME" "$NEW_ENV"
+chown "$OWNER:$OWNER" "$NEW_ENV"
 chmod 0600 "$NEW_ENV"
 mv -f "$NEW_ENV" "$ENV_FILE"
 trap - EXIT
 echo "Saved the .env. The one it replaced is kept as $version."
+
+# The Console can't restart itself in the middle of the request that saved
+# this, so the restart runs once this has answered.
+if [[ "$NAME" == console ]]; then
+	rm -f "$CONSOLE_ENV_REVERTED"
+	schedule_console_env_restart "$version"
+	echo "The Console restarts in a few seconds. If it doesn't come back with the new settings, the .env it replaced goes back by itself."
+	exit 0
+fi
 
 # A running Site read its .env when it started, so restart it. A Site that
 # isn't running yet reads the new one when its first Deployment starts it.

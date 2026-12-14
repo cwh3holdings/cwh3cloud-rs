@@ -19,6 +19,7 @@ type Version = { name: string; replaced_at: string | null };
 type Props = {
     site: { name: string };
     is_console: boolean;
+    reverted: string | null;
     contents: string | null;
     sha256: string | null;
     settings: Setting[] | null;
@@ -32,6 +33,7 @@ function when(version: Version): string {
 
 function Editor({
     site,
+    is_console,
     contents,
     sha256,
     settings,
@@ -102,7 +104,9 @@ function Editor({
                     <Link href={`/sites/${site.name}/environment`}>Cancel</Link>
                 </Button>
                 <Text>
-                    Saving keeps the current .env as an earlier version, then restarts the Site so it reads the new one.
+                    {is_console
+                        ? "Saving checks that CWH3 Cloud can start with the new .env, keeps the current one as an earlier version, then restarts CWH3 Cloud. If it doesn't come back within 30 seconds, the current .env goes back by itself."
+                        : 'Saving keeps the current .env as an earlier version, then restarts the Site so it reads the new one.'}
                 </Text>
             </div>
         </form>
@@ -171,7 +175,7 @@ function Settings({ settings, onEdit }: { settings: Setting[] | null; onEdit: ()
 }
 
 export default function Environment(props: Props) {
-    const { site, is_console, contents, sha256, settings, versions, restoring } = props;
+    const { site, is_console, reverted, contents, sha256, settings, versions, restoring } = props;
     const [editing, setEditing] = useState(restoring !== null);
 
     return (
@@ -180,16 +184,23 @@ export default function Environment(props: Props) {
             description={
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
-                    {" · The Site's .env: settings and secrets it reads when it runs. It is kept only on the server."}
+                    {is_console
+                        ? " · CWH3 Cloud's own .env: settings and secrets it reads when it runs. It is kept only on the server."
+                        : " · The Site's .env: settings and secrets it reads when it runs. It is kept only on the server."}
                 </>
             }
         >
-            {is_console ? (
-                <Text>
-                    CWH3 Cloud's own .env can only be changed on the server, because a mistake in it would take down
-                    this page too.
-                </Text>
-            ) : contents === null || sha256 === null ? (
+            {reverted && (
+                <Callout
+                    variant="warning"
+                    icon={<TriangleAlert />}
+                    heading="The last change didn't start CWH3 Cloud, so the .env before it went back"
+                >
+                    The .env that failed is kept as an earlier version ({reverted}), so you can load it, fix it and save
+                    it again.
+                </Callout>
+            )}
+            {contents === null || sha256 === null ? (
                 <Callout variant="warning" icon={<TriangleAlert />} heading="The .env couldn't be read">
                     The server didn't hand it over. If this Site is new, run a Server Update (sudo cwh3-update) so the
                     Console is allowed to read it.

@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::models::Site;
-use crate::support::site_environment;
+use crate::support::{console_environment, site_environment};
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-env";
 
@@ -36,13 +36,10 @@ pub struct ShowEnvironment {
     restore: Option<String>,
 }
 
-/// The Site's .env. It holds secrets, so its route asks for the password again first.
+/// The Site's .env, or the Console's own. It holds secrets, so its route asks for the password
+/// again first.
 pub async fn show(site: Site, Query(query): Query<ShowEnvironment>) -> laravel::Result<Page> {
-    let current = if site.is_console() {
-        None
-    } else {
-        read(&site, None).await?
-    };
+    let current = read(&site, None).await?;
     let settings = current.as_deref().and_then(|contents| {
         site_environment::parse(contents).ok().map(|settings| {
             settings
@@ -75,6 +72,7 @@ pub async fn show(site: Site, Query(query): Query<ShowEnvironment>) -> laravel::
         props! {
             sha256 => current.as_deref().map(site_environment::sha256),
             is_console => site.is_console(),
+            reverted => site.is_console().then(console_environment::reverted).flatten(),
             site,
             contents => current,
             settings,
@@ -95,12 +93,9 @@ pub struct UpdateEnvironment {
     save_anyway: bool,
 }
 
-/// Saves a change to the .env, keeping the one it replaces, and restarts the Site.
+/// Saves a change to the .env, keeping the one it replaces, and restarts the Site. The Console
+/// checks a new .env of its own first, and restarts a few seconds after saving it.
 pub async fn update(site: Site, session: Session, Valid(form): Valid<UpdateEnvironment>) -> laravel::Result<Redirect> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
-
     let contents = site_environment::normalize(&form.contents.unwrap_or_default());
     if let Some(problem) = site_environment::problem_with(&contents) {
         invalid!(contents => problem);
@@ -109,6 +104,13 @@ pub async fn update(site: Site, session: Session, Valid(form): Valid<UpdateEnvir
     let current = read(&site, None).await?.unwrap_or_default();
     if site_environment::sha256(&current) != form.sha256 {
         invalid!(contents => "The .env changed on the server since you opened it, so this wasn't saved. Copy your change, cancel, and edit again.");
+    }
+
+    if site.is_console() {
+        let problems = console_environment::problems(&current, &contents).await;
+        if !problems.is_empty() {
+            invalid!(contents => format!("The Console couldn't start with this, so it wasn't saved. {}", problems.join(" ")));
+        }
     }
 
     let changed = site_environment::changed_managed_keys(&current, &contents);
