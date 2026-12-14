@@ -2,12 +2,12 @@ use laravel::http::client;
 use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
-use laravel::process;
 use laravel::validation::invalid;
 
 use serde::Serialize;
 
-use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site};
+use crate::jobs::SetUpSite;
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site};
 use crate::support::shared_server;
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
@@ -47,7 +47,7 @@ pub async fn create() -> Page {
     inertia::render("sites/Create", props! {})
 }
 
-pub async fn store(session: Session, Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
+pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
     if RESERVED_NAMES.contains(&form.name.as_str()) {
         invalid!(name => "That name is used by the Shared Server. Pick another one.");
     }
@@ -66,30 +66,16 @@ pub async fn store(session: Session, Valid(form): Valid<StoreSite>) -> laravel::
         Err(_) => invalid!(repository => "GitHub couldn't be reached. Try again in a minute."),
     }
 
-    let dns = match super::domains::point_dns(&form.domain).await? {
-        Ok(note) => note,
-        Err(reason) => invalid!(domain => reason),
-    };
-
-    let result = process::run(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-create", &form.name, &form.domain]).await?;
-    let port = result.successful().then(|| parse_port(&result.output())).flatten();
-    let Some(port) = port else {
-        let reason = result.error_output().trim().lines().last().unwrap_or("").to_owned();
-        tracing::error!(site = %form.name, %reason, "cwh3-site-create failed");
-        invalid!(name => format!("The Shared Server couldn't create the Site. {reason}"));
-    };
-
-    let site = create!(Site {
+    // The port comes from cwh3-site-create, which SetUpSite runs.
+    let mut site = create!(Site {
         name: form.name,
         repository: form.repository,
         branch: form.branch,
         domain: form.domain,
-        port,
+        port: 0,
     })
     .await?;
-    if let Some(note) = dns {
-        session.flash("status", note);
-    }
+    SetUpSite::queue(&mut site).await?;
 
     Ok(redirect!(show, &site))
 }
@@ -139,7 +125,7 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
             }
         })
         .collect();
-    let is_busy = deployments.iter().any(|deployment| !deployment.is_finished());
+    let is_busy = site.is_being_set_up() || deployments.iter().any(|deployment| !deployment.is_finished());
 
     Ok(inertia::render(
         "sites/Show",
@@ -154,22 +140,13 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
     ))
 }
 
-/// `cwh3-site-create` ends its output with `port=8101`.
-fn parse_port(output: &str) -> Option<i32> {
-    output
-        .lines()
-        .rev()
-        .find_map(|line| line.trim().strip_prefix("port="))
-        .and_then(|port| port.parse().ok())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_port;
-
-    #[test]
-    fn reads_the_port_the_script_printed() {
-        assert_eq!(parse_port("Creating demo\nport=8102\n"), Some(8102));
-        assert_eq!(parse_port("nothing useful"), None);
+/// Runs a failed setup again. Every step of it is safe to repeat.
+pub async fn retry_setup(mut site: Site, session: Session) -> laravel::Result<Redirect> {
+    if site.setup_status != Some(SetupStatus::Failed) {
+        session.flash("status", "The Site's setup isn't waiting to be tried again.".to_owned());
+        return Ok(redirect!(show, &site));
     }
+    SetUpSite::queue(&mut site).await?;
+
+    Ok(redirect!(show, &site))
 }

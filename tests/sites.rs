@@ -1,4 +1,4 @@
-use app::models::{Site, User};
+use app::models::{SetupStatus, Site, User};
 use laravel::http::client;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -29,6 +29,11 @@ async fn creating_a_site_runs_the_server_script_and_saves_it(app: Application) -
     let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
     assert_eq!(site.port, 8102);
     assert_eq!(site.domain, "demo.example.com");
+    assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
+    assert!(
+        site.setup_output
+            .contains("The Shared Server set up the Site on port 8102.")
+    );
 
     app.get("/sites/demo")
         .acting_as(&user)
@@ -86,7 +91,7 @@ async fn reserved_and_badly_formed_names_are_rejected(app: Application) -> larav
 }
 
 #[laravel::test]
-async fn a_failed_server_script_saves_nothing(app: Application) -> laravel::Result<()> {
+async fn a_failed_server_script_keeps_the_site_with_its_log(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let _http = client::fake().with("api.github.com/*", 200);
     let _processes = process::fake().with(
@@ -101,9 +106,66 @@ async fn a_failed_server_script_saves_nothing(app: Application) -> laravel::Resu
         .from("/sites/create")
         .form(FORM)
         .await
-        .assert_redirect_back_with_errors(&["name"]);
+        .assert_redirect_to("/sites/demo");
 
-    assert_eq!(Site::query().count().await?, 0);
+    let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
+    assert_eq!(site.setup_status, Some(SetupStatus::Failed));
+    assert_eq!(site.port, 0);
+    assert!(site.setup_output.contains("'demo' is already a user on this server."));
+    assert!(site.setup_output.contains("Setting up the Site on the server failed."));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_setup_can_be_tried_again(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake().with("api.github.com/*", 200);
+    let failing = process::fake().with("sudo *", process::result().exit_code(1));
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(FORM)
+        .await;
+    drop(failing);
+
+    let processes = process::fake().with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8102\n");
+
+    app.post("/sites/demo/setup")
+        .acting_as(&user)
+        .from("/sites/demo")
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-create demo demo.example.com");
+    let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
+    assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
+    assert_eq!(site.port, 8102);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_finished_setup_is_not_run_again(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake().with("api.github.com/*", 200);
+    let _first = process::fake().with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8102\n");
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(FORM)
+        .await;
+
+    let processes = process::fake();
+    app.post("/sites/demo/setup")
+        .acting_as(&user)
+        .from("/sites/demo")
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    processes.assert_nothing_ran();
 
     Ok(())
 }

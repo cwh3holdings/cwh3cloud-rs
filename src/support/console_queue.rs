@@ -112,6 +112,7 @@ fn name(payload: &str) -> String {
     match job.rsplit("::").next().unwrap_or(&job) {
         "RunDeployment" => "Deployment".to_owned(),
         "RunSiteCommand" => "Site command".to_owned(),
+        "SetUpSite" => "Site setup".to_owned(),
         other => other.to_owned(),
     }
 }

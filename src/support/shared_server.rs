@@ -62,6 +62,10 @@ pub async fn health() -> ServerHealth {
 
 /// How a Site answers on its local port: `Some(milliseconds)` when `/up` returns 200.
 pub async fn site_response_ms(port: i32) -> Option<u64> {
+    // A Site still being set up has no port yet.
+    if port <= 0 {
+        return None;
+    }
     let started = Instant::now();
     let response = client::get(format!("http://127.0.0.1:{port}/up"))
         .timeout(Duration::from_secs(2))

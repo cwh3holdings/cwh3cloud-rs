@@ -134,8 +134,13 @@ async fn a_domain_already_pointed_here_is_left_as_it_is(app: Application) -> lar
             ("domain", "demo.example.com"),
         ])
         .await
-        .assert_redirect_to("/sites/demo")
-        .assert_session_has("status", "Route 53 already points demo.example.com here.");
+        .assert_redirect_to("/sites/demo");
+
+    let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
+    assert!(
+        site.setup_output
+            .contains("Route 53 already points demo.example.com here.")
+    );
 
     http.assert_sent(|request| request.url().contains("/hostedzone/ZPUBLIC/rrset?"));
     assert!(!http.sent().iter().any(|request| request.method() == "POST"));
