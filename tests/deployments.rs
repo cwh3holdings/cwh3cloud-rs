@@ -1,6 +1,5 @@
 use app::jobs::RunDeployment;
 use app::models::{Deployment, DeploymentKind, DeploymentStatus, Site, User};
-use laravel::http::client;
 use laravel::model::create;
 use laravel::process;
 use laravel::queue;
@@ -8,15 +7,16 @@ use laravel::testing::prelude::*;
 use serde_json::json;
 
 const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
-const DOWNLOADS: &str = "https://github.com/example/demo/releases/download/build-bbbbbbbbbbbb";
+/// Where the GitHub API serves a release's assets: 1 is the Build, 2 its checksum.
+const ASSETS: &str = "https://api.github.com/repos/example/demo/releases/assets";
 
 fn releases() -> serde_json::Value {
     json!([{
         "tag_name": "build-bbbbbbbbbbbb",
         "published_at": "2026-12-12T09:00:00Z",
         "assets": [
-            { "name": "site-build.tar.gz", "browser_download_url": format!("{DOWNLOADS}/site-build.tar.gz") },
-            { "name": "site-build.tar.gz.sha256", "browser_download_url": format!("{DOWNLOADS}/site-build.tar.gz.sha256") },
+            { "name": "site-build.tar.gz", "url": format!("{ASSETS}/1") },
+            { "name": "site-build.tar.gz.sha256", "url": format!("{ASSETS}/2") },
         ],
     }])
 }
@@ -36,10 +36,10 @@ async fn deploying_installs_the_newest_build(app: Application) -> laravel::Resul
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let site = demo_site().await?;
     let digest = "a".repeat(64);
-    let _http = client::fake()
-        .with("api.github.com/repos/example/demo/releases*", releases())
-        .with("site-build.tar.gz.sha256", format!("{digest}  site-build.tar.gz\n"))
-        .with("site-build.tar.gz", "the build");
+    let _http = app::testing::fake_github()
+        .with("releases/assets/2", format!("{digest}  site-build.tar.gz\n"))
+        .with("releases/assets/1", "the build")
+        .with("api.github.com/repos/example/demo/releases*", releases());
     let processes = process::fake().with("sha256sum", format!("{digest}  -\n")).with(
         "sudo -n /opt/cwh3/bin/cwh3-site-deploy demo",
         "Running migrations\nrelease=20261212230000-bbbbbbbbbbbb\n",
@@ -66,13 +66,10 @@ async fn deploying_installs_the_newest_build(app: Application) -> laravel::Resul
 async fn a_build_that_fails_its_checksum_is_not_installed(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let site = demo_site().await?;
-    let _http = client::fake()
-        .with("api.github.com/repos/example/demo/releases*", releases())
-        .with(
-            "site-build.tar.gz.sha256",
-            format!("{}  site-build.tar.gz\n", "a".repeat(64)),
-        )
-        .with("site-build.tar.gz", "the build");
+    let _http = app::testing::fake_github()
+        .with("releases/assets/2", format!("{}  site-build.tar.gz\n", "a".repeat(64)))
+        .with("releases/assets/1", "the build")
+        .with("api.github.com/repos/example/demo/releases*", releases());
     let processes = process::fake().with("sha256sum", format!("{}  -\n", "b".repeat(64)));
 
     app.post("/sites/demo/deployments")
@@ -164,22 +161,22 @@ async fn deploying_the_console_installs_its_own_build(app: Application) -> larav
         port: 8001
     })
     .await?;
-    let downloads = "https://github.com/example/console/releases/download/build-cccccccccccc";
+    let assets = "https://api.github.com/repos/example/console/releases/assets";
     let digest = "a".repeat(64);
-    let _http = client::fake()
+    let _http = app::testing::fake_github()
+        .with("releases/assets/2", format!("{digest}  console-build.tar.gz\n"))
+        .with("releases/assets/1", "the build")
         .with(
             "api.github.com/repos/example/console/releases*",
             json!([{
                 "tag_name": "build-cccccccccccc",
                 "published_at": "2026-12-12T09:00:00Z",
                 "assets": [
-                    { "name": "console-build.tar.gz", "browser_download_url": format!("{downloads}/console-build.tar.gz") },
-                    { "name": "console-build.tar.gz.sha256", "browser_download_url": format!("{downloads}/console-build.tar.gz.sha256") },
+                    { "name": "console-build.tar.gz", "url": format!("{assets}/1") },
+                    { "name": "console-build.tar.gz.sha256", "url": format!("{assets}/2") },
                 ],
             }]),
-        )
-        .with("console-build.tar.gz.sha256", format!("{digest}  console-build.tar.gz\n"))
-        .with("console-build.tar.gz", "the build");
+        );
     let processes = process::fake().with("sha256sum", format!("{digest}  -\n")).with(
         "sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc",
         "The Console restarts in a few seconds.\nrelease=build-cccccccccccc\n",

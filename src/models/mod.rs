@@ -1,6 +1,6 @@
 mod agent_token;
 mod deployment;
-mod oauth;
+pub(crate) mod oauth;
 mod site;
 mod site_command;
 mod user;

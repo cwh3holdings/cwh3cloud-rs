@@ -328,6 +328,19 @@ MAIL_MAILER=log
 EOF
 fi
 
+# The Console reads Site repos and hears about each push through a GitHub App of your own. Its
+# webhook secret is made here; the App's client ID and private key are added once you've created
+# the App (the steps print at the end).
+github_key="$CONSOLE_HOME/shared/github-app.pem"
+if ! grep -q '^GITHUB_' "$env_file"; then
+	cat >>"$env_file" <<EOF
+
+GITHUB_APP_CLIENT_ID=
+GITHUB_APP_PRIVATE_KEY_PATH=$github_key
+GITHUB_WEBHOOK_SECRET=$(openssl rand -hex 32)
+EOF
+fi
+
 log "Running migrations"
 (cd "$release" && sudo -u "$CONSOLE_USER" ./app migrate --force)
 
@@ -552,6 +565,27 @@ log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
 if [[ "$(user_count)" == "0" ]]; then
 	echo "Create your login with:"
 	echo "  sudo -u $CONSOLE_USER sh -c 'cd $CONSOLE_HOME/current && exec ./app users:create \"Your Name\" you@example.com'"
+fi
+
+if [[ -z "$(sed -n 's/^GITHUB_APP_CLIENT_ID=//p' "$env_file")" || ! -s "$github_key" ]]; then
+	cat <<EOF
+
+Connect the Console to GitHub, so it can deploy Sites and hear about each push:
+  1. Create a GitHub App, under your account's or organization's Settings > Developer settings >
+     GitHub Apps > New GitHub App, with:
+       Homepage URL:         https://$CONSOLE_DOMAIN
+       Webhook URL:          https://$CONSOLE_DOMAIN/github/webhook
+       Webhook secret:       the value this prints:
+                             sudo sed -n 's/^GITHUB_WEBHOOK_SECRET=//p' $env_file
+       Repository permissions > Contents: Read-only
+       Subscribe to events:  Push
+  2. On the App's page, note its Client ID and press "Generate a private key".
+  3. Copy the downloaded .pem to this server as $github_key, then run:
+       sudo chown $CONSOLE_USER:$CONSOLE_USER $github_key && sudo chmod 600 $github_key
+  4. Put the Client ID after GITHUB_APP_CLIENT_ID= in $env_file, then run:
+       sudo systemctl restart cwh3-console cwh3-console-worker
+  5. Install the App on $REPO, so the Console can update itself, and on each Site's repo.
+EOF
 fi
 
 if [[ -f /var/run/reboot-required ]]; then

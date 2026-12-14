@@ -1,17 +1,23 @@
-use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::{self, Process};
-use laravel::queue::{Queueable, job};
+use laravel::queue::{Attempt, Queueable, job};
+use laravel::time::Timestamp;
 
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site, console_release_commit};
 use crate::support::github;
 
 /// Runs a Deploy or a Revert through the Shared Server's root scripts, and records its log.
+///
+/// A Deploy from a push waits for GitHub Actions to publish the pushed commit's Build, for up to
+/// [`BUILD_WAIT_MINUTES`]. Deployments of one Site run one at a time, in the order they were made.
 #[derive(Queueable)]
 pub struct RunDeployment {
     pub deployment: Deployment,
 }
+
+/// How long a Deploy from a push waits for its Build before failing.
+pub const BUILD_WAIT_MINUTES: i64 = 30;
 
 /// What a finished Deployment made live.
 struct Live {
@@ -55,24 +61,55 @@ impl RunDeployment {
     }
 }
 
-#[job(timeout = 15.minutes())]
+#[job(retry_for = 45.minutes(), max_errors = 1, timeout = 15.minutes())]
 impl RunDeployment {
-    async fn handle(self) -> laravel::Result<()> {
-        let mut deployment = self.deployment;
+    async fn handle(self, attempt: &Attempt) -> laravel::Result<()> {
+        let Some(mut deployment) = Deployment::find(self.deployment.id).await? else {
+            return Ok(());
+        };
         if deployment.status != DeploymentStatus::Queued {
             return Ok(());
         }
         let mut site = Site::find_or_fail(deployment.site_id).await?;
+        if waits_for_earlier(&deployment).await? {
+            attempt.release(15.seconds());
+            return Ok(());
+        }
+
+        let mut log = Log::default();
+        let build = match deployment.kind {
+            DeploymentKind::Deploy => match find_build(&site, &deployment, &mut log).await {
+                Ok(Some(build)) => Ok(Some(build)),
+                Ok(None) => {
+                    let waited = Timestamp::now().as_second() - deployment.created_at.as_second();
+                    if waited < BUILD_WAIT_MINUTES * 60 {
+                        update!(deployment { output: Some(log.text) }).await?;
+                        attempt.release(15.seconds());
+                        return Ok(());
+                    }
+                    Err(format!(
+                        "No Build of this commit was published within {BUILD_WAIT_MINUTES} minutes. Check the \
+                         Build workflow's run in the repository's Actions tab, then press Deploy."
+                    ))
+                }
+                Err(message) => Err(message),
+            },
+            DeploymentKind::Revert => Ok(None),
+        };
+
         update!(deployment {
             status: DeploymentStatus::Running,
             started_at: laravel::now()
         })
         .await?;
 
-        let mut log = Log::default();
-        let outcome = match deployment.kind {
-            DeploymentKind::Deploy => deploy(&site, &mut deployment, &mut log).await,
-            DeploymentKind::Revert => revert(&site, &deployment, &mut log).await,
+        let outcome = match (deployment.kind, build) {
+            (_, Err(message)) => Err(message),
+            (DeploymentKind::Deploy, Ok(Some((repository, build)))) => {
+                deploy(&site, &mut deployment, repository, build, &mut log).await
+            }
+            (DeploymentKind::Deploy, Ok(None)) => Err("No Build to deploy.".to_owned()),
+            (DeploymentKind::Revert, _) => revert(&site, &deployment, &mut log).await,
         };
 
         let status = match outcome {
@@ -106,6 +143,23 @@ impl RunDeployment {
     }
 }
 
+/// Whether another of the Site's Deployments is running, or was queued before this one.
+async fn waits_for_earlier(deployment: &Deployment) -> laravel::Result<bool> {
+    let running = Deployment::query()
+        .filter(Deployment::site_id.eq(deployment.site_id))
+        .filter(Deployment::status.eq(DeploymentStatus::Running))
+        .exists()
+        .await?;
+    let queued_before = Deployment::query()
+        .filter(Deployment::site_id.eq(deployment.site_id))
+        .filter(Deployment::status.eq(DeploymentStatus::Queued))
+        .filter(Deployment::id.lt(deployment.id))
+        .exists()
+        .await?;
+
+    Ok(running || queued_before)
+}
+
 #[derive(Default)]
 struct Log {
     text: String,
@@ -118,17 +172,40 @@ impl Log {
     }
 }
 
-async fn deploy(site: &Site, deployment: &mut Deployment, log: &mut Log) -> Result<Live, String> {
-    log.line(format!(
-        "Looking for the newest Build of {} from {}",
-        site.repository, site.branch
-    ));
+/// The Build a Deploy installs: the pushed commit's for a Deploy from a push, otherwise the newest
+/// from the Site's branch. `None` while GitHub Actions hasn't published the pushed commit's Build.
+async fn find_build(
+    site: &Site,
+    deployment: &Deployment,
+    log: &mut Log,
+) -> Result<Option<(github::Repository, github::Build)>, String> {
     let asset = if site.is_console() {
         github::CONSOLE_BUILD_ASSET
     } else {
         github::BUILD_ASSET
     };
-    let build = github::latest_build(&site.repository, asset, &site.branch)
+    let repository = github::Repository::connect(&site.repository)
+        .await
+        .map_err(|error| format!("Couldn't read {} through the GitHub App: {error}", site.repository))?;
+
+    if let Some(commit) = deployment.commit.as_deref() {
+        log.line(format!(
+            "Waiting for GitHub Actions to publish the Build of {commit} from {}",
+            site.branch
+        ));
+        let build = repository
+            .build_of(commit, asset, &site.branch)
+            .await
+            .map_err(|error| format!("Couldn't read the repository's releases on GitHub: {error}"))?;
+        return Ok(build.map(|build| (repository, build)));
+    }
+
+    log.line(format!(
+        "Looking for the newest Build of {} from {}",
+        site.repository, site.branch
+    ));
+    let build = repository
+        .latest_build(asset, &site.branch)
         .await
         .map_err(|error| format!("Couldn't read the repository's releases on GitHub: {error}"))?
         .ok_or_else(|| {
@@ -138,6 +215,17 @@ async fn deploy(site: &Site, deployment: &mut Deployment, log: &mut Log) -> Resu
                 branch = site.branch
             )
         })?;
+
+    Ok(Some((repository, build)))
+}
+
+async fn deploy(
+    site: &Site,
+    deployment: &mut Deployment,
+    repository: github::Repository,
+    build: github::Build,
+    log: &mut Log,
+) -> Result<Live, String> {
     log.line(format!("Found {}", build.tag));
     update!(deployment {
         build_tag: Some(build.tag.clone()),
@@ -146,9 +234,11 @@ async fn deploy(site: &Site, deployment: &mut Deployment, log: &mut Log) -> Resu
     .await
     .map_err(|error| error.to_string())?;
 
-    let archive = download(&build.archive_url).await?;
-    let expected = github::parse_checksum(&String::from_utf8_lossy(&download(&build.checksum_url).await?))
-        .ok_or("The Build's checksum file is unreadable.")?;
+    let archive = download(&repository, &build.archive_url).await?;
+    let expected = github::parse_checksum(&String::from_utf8_lossy(
+        &download(&repository, &build.checksum_url).await?,
+    ))
+    .ok_or("The Build's checksum file is unreadable.")?;
     let actual = sha256(&archive).await?;
     if actual != expected {
         return Err("The downloaded Build doesn't match its checksum. Nothing was changed.".to_owned());
@@ -207,12 +297,10 @@ async fn revert(site: &Site, deployment: &Deployment, log: &mut Log) -> Result<L
     Ok(Live { release, commit })
 }
 
-async fn download(url: &str) -> Result<Vec<u8>, String> {
-    client::get(url)
-        .timeout(5.minutes())
-        .ensure_successful()
+async fn download(repository: &github::Repository, url: &str) -> Result<Vec<u8>, String> {
+    repository
+        .download(url)
         .await
-        .map(|response| response.bytes().to_vec())
         .map_err(|error| format!("Couldn't download {url}: {error}"))
 }
 

@@ -11,7 +11,7 @@ pub enum DeploymentKind {
     Revert,
 }
 
-/// Who started a Deployment: someone in the Console, or a new Build with auto-deploy on.
+/// Who started a Deployment: someone in the Console, or a push to the Site's branch with auto-deploy on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum DeploymentTrigger {
@@ -40,6 +40,8 @@ pub struct Deployment {
     pub status: DeploymentStatus,
     pub build_tag: Option<String>,
     pub commit: Option<String>,
+    /// The pushed commit's message, from GitHub's webhook.
+    pub commit_message: Option<String>,
     /// The Release it made live, such as `20261212230000-0123456789ab`. A Revert sets it up front.
     pub release: Option<String>,
     pub output: Option<String>,

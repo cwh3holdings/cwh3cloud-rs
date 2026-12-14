@@ -670,6 +670,8 @@ dependencies = [
  "laravel-rust",
  "mimalloc",
  "qrcode",
+ "ring",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",

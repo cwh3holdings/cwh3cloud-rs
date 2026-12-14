@@ -2,6 +2,7 @@ use app::models::{SetupStatus, Site, User};
 use laravel::http::client;
 use laravel::process;
 use laravel::testing::prelude::*;
+use serde_json::json;
 
 const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
@@ -47,9 +48,14 @@ async fn creating_a_site_runs_the_server_script_and_saves_it(app: Application) -
 }
 
 #[laravel::test]
-async fn a_repository_github_cannot_find_is_rejected(app: Application) -> laravel::Result<()> {
+async fn a_repository_the_github_app_cannot_see_is_rejected(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = client::fake().with("api.github.com/*", 404);
+    let _http = client::fake()
+        .with("api.github.com/repos/example/demo/installation", 404)
+        .with(
+            "api.github.com/app",
+            json!({ "html_url": "https://github.com/apps/test-console" }),
+        );
     let processes = process::fake();
 
     app.post("/sites")
@@ -57,10 +63,55 @@ async fn a_repository_github_cannot_find_is_rejected(app: Application) -> larave
         .from("/sites/create")
         .form(FORM)
         .await
-        .assert_redirect_back_with_errors(&["repository"]);
+        .assert_redirect_back_with_errors(&["repository"])
+        .assert_invalid_messages(&[(
+            "repository",
+            "Give it access at https://github.com/apps/test-console/installations/new",
+        )]);
 
     processes.assert_nothing_ran();
     assert_eq!(Site::query().count().await?, 0);
+
+    Ok(())
+}
+
+fn app_without_github() -> Application {
+    app::testing::configure()
+        .with_envs([("GITHUB_APP_CLIENT_ID", "")])
+        .create()
+}
+
+#[laravel::test(app = app_without_github)]
+async fn no_site_is_created_until_the_github_app_is_set_up(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let http = client::fake();
+    let processes = process::fake();
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(FORM)
+        .await
+        .assert_redirect_back_with_errors(&["repository"])
+        .assert_invalid_messages(&[("repository", "The GitHub App is not set up yet")]);
+
+    http.assert_nothing_sent();
+    processes.assert_nothing_ran();
+
+    // A Site that's already there can't be deployed until it is.
+    laravel::model::create!(Site {
+        name: "demo",
+        repository: "example/demo",
+        domain: "demo.example.com",
+        port: 8101
+    })
+    .await?;
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("github_is_configured", false);
 
     Ok(())
 }

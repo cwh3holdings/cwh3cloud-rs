@@ -8,6 +8,7 @@ pub mod database;
 pub mod deployments;
 pub mod domains;
 pub mod environment;
+pub mod github_webhook;
 pub mod logs;
 pub mod mcp;
 pub mod oauth;
