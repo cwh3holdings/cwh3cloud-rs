@@ -71,6 +71,22 @@ impl Site {
         matches!(self.setup_status, Some(SetupStatus::Queued | SetupStatus::Running))
     }
 
+    /// Whether a setup, Deployment or Revert is waiting or running, so the Site's Domains can't
+    /// change yet.
+    pub async fn is_busy(&self) -> laravel::Result<bool> {
+        if self.is_being_set_up() {
+            return Ok(true);
+        }
+        crate::models::Deployment::query()
+            .filter(crate::models::Deployment::site_id.eq(self.id))
+            .filter(crate::models::Deployment::status.is_in([
+                crate::models::DeploymentStatus::Queued,
+                crate::models::DeploymentStatus::Running,
+            ]))
+            .exists()
+            .await
+    }
+
     /// Whether this is the Console itself, which bootstrap.sh installs and its own scripts deploy.
     pub fn is_console(&self) -> bool {
         self.name == Self::CONSOLE

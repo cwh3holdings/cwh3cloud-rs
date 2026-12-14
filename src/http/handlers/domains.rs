@@ -5,11 +5,13 @@ use laravel::prelude::*;
 use laravel::process;
 use laravel::validation::invalid;
 
+use crate::jobs::SetUpSite;
 use crate::models::Site;
-use crate::support::route53::{self, Problem};
 use crate::support::shared_server;
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-domains";
+const UPDATING: &str = "Updating this Site's Domains. The Site page shows the progress.";
+const BUSY: &str = "Wait for the current setup, Deployment or Revert to finish.";
 
 /// The Site's main Domain, the extra ones, and the DNS record each needs.
 pub async fn show(site: Site) -> laravel::Result<Page> {
@@ -20,6 +22,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     Ok(inertia::render(
         "sites/Domains",
         props! {
+            is_busy => site.is_busy().await?,
             site,
             server_ip => shared_server::public_ipv4().await,
         },
@@ -45,6 +48,9 @@ pub async fn store(site: Site, session: Session, Valid(form): Valid<AddDomain>) 
     if site.is_console() {
         return Err(laravel::abort(404));
     }
+    if site.is_busy().await? {
+        invalid!(domain => BUSY);
+    }
     if let Some(owner) = owner(&form.domain).await? {
         if owner == site.name {
             invalid!(domain => format!("{} is already one of this Site's Domains.", form.domain));
@@ -55,11 +61,7 @@ pub async fn store(site: Site, session: Session, Valid(form): Valid<AddDomain>) 
         invalid!(domain => format!("A Site can have at most {} Domains.", Site::MAX_DOMAINS));
     }
 
-    let dns = match point_dns(&form.domain).await? {
-        Ok(note) => note,
-        Err(reason) => invalid!(domain => reason),
-    };
-
+    let mut site = site;
     let mut aliases = site.aliases.0.clone();
     let mut redirect_domains = site.redirect_domains.0.clone();
     if form.role == "serve" {
@@ -67,15 +69,9 @@ pub async fn store(site: Site, session: Session, Valid(form): Valid<AddDomain>) 
     } else {
         redirect_domains.push(form.domain);
     }
-    if let Err(reason) = apply(&site, &aliases, &redirect_domains).await? {
-        invalid!(domain => format!("The Shared Server couldn't change the Domains. {reason}"));
-    }
-    save(site.clone(), aliases, redirect_domains).await?;
-    let mut status = "Domain added. Caddy gets its HTTPS certificate once its DNS points here.".to_owned();
-    if let Some(note) = dns {
-        status = format!("{status} {note}");
-    }
-    session.flash("status", status);
+    save(&mut site, aliases, redirect_domains).await?;
+    SetUpSite::queue(&mut site).await?;
+    session.flash("status", UPDATING);
 
     Ok(redirect!(show, &site))
 }
@@ -89,6 +85,11 @@ pub struct DomainParams {
 pub async fn destroy(site: Site, session: Session, Params(params): Params<DomainParams>) -> laravel::Result<Redirect> {
     if site.is_console() {
         return Err(laravel::abort(404));
+    }
+
+    if site.is_busy().await? {
+        session.flash("status", BUSY);
+        return Ok(redirect!(show, &site));
     }
 
     let aliases: Vec<String> = site
@@ -109,16 +110,10 @@ pub async fn destroy(site: Site, session: Session, Params(params): Params<Domain
         return Ok(redirect!(show, &site));
     }
 
-    match apply(&site, &aliases, &redirect_domains).await? {
-        Ok(()) => {
-            save(site.clone(), aliases, redirect_domains).await?;
-            session.flash("status", format!("{} no longer answers for this Site.", params.domain));
-        }
-        Err(reason) => session.flash(
-            "status",
-            format!("The Shared Server couldn't change the Domains. {reason}"),
-        ),
-    }
+    let mut site = site;
+    save(&mut site, aliases, redirect_domains).await?;
+    SetUpSite::queue(&mut site).await?;
+    session.flash("status", UPDATING);
 
     Ok(redirect!(show, &site))
 }
@@ -133,18 +128,12 @@ pub async fn owner(domain: &str) -> laravel::Result<Option<String>> {
         .map(|site| site.name))
 }
 
-/// Points a new Domain at the Shared Server in Route 53, like a person would add its A record.
-/// `Err` holds why the Domain can't be used; `Ok` holds anything worth telling the person.
-pub(crate) async fn point_dns(domain: &str) -> laravel::Result<Result<Option<String>, String>> {
-    Ok(match route53::point_at_server(domain).await? {
-        Ok(outcome) => Ok(outcome.describe(domain)),
-        Err(Problem::InUse(reason)) => Err(reason),
-        Err(Problem::Failed(reason)) => Ok(Some(format!("{reason} Add {domain}'s A record yourself."))),
-    })
-}
-
 /// Sets the Site's extra Domains on the Shared Server. `Err` holds the script's reason.
-async fn apply(site: &Site, aliases: &[String], redirect_domains: &[String]) -> laravel::Result<Result<(), String>> {
+pub(crate) async fn apply(
+    site: &Site,
+    aliases: &[String],
+    redirect_domains: &[String],
+) -> laravel::Result<Result<(), String>> {
     let mut command = vec!["sudo".to_owned(), "-n".to_owned(), SCRIPT.to_owned(), site.name.clone()];
     for domain in aliases {
         command.extend(["serve".to_owned(), domain.clone()]);
@@ -168,7 +157,7 @@ async fn apply(site: &Site, aliases: &[String], redirect_domains: &[String]) -> 
     Ok(Err(reason))
 }
 
-async fn save(mut site: Site, aliases: Vec<String>, redirect_domains: Vec<String>) -> laravel::Result<()> {
+async fn save(site: &mut Site, aliases: Vec<String>, redirect_domains: Vec<String>) -> laravel::Result<()> {
     update!(site {
         aliases: Json(aliases),
         redirect_domains: Json(redirect_domains),

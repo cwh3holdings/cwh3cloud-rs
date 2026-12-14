@@ -16,6 +16,10 @@ const VERSION: &str = "2013-04-01";
 /// Route 53 is a global service signed for us-east-1.
 const REGION: &str = "us-east-1";
 const TTL: u32 = 300;
+/// How long to wait between asking Route 53 whether a change has reached all its DNS servers.
+const WAIT_SECONDS: u64 = 5;
+/// How many times to ask, so about two minutes in all.
+const WAIT_ATTEMPTS: u64 = 24;
 
 /// What happened to a Domain's DNS record.
 #[derive(Debug, PartialEq, Eq)]
@@ -26,8 +30,9 @@ pub enum Outcome {
     NoZone,
     /// An A record already points the Domain at the Shared Server.
     AlreadyPointed,
-    /// The Console added the A record.
-    Created,
+    /// The Console added the A record. Holds why Route 53 couldn't confirm that all its DNS
+    /// servers have it, if it couldn't.
+    Created(Option<String>),
 }
 
 /// Why a Domain couldn't be pointed at the Shared Server.
@@ -48,7 +53,13 @@ impl Outcome {
                 "No Route 53 hosted zone holds {domain}, so add its A record where its DNS is kept."
             )),
             Self::AlreadyPointed => Some(format!("Route 53 already points {domain} here.")),
-            Self::Created => Some(format!("Route 53 now points {domain} here.")),
+            Self::Created(None) => Some(format!(
+                "Route 53 now points {domain} here, and all of its DNS servers have the record."
+            )),
+            Self::Created(Some(reason)) => Some(format!(
+                "Route 53 now points {domain} here. {reason} So the first HTTPS certificate request may fail; \
+                 Caddy tries again by itself, waiting longer each time."
+            )),
         }
     }
 }
@@ -84,10 +95,14 @@ pub async fn point_at_server(domain: &str) -> laravel::Result<Result<Outcome, Pr
         Decision::InUse(reason) => return Ok(Err(Problem::InUse(reason))),
         Decision::Create => {}
     }
-    match route53.create_a_record(&zone, domain, &ip).await {
-        Ok(()) => Ok(Ok(Outcome::Created)),
-        Err(reason) => Ok(Err(Problem::Failed(reason))),
-    }
+    let change = match route53.create_a_record(&zone, domain, &ip).await {
+        Ok(change) => change,
+        Err(reason) => return Ok(Err(Problem::Failed(reason))),
+    };
+    // Let's Encrypt looks the Domain up as soon as Caddy has an entry for it, and a lookup that
+    // comes before the record has spread fails the certificate. Route 53 says INSYNC once all of
+    // its DNS servers for the zone have the change.
+    Ok(Ok(Outcome::Created(route53.wait_until_live(&change).await)))
 }
 
 /// A record set at one name, as Route 53 lists it.
@@ -184,7 +199,8 @@ impl Route53 {
         Ok(parse_records(&body, &name))
     }
 
-    async fn create_a_record(&self, zone: &str, domain: &str, ip: &str) -> Result<(), String> {
+    /// Adds the record and returns the id of the change, for [`Self::wait_until_live`].
+    async fn create_a_record(&self, zone: &str, domain: &str, ip: &str) -> Result<String, String> {
         let body = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -199,9 +215,35 @@ impl Route53 {
             ttl = TTL,
             ip = ip,
         );
-        self.send("POST", &format!("/{VERSION}/hostedzone/{zone}/rrset"), &[], &body)
-            .await
-            .map(|_| ())
+        let response = self
+            .send("POST", &format!("/{VERSION}/hostedzone/{zone}/rrset"), &[], &body)
+            .await?;
+        first(&response, "Id")
+            .map(|id| id.trim_start_matches("/change/").to_owned())
+            .ok_or_else(|| "Route 53 didn't say which change it made.".to_owned())
+    }
+
+    /// Asks Route 53 every few seconds whether the change is INSYNC. Returns why it couldn't be
+    /// confirmed, or `None` once it is live.
+    async fn wait_until_live(&self, change: &str) -> Option<String> {
+        for attempt in 0..WAIT_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(WAIT_SECONDS)).await;
+            }
+            match self.send("GET", &format!("/{VERSION}/change/{change}"), &[], "").await {
+                Ok(body) if first(&body, "Status") == Some("INSYNC") => return None,
+                Ok(_) => {}
+                Err(reason) => {
+                    return Some(format!(
+                        "Route 53 couldn't say whether the record has spread ({reason})."
+                    ));
+                }
+            }
+        }
+        Some(format!(
+            "Route 53 couldn't confirm the record had spread within {} seconds.",
+            WAIT_SECONDS * WAIT_ATTEMPTS
+        ))
     }
 
     /// Sends a signed request and returns the response body, or Route 53's reason it failed.

@@ -2,12 +2,14 @@ use laravel::model::update;
 use laravel::process;
 use laravel::queue::{Queueable, job};
 
+use crate::http::handlers::domains;
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentTrigger, SetupStatus, Site};
 use crate::support::route53::{self, Outcome, Problem};
 
 /// Sets up a new Site: points its Domains at the Shared Server in Route 53, creates it on the
-/// server with `cwh3-site-create`, then deploys its branch. Every step is safe to repeat, so a
+/// server with `cwh3-site-create` and gives it its other Domains, then deploys its branch. It runs
+/// again whenever a Domain is added or removed. Every step is safe to repeat, so a
 /// failed setup is simply run again from the Site's page. A Site that already has Deployments
 /// isn't deployed again.
 #[derive(Queueable)]
@@ -29,7 +31,7 @@ impl SetUpSite {
     }
 }
 
-#[job(timeout = 10.minutes())]
+#[job(timeout = 25.minutes())]
 impl SetUpSite {
     async fn handle(self) -> laravel::Result<()> {
         let mut site = Site::find_or_fail(self.site.id).await?;
@@ -85,6 +87,17 @@ impl SetUpSite {
         };
         update!(site { port: port }).await?;
         log(&mut site, &format!("The Shared Server set up the Site on port {port}.")).await?;
+
+        // The Site's other Domains, which also changes them when a person adds or removes one.
+        if let Err(reason) = domains::apply(&site, &site.aliases.0, &site.redirect_domains.0).await? {
+            log(&mut site, &reason).await?;
+            return finish(
+                &mut site,
+                SetupStatus::Failed,
+                "The Shared Server couldn't change the Site's Domains.",
+            )
+            .await;
+        }
 
         let has_deployments = Deployment::query()
             .filter(Deployment::site_id.eq(site.id))
