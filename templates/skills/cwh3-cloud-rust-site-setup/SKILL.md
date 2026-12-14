@@ -9,7 +9,7 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 
 ## What the repo needs
 
-1. **The build workflow.** Copy `templates/site/.github/workflows/build.yml` from the cwh3cloud-rs repo into the app's repo, unchanged. On every push to `main` it audits the Rust dependencies, builds the frontend, compiles the binary in release mode and attaches `site-build.tar.gz` to a release named `build-<first 12 characters of the commit>`. Keep the file name and the asset name: the Console looks for both.
+1. **The build workflow.** Copy `templates/site/.github/workflows/build.yml` from the cwh3cloud-rs repo into the app's repo, unchanged. On every push to `main` it audits the Rust dependencies, builds the frontend, compiles the binary in release mode and attaches `site-build.tar.gz` to a release named `build-<first 12 characters of the commit>`, with a `branch=<name>` line in its notes. The Console deploys a Site only from Builds of the Site's branch, so add any other branch a Site deploys from to the workflow's `branches` list. Keep the file name and the asset name: the Console looks for both.
 2. **A `/up` route that answers 200.** The Laravel Rust starter has one. A Deployment waits for it before the new Release goes live, and the dashboard uses it for the Site's health.
 3. **Migrations that run with `./app migrate --force`.** They run as the Site's user before the switch. A migration that fails stops the Deployment and the live Release keeps running.
 4. **No `.env` in the repo, and no keys.** The Console writes the Site's `.env` on the server with `APP_KEY`, `SERVER_PORT` and `DATABASE_URL`. A Build that contains an `.env` file, a `.pem` or `.key` file, or a symlink is refused by the workflow and again by the server.

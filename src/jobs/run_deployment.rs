@@ -119,16 +119,25 @@ impl Log {
 }
 
 async fn deploy(site: &Site, deployment: &mut Deployment, log: &mut Log) -> Result<Live, String> {
-    log.line(format!("Looking for the newest Build of {}", site.repository));
+    log.line(format!(
+        "Looking for the newest Build of {} from {}",
+        site.repository, site.branch
+    ));
     let asset = if site.is_console() {
         github::CONSOLE_BUILD_ASSET
     } else {
         github::BUILD_ASSET
     };
-    let build = github::latest_build(&site.repository, asset)
+    let build = github::latest_build(&site.repository, asset, &site.branch)
         .await
         .map_err(|error| format!("Couldn't read the repository's releases on GitHub: {error}"))?
-        .ok_or("No Build found. Push to the branch and wait for the Build workflow to publish a release.")?;
+        .ok_or_else(|| {
+            format!(
+                "No Build from {branch} found. Check that {branch} is listed under `branches` in the repository's \
+                 .github/workflows/build.yml, push to it and wait for the Build workflow to publish a release.",
+                branch = site.branch
+            )
+        })?;
     log.line(format!("Found {}", build.tag));
     update!(deployment {
         build_tag: Some(build.tag.clone()),
