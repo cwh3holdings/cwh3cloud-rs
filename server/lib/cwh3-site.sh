@@ -100,6 +100,38 @@ schedule_console_restart() {
 		/opt/cwh3/bin/cwh3-console-restart "$previous"
 }
 
+# Where the Environment page keeps the .env versions a save replaced. Root-only,
+# outside the owner's home, so a Site can't change its own history.
+ENV_HISTORY_DIR=/var/lib/cwh3/env-history
+ENV_HISTORY_KEEP=10
+ENV_VERSION_PATTERN='^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$'
+# Written when the Console's own .env was put back because the Console didn't
+# start with a new one. Holds the name of the version that failed.
+CONSOLE_ENV_REVERTED=/var/lib/cwh3/console-env-reverted
+
+# Copies FILE into HISTORY as a new version, named after now (UTC), keeps the
+# newest ENV_HISTORY_KEEP and prints the new version's name.
+keep_env_version() {
+	local file="$1" history="$2" version n=1 old
+	version=$(date -u +%Y%m%dT%H%M%SZ)
+	while [[ -e "$history/$version.env" ]]; do
+		n=$((n + 1))
+		version="$(date -u +%Y%m%dT%H%M%SZ)-$n"
+	done
+	install -m 0600 -o root -g root "$file" "$history/$version.env"
+	find "$history" -maxdepth 1 -type f -name '*.env' -printf '%f\n' | sed 's/\.env$//' | sort -r |
+		tail -n +$((ENV_HISTORY_KEEP + 1)) | while read -r old; do rm -f "$history/$old.env"; done
+	echo "$version"
+}
+
+# Restarts the Console a few seconds from now, after the request that saved
+# its .env has answered. If it doesn't come back, VERSION goes back.
+schedule_console_env_restart() {
+	local version="$1"
+	systemd-run --quiet --collect --unit "cwh3-console-env-restart-$(date +%s)" --on-active=3 \
+		/opt/cwh3/bin/cwh3-console-env-restart "$version"
+}
+
 # Prints the name of the Caddy file (a Site's name, or "console") whose site
 # addresses include DOMAIN, served or redirected. Returns 1 when none does.
 domain_owner() {

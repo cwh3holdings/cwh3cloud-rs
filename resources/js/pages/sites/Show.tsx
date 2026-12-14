@@ -363,16 +363,14 @@ export default function Show({
                     <Text className="ms-auto">Manage tokens →</Text>
                 </Link>
 
-                {!is_console && (
-                    <Link
-                        href={`/sites/${site.name}/environment`}
-                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
-                    >
-                        <Heading>Environment</Heading>
-                        <Text>The Site's .env: its settings and secrets.</Text>
-                        <Text className="ms-auto">Edit the .env →</Text>
-                    </Link>
-                )}
+                <Link
+                    href={`/sites/${site.name}/environment`}
+                    className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                >
+                    <Heading>Environment</Heading>
+                    <Text>{is_console ? "CWH3 Cloud's own .env" : "The Site's .env"}: its settings and secrets.</Text>
+                    <Text className="ms-auto">Edit the .env →</Text>
+                </Link>
             </div>
 
             <div className="flex items-center gap-3">

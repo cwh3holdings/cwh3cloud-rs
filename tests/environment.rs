@@ -198,17 +198,44 @@ async fn an_env_the_site_cant_read_is_not_saved(app: Application) -> laravel::Re
     Ok(())
 }
 
-#[laravel::test]
-async fn the_consoles_own_env_is_never_shown(app: Application) -> laravel::Result<()> {
-    let user = User::factory().with_two_factor(SECRET).create().await?;
+async fn console_site() -> laravel::Result<Site> {
     create!(Site {
         name: Site::CONSOLE,
         repository: "example/console",
         domain: "console.example.com",
         port: 8001
     })
-    .await?;
-    let processes = process::fake();
+    .await
+}
+
+/// A .env the Console could start with: the database is the one the tests use.
+fn console_env() -> laravel::Result<String> {
+    let connection = laravel::db::default_connection()?;
+    let laravel::config::database::Source::Url(database) = &connection.configuration().source else {
+        panic!("the tests' database should be a URL");
+    };
+    Ok(format!(
+        "APP_KEY=base64:{}\nAPP_URL=https://console.example.com\nSERVER_HOST=127.0.0.1\nSERVER_PORT=8001\nDB_CONNECTION=postgres\nDATABASE_URL={database}\n",
+        "A".repeat(43) + "="
+    ))
+}
+
+/// Whether the Console asked the server to save its own .env.
+fn saved_console(processes: &process::ProcessFake) -> bool {
+    processes
+        .ran()
+        .iter()
+        .any(|process| process.command().contains("cwh3-site-env console save "))
+}
+
+#[laravel::test]
+async fn the_consoles_own_env_can_be_shown(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_site().await?;
+    let env = console_env()?;
+    let _processes = process::fake()
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env console show", env.as_str())
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env console versions", "");
 
     app.get("/sites/console/environment")
         .acting_as(&user)
@@ -217,8 +244,74 @@ async fn the_consoles_own_env_is_never_shown(app: Application) -> laravel::Resul
         .assert_ok()
         .assert_inertia()
         .equals("is_console", true)
-        .equals("contents", serde_json::Value::Null);
+        .equals("sha256", sha256(&env))
+        .equals("settings.0.key", "APP_KEY");
 
-    processes.assert_nothing_ran();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_console_saves_an_env_it_can_start_with(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_site().await?;
+    let env = console_env()?;
+    let processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-env console save *",
+            "Saved the .env.\nThe Console restarts in a few seconds.\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env console show", env.as_str());
+    let changed = format!("{env}AWS_ACCESS_KEY_ID=AKIAEXAMPLE\n");
+
+    app.put("/sites/console/environment")
+        .acting_as(&user)
+        .with_session(confirmed_password())
+        .form([("contents", changed.as_str()), ("sha256", sha256(&env).as_str())])
+        .await
+        .assert_redirect_to("/sites/console/environment")
+        .assert_session_has("status", "The Console restarts in a few seconds.");
+
+    assert!(saved_console(&processes));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_console_refuses_an_env_it_couldnt_start_with(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_site().await?;
+    let env = console_env()?;
+    let processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-env console save *",
+            "Saved the .env.\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env console show", env.as_str());
+    let database = env.lines().find(|line| line.starts_with("DATABASE_URL=")).unwrap();
+    let broken = [
+        env.replace("APP_KEY=base64:", "APP_KEY=base64:short"),
+        env.replace("APP_URL=https://console.example.com", "APP_URL=console.example.com"),
+        env.replace("SERVER_PORT=8001", "SERVER_PORT=9000"),
+        env.replace(database, "DATABASE_URL=postgres://nobody@127.0.0.1:1/nothing"),
+        env.lines()
+            .filter(|line| !line.starts_with("APP_KEY="))
+            .map(|line| format!("{line}\n"))
+            .collect(),
+    ];
+
+    for contents in broken {
+        app.put("/sites/console/environment")
+            .acting_as(&user)
+            .with_session(confirmed_password())
+            .from("/sites/console/environment")
+            .form([
+                ("contents", contents.as_str()),
+                ("sha256", sha256(&env).as_str()),
+                ("save_anyway", "1"),
+            ])
+            .await
+            .assert_redirect_back_with_errors(&["contents"]);
+    }
+
+    assert!(!saved_console(&processes));
     Ok(())
 }

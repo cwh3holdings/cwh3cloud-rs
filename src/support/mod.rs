@@ -1,6 +1,7 @@
 pub mod agent_tools;
 pub mod background;
 pub mod caddy;
+pub mod console_environment;
 pub mod console_queue;
 pub mod cpu_history;
 pub mod github;

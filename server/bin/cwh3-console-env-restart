@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Restarts the Console after its Environment page saved a new .env, and puts
+# the .env it replaced back if the Console doesn't come back with the new one.
+#
+#   cwh3-console-env-restart VERSION
+#
+# VERSION is the replaced .env in the Console's .env history. cwh3-site-env
+# runs this a few seconds after a save, through systemd-run, so the Console
+# has answered the request that saved the .env before it restarts. It isn't
+# in the Console's sudoers: only root runs it.
+#
+# When the Console doesn't answer /up within 30 seconds, the .env that failed
+# is kept in the history too, the replaced one goes back, the Console restarts
+# again, and the failed version's name is written to CONSOLE_ENV_REVERTED so
+# the Environment page can say what happened.
+#
+# Exit codes: 64 usage, 65 bad input, 1 the Console didn't come back.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 1 ]] || die "Usage: $0 VERSION" 64
+VERSION="$1"
+[[ "$VERSION" =~ $ENV_VERSION_PATTERN ]] || die "Not a version: $VERSION" 65
+
+HISTORY="$ENV_HISTORY_DIR/console"
+ENV_FILE="$CONSOLE_HOME/shared/.env"
+PREVIOUS="$HISTORY/$VERSION.env"
+[[ -f "$PREVIOUS" ]] || die "There is no earlier version called '$VERSION'." 65
+
+# The same lock cwh3-site-env takes, so nothing saves the .env meanwhile.
+exec 9>/run/lock/cwh3-site-env-console.lock
+flock 9
+
+systemctl restart "${CONSOLE_UNITS[@]}"
+if wait_until_up "$CONSOLE_PORT"; then
+	echo "The Console restarted with its new .env."
+	exit 0
+fi
+
+echo "The Console isn't answering /up with its new .env, so $VERSION is going back." >&2
+failed=$(keep_env_version "$ENV_FILE" "$HISTORY")
+restored=$(mktemp "$CONSOLE_HOME/shared/.env.XXXXXX")
+trap 'rm -f "$restored"' EXIT
+cat "$PREVIOUS" >"$restored"
+chown "$CONSOLE_USER:$CONSOLE_USER" "$restored"
+chmod 0600 "$restored"
+mv -f "$restored" "$ENV_FILE"
+trap - EXIT
+printf '%s\n' "$failed" >"$CONSOLE_ENV_REVERTED"
+chmod 0644 "$CONSOLE_ENV_REVERTED"
+
+systemctl restart "${CONSOLE_UNITS[@]}"
+if wait_until_up "$CONSOLE_PORT"; then
+	echo "Put $VERSION back and the Console is answering again. The .env that failed is kept as $failed."
+	exit 0
+fi
+echo "Put $VERSION back, but the Console still isn't answering /up. Check journalctl -u cwh3-console." >&2
+exit 1
