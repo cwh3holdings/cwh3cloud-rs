@@ -28,7 +28,7 @@ pub async fn deploy_new_builds() -> laravel::Result<()> {
         } else {
             github::BUILD_ASSET
         };
-        let build = match github::new_build(&site.repository, asset).await {
+        let build = match github::new_build(&site.repository, asset, &site.branch).await {
             Ok(Some(build)) => build,
             Ok(None) => continue,
             Err(error) => {
@@ -50,7 +50,7 @@ pub async fn deploy_new_builds() -> laravel::Result<()> {
                 .is_none()
         {
             // Another Deployment is running: look again next minute.
-            github::check_again(&site.repository).await?;
+            github::check_again(&site.repository, &site.branch).await?;
         }
     }
 

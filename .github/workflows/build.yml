@@ -72,6 +72,15 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   tag="build-${GITHUB_SHA::12}"
-                  gh release create "$tag" console-build.tar.gz console-build.tar.gz.sha256 \
-                      --target "$GITHUB_SHA" --title "Console build ${GITHUB_SHA::12}" \
-                      --notes "Built from $GITHUB_SHA." --prerelease
+                  # The Console deploys a Site only from Builds whose notes name the Site's branch.
+                  line="branch=$GITHUB_REF_NAME"
+                  if notes=$(gh release view "$tag" --json body --jq .body 2>/dev/null); then
+                      # The same commit was already built from another branch: add this one.
+                      if ! grep -qxF "$line" <<<"$notes"; then
+                          gh release edit "$tag" --notes "$notes"$'\n'"$line"
+                      fi
+                  else
+                      gh release create "$tag" console-build.tar.gz console-build.tar.gz.sha256 \
+                          --target "$GITHUB_SHA" --title "Console build ${GITHUB_SHA::12}" \
+                          --notes "Built from $GITHUB_SHA on $GITHUB_REF_NAME."$'\n\n'"$line" --prerelease
+                  fi

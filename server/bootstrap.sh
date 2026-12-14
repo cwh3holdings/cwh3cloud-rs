@@ -270,9 +270,11 @@ if [[ -n "$BUILD_FILE" ]]; then
 	BUILD_TAG="local-$(date -u +%Y%m%d%H%M%S)"
 else
 	if [[ -z "$BUILD_TAG" ]]; then
-		# GitHub doesn't list releases by date, so pick the most recently published Build.
+		# GitHub doesn't list releases by date, so pick the most recently published Build from main.
+		# A release's notes name each branch it was built from; older ones name none and are from main.
 		BUILD_TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" |
-			jq -r '[.[] | select(.tag_name | test("^build-[0-9a-f]{12}$")) | select(.published_at != null)]
+			jq -r '[.[] | select(.tag_name | test("^build-[0-9a-f]{12}$")) | select(.published_at != null)
+				| select((.body // "") | (test("(^|\n)branch=") | not) or test("(^|\n)branch=main\r?(\n|$)"))]
 				| sort_by(.published_at) | last | .tag_name // empty')
 		[[ -n "$BUILD_TAG" ]] || { echo "No Console Build found on GitHub yet." >&2; exit 1; }
 	fi

@@ -1,10 +1,12 @@
-# Builds this Site for CWH3 Cloud on every push to main, and attaches the Build to a GitHub
-# release. The Console downloads it from there when you deploy. The Shared Server never compiles
-# anything. Copied from the cwh3cloud-rs Site template: keep the file name and the asset name.
+# Builds this Site for CWH3 Cloud on every push to the branches below, and attaches the Build to a
+# GitHub release that names the branch. The Console deploys a Site only from Builds of the Site's
+# own branch. The Shared Server never compiles anything. Copied from the cwh3cloud-rs Site
+# template: keep the file name and the asset name.
 name: Build
 
 on:
     push:
+        # Add every branch a Site deploys from, such as `staging`.
         branches: [main]
     workflow_dispatch:
 
@@ -76,6 +78,15 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   tag="build-${GITHUB_SHA::12}"
-                  gh release create "$tag" site-build.tar.gz site-build.tar.gz.sha256 \
-                      --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::12}" \
-                      --notes "Built from $GITHUB_SHA." --prerelease
+                  # The Console deploys a Site only from Builds whose notes name the Site's branch.
+                  line="branch=$GITHUB_REF_NAME"
+                  if notes=$(gh release view "$tag" --json body --jq .body 2>/dev/null); then
+                      # The same commit was already built from another branch: add this one.
+                      if ! grep -qxF "$line" <<<"$notes"; then
+                          gh release edit "$tag" --notes "$notes"$'\n'"$line"
+                      fi
+                  else
+                      gh release create "$tag" site-build.tar.gz site-build.tar.gz.sha256 \
+                          --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::12}" \
+                          --notes "Built from $GITHUB_SHA on $GITHUB_REF_NAME."$'\n\n'"$line" --prerelease
+                  fi

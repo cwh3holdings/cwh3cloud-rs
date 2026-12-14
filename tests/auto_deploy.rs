@@ -9,10 +9,15 @@ use serde_json::json;
 const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
 fn releases(tag: &str) -> client::FakeResponse {
+    releases_from(tag, "main")
+}
+
+fn releases_from(tag: &str, branch: &str) -> client::FakeResponse {
     let downloads = format!("https://github.com/example/demo/releases/download/{tag}");
     client::response().header("etag", &format!("\"{tag}\"")).json(json!([{
         "tag_name": tag,
         "published_at": "2026-12-12T09:00:00Z",
+        "body": format!("Built from {tag}.\n\nbranch={branch}\n"),
         "assets": [
             { "name": "site-build.tar.gz", "browser_download_url": format!("{downloads}/site-build.tar.gz") },
             { "name": "site-build.tar.gz.sha256", "browser_download_url": format!("{downloads}/site-build.tar.gz.sha256") },
@@ -70,6 +75,22 @@ async fn a_new_build_deploys_by_itself(_app: Application) -> laravel::Result<()>
     app::console::deploy_new_builds().await?;
     http.assert_sent(|request| request.header("if-none-match") == Some("\"build-bbbbbbbbbbbb\""));
     queue.assert_pushed_times::<RunDeployment>(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_build_from_another_branch_is_not_deployed(_app: Application) -> laravel::Result<()> {
+    let mut site = demo_site(true).await?;
+    laravel::model::update!(site { branch: "staging" }).await?;
+    let queue = queue::fake();
+    let _http = client::fake().with(
+        "api.github.com/repos/example/demo/releases*",
+        releases_from("build-bbbbbbbbbbbb", "main"),
+    );
+
+    app::console::deploy_new_builds().await?;
+    queue.assert_nothing_pushed();
 
     Ok(())
 }

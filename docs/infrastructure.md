@@ -44,7 +44,7 @@ Built so far (server side only): `cwh3-site-create`, `cwh3-site-deploy`, `cwh3-s
 Always created: Linux user, folders, systemd service, Postgres database and role, `.env` (with a fresh `APP_KEY` and `DATABASE_URL`), scoped IAM user, Domain (Route 53 record and Caddy entry). Domains can be added or removed later. Each one either serves the Site or redirects to its main Domain with a 308.
 
 ## Deploying
-- A Site's repo has the GitHub Actions workflow from this repo's Site template. On each push to its main branch it compiles the binary, builds the frontend, runs `cargo audit`, and attaches the Build to a GitHub release. ([ADR-0007](adr/0007-sites-are-built-in-github-actions.md))
+- A Site's repo has the GitHub Actions workflow from this repo's Site template. On each push to the branches it lists (`main` unless you add more) it compiles the binary, builds the frontend, runs `cargo audit`, and attaches the Build to a GitHub release whose notes name the branch. The Console deploys a Site only from Builds of the Site's own branch, by auto-deploy or the Deploy button. ([ADR-0007](adr/0007-sites-are-built-in-github-actions.md))
 - The Console reads repos and downloads Builds through a GitHub App. Press Deploy, or turn on auto-deploy so a finished Build deploys by itself.
 - A Deployment checks the Build (no `.env` or keys inside it, `APP_DEBUG` off), unpacks it into a new Release, runs `<binary> migrate --force` as the Site's user, switches `current`, restarts the Site's service and waits for `/up`. A failed step leaves the live Release running.
 - The last 5 Releases are kept. A Revert switches `current` back and restarts the service. Migrations are not undone.

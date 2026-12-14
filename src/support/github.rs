@@ -1,4 +1,8 @@
 //! Reads a Site's Builds from its GitHub releases. Public repositories need no token.
+//!
+//! The build workflow writes a `branch=<name>` line into each release's notes for every branch the
+//! commit was built from, and a Site only deploys Builds from its own branch. Releases from before
+//! those lines were built only from `main`, so a release without one counts as `main`.
 
 use laravel::cache;
 use laravel::http::client;
@@ -24,6 +28,8 @@ pub struct Build {
 struct Release {
     tag_name: String,
     published_at: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
     assets: Vec<Asset>,
 }
 
@@ -33,8 +39,8 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// The most recently published Build. GitHub doesn't list releases by date, so sort them.
-pub async fn latest_build(repository: &str, asset: &str) -> laravel::Result<Option<Build>> {
+/// The most recently published Build from `branch`. GitHub doesn't list releases by date, so sort them.
+pub async fn latest_build(repository: &str, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
     let releases: Vec<Release> = client::get(format!("https://api.github.com/repos/{repository}/releases"))
         .query([("per_page", "100")])
         .header("user-agent", "cwh3-console")
@@ -43,14 +49,15 @@ pub async fn latest_build(repository: &str, asset: &str) -> laravel::Result<Opti
         .ensure_successful()?
         .json()?;
 
-    Ok(newest(releases, asset))
+    Ok(newest(releases, asset, branch))
 }
 
-/// The most recently published Build, if the repository's releases changed since the last call.
+/// The most recently published Build from `branch`, if the repository's releases changed since the
+/// last call for that branch.
 /// GitHub doesn't count a `304 Not Modified` against the hourly limit for requests without a
 /// token, so this can run every minute.
-pub async fn new_build(repository: &str, asset: &str) -> laravel::Result<Option<Build>> {
-    let etag_key = etag_key(repository);
+pub async fn new_build(repository: &str, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
+    let etag_key = etag_key(repository, branch);
     let etag: Option<String> = cache::get(&etag_key).await?;
 
     let mut request = client::get(format!("https://api.github.com/repos/{repository}/releases"))
@@ -69,22 +76,34 @@ pub async fn new_build(repository: &str, asset: &str) -> laravel::Result<Option<
         cache::put(&etag_key, etag.to_owned(), 1.day()).await?;
     }
 
-    Ok(newest(response.json()?, asset))
+    Ok(newest(response.json()?, asset, branch))
 }
 
 /// Makes the next `new_build` read the releases again, for a Build that couldn't be handled yet.
-pub async fn check_again(repository: &str) -> laravel::Result<()> {
-    cache::forget(&etag_key(repository)).await?;
+pub async fn check_again(repository: &str, branch: &str) -> laravel::Result<()> {
+    cache::forget(&etag_key(repository, branch)).await?;
     Ok(())
 }
 
-fn etag_key(repository: &str) -> String {
-    format!("github:releases:{repository}:etag")
+fn etag_key(repository: &str, branch: &str) -> String {
+    format!("github:releases:{repository}:{branch}:etag")
 }
 
-fn newest(releases: Vec<Release>, asset_name: &str) -> Option<Build> {
+/// The branches a release was built from, from the `branch=` lines in its notes.
+fn branches(body: Option<&str>) -> Vec<&str> {
+    let branches: Vec<&str> = body
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("branch="))
+        .filter(|branch| !branch.is_empty())
+        .collect();
+    if branches.is_empty() { vec!["main"] } else { branches }
+}
+
+fn newest(releases: Vec<Release>, asset_name: &str, branch: &str) -> Option<Build> {
     releases
         .into_iter()
+        .filter(|release| branches(release.body.as_deref()).contains(&branch))
         .filter_map(|release| {
             let commit = release.tag_name.strip_prefix("build-")?;
             let is_build_tag = commit.len() == 12 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -122,6 +141,7 @@ mod tests {
         Release {
             tag_name: tag.to_owned(),
             published_at: Some(published_at.to_owned()),
+            body: None,
             assets: [BUILD_ASSET.to_owned(), format!("{BUILD_ASSET}.sha256")]
                 .into_iter()
                 .map(|name| Asset {
@@ -141,11 +161,53 @@ mod tests {
                 release("v1.0.0", "2026-12-12T10:00:00Z"),
             ],
             BUILD_ASSET,
+            "main",
         )
         .unwrap();
 
         assert_eq!(build.tag, "build-bbbbbbbbbbbb");
         assert_eq!(build.commit, "bbbbbbbbbbbb");
+    }
+
+    #[test]
+    fn only_picks_builds_from_the_sites_branch() {
+        let on = |tag: &str, at: &str, body: &str| Release {
+            body: Some(body.to_owned()),
+            ..release(tag, at)
+        };
+        let releases = || {
+            vec![
+                release("build-aaaaaaaaaaaa", "2026-12-12T07:00:00Z"),
+                on(
+                    "build-bbbbbbbbbbbb",
+                    "2026-12-12T08:00:00Z",
+                    "Built from b.\n\nbranch=main\n",
+                ),
+                on(
+                    "build-cccccccccccc",
+                    "2026-12-12T09:00:00Z",
+                    "Built from c.\n\nbranch=staging\n",
+                ),
+                on(
+                    "build-dddddddddddd",
+                    "2026-12-12T10:00:00Z",
+                    "branch=feature/new-home\nbranch=staging",
+                ),
+            ]
+        };
+
+        let tag = |branch: &str| newest(releases(), BUILD_ASSET, branch).map(|build| build.tag);
+        assert_eq!(tag("main").as_deref(), Some("build-bbbbbbbbbbbb"));
+        assert_eq!(tag("staging").as_deref(), Some("build-dddddddddddd"));
+        assert_eq!(tag("feature/new-home").as_deref(), Some("build-dddddddddddd"));
+        assert_eq!(tag("release"), None);
+    }
+
+    #[test]
+    fn a_release_without_branch_lines_counts_as_main() {
+        assert_eq!(branches(None), vec!["main"]);
+        assert_eq!(branches(Some("Built from abc.")), vec!["main"]);
+        assert_eq!(branches(Some("branch=main\r\nbranch=dev")), vec!["main", "dev"]);
     }
 
     #[test]
