@@ -6,6 +6,7 @@ use laravel::process;
 use laravel::validation::invalid;
 
 use crate::models::Site;
+use crate::support::route53::{self, Problem};
 use crate::support::shared_server;
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-domains";
@@ -54,6 +55,11 @@ pub async fn store(site: Site, session: Session, Valid(form): Valid<AddDomain>) 
         invalid!(domain => format!("A Site can have at most {} Domains.", Site::MAX_DOMAINS));
     }
 
+    let dns = match point_dns(&form.domain).await? {
+        Ok(note) => note,
+        Err(reason) => invalid!(domain => reason),
+    };
+
     let mut aliases = site.aliases.0.clone();
     let mut redirect_domains = site.redirect_domains.0.clone();
     if form.role == "serve" {
@@ -65,10 +71,11 @@ pub async fn store(site: Site, session: Session, Valid(form): Valid<AddDomain>) 
         invalid!(domain => format!("The Shared Server couldn't change the Domains. {reason}"));
     }
     save(site.clone(), aliases, redirect_domains).await?;
-    session.flash(
-        "status",
-        "Domain added. Caddy gets its HTTPS certificate once its DNS points here.".to_owned(),
-    );
+    let mut status = "Domain added. Caddy gets its HTTPS certificate once its DNS points here.".to_owned();
+    if let Some(note) = dns {
+        status = format!("{status} {note}");
+    }
+    session.flash("status", status);
 
     Ok(redirect!(show, &site))
 }
@@ -124,6 +131,16 @@ pub async fn owner(domain: &str) -> laravel::Result<Option<String>> {
         .into_iter()
         .find(|site| site.all_domains().any(|known| known == domain))
         .map(|site| site.name))
+}
+
+/// Points a new Domain at the Shared Server in Route 53, like a person would add its A record.
+/// `Err` holds why the Domain can't be used; `Ok` holds anything worth telling the person.
+pub(crate) async fn point_dns(domain: &str) -> laravel::Result<Result<Option<String>, String>> {
+    Ok(match route53::point_at_server(domain).await? {
+        Ok(outcome) => Ok(outcome.describe(domain)),
+        Err(Problem::InUse(reason)) => Err(reason),
+        Err(Problem::Failed(reason)) => Ok(Some(format!("{reason} Add {domain}'s A record yourself."))),
+    })
 }
 
 /// Sets the Site's extra Domains on the Shared Server. `Err` holds the script's reason.

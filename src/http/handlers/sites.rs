@@ -47,7 +47,7 @@ pub async fn create() -> Page {
     inertia::render("sites/Create", props! {})
 }
 
-pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
+pub async fn store(session: Session, Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
     if RESERVED_NAMES.contains(&form.name.as_str()) {
         invalid!(name => "That name is used by the Shared Server. Pick another one.");
     }
@@ -66,6 +66,11 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
         Err(_) => invalid!(repository => "GitHub couldn't be reached. Try again in a minute."),
     }
 
+    let dns = match super::domains::point_dns(&form.domain).await? {
+        Ok(note) => note,
+        Err(reason) => invalid!(domain => reason),
+    };
+
     let result = process::run(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-create", &form.name, &form.domain]).await?;
     let port = result.successful().then(|| parse_port(&result.output())).flatten();
     let Some(port) = port else {
@@ -82,6 +87,9 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
         port,
     })
     .await?;
+    if let Some(note) = dns {
+        session.flash("status", note);
+    }
 
     Ok(redirect!(show, &site))
 }

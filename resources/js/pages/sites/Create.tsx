@@ -8,7 +8,7 @@ export default function Create() {
     return (
         <AppLayout
             title="Create a Site"
-            description="Sets it up on the Shared Server (Linux user, database, HTTPS, .env). Then point its Domain's DNS at the server and deploy the branch."
+            description="Sets it up on the Shared Server (Linux user, database, HTTPS, .env). Its Domain gets an A record in Route 53 when the Console has an AWS key; otherwise point its DNS at the server yourself. Then deploy the branch."
         >
             <Form action="/sites" method="post" className="max-w-lg space-y-6">
                 {({ errors, processing }) => (

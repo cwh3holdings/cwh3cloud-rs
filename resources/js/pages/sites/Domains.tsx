@@ -168,7 +168,9 @@ export default function Domains({ site, server_ip }: Props) {
                     ) : (
                         "the same IP address as the Console's Domain"
                     )}
-                    . Caddy gets the HTTPS certificate once it resolves.
+                    . When the Console has an AWS key and a Route 53 hosted zone holds the Domain, the Console adds that
+                    record itself; it never changes a record that points somewhere else. Caddy gets the HTTPS
+                    certificate once it resolves.
                 </Text>
             </div>
         </AppLayout>
