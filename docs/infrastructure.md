@@ -14,7 +14,8 @@ The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../
 
 ## AWS access
 - Each Site has its own IAM user, scoped to its own Services and capped by a permissions boundary, with its key only in that Site's `.env`. ([ADR-0003](adr/0003-one-iam-user-per-site.md))
-- The Console has its own IAM user whose policies only let it create what Sites need (Route 53 A records, Site IAM users under the boundary, Site buckets, SES identities, CloudFront distributions).
+- The Console has its own IAM user whose policies only let it create what Sites need (Route 53 A records, Site IAM users under the boundary, Site buckets, SES identities, CloudFront distributions). Its key goes in the Console's own `.env` as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; without it the Console skips AWS.
+- Route 53 (built): when a Site is created or a Domain is added, the Console finds the public hosted zone with the longest name that holds the Domain and adds an A record (TTL 300) pointing at the Shared Server (`SHARED_SERVER_IP`, or whatever the Console's own domain resolves to). A Domain that already has an A, AAAA or CNAME record pointing somewhere else is refused. With no matching zone, or if Route 53 refuses, the Domain is still added and the Console says to add the record by hand. It never changes or deletes a record and never creates a hosted zone. Its policy needs only `route53:ListHostedZones`, `route53:ListResourceRecordSets` and `route53:ChangeResourceRecordSets` limited to `CREATE` of `A` records.
 
 ## Console
 - A Laravel Rust app in this repo, with an Inertia + React frontend (Laravel Rust's default; Livewire has no Rust version).

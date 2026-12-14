@@ -5,6 +5,7 @@ pub mod console_queue;
 pub mod cpu_history;
 pub mod github;
 pub mod postgres;
+pub mod route53;
 pub mod server_memory;
 pub mod server_updates;
 pub mod shared_server;

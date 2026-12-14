@@ -1,5 +1,6 @@
 //! Reads the Shared Server's health without root: /proc, systemd and df.
 
+use crate::config::services::SharedServer;
 use std::time::{Duration, Instant};
 
 use laravel::http::client;
@@ -73,8 +74,16 @@ pub async fn site_response_ms(port: i32) -> Option<u64> {
 }
 
 /// The Shared Server's public IPv4 address, found by looking up the Console's own domain, which
-/// already points at it. A Site's Domain needs an A record with this address.
+/// already points at it, unless `SHARED_SERVER_IP` says otherwise. A Site's Domain needs an A record with this address.
 pub async fn public_ipv4() -> Option<String> {
+    if let Some(ip) = laravel::config()
+        .section::<SharedServer>()
+        .ip
+        .clone()
+        .filter(|ip| !ip.is_empty())
+    {
+        return Some(ip);
+    }
     let url = &laravel::config().app.url;
     let host = url.split("://").nth(1)?.split(['/', ':']).next()?;
     tokio::net::lookup_host((host, 443))
