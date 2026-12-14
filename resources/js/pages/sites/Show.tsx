@@ -34,6 +34,8 @@ type Site = {
     live_commit: string | null;
     deployed_at: string | null;
     auto_deploy: boolean;
+    setup_status: Status | null;
+    setup_output: string;
 };
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -227,6 +229,27 @@ export default function Show({
                 </Button>
             }
         >
+            {site.setup_status && site.setup_status !== 'succeeded' && (
+                <div className={cn(panel, 'space-y-3')}>
+                    <div className="flex items-center gap-3">
+                        <Heading>Setup</Heading>
+                        <Badge variant={STATUS_COLORS[site.setup_status]}>{statusLabel(site.setup_status)}</Badge>
+                        {site.setup_status === 'failed' && (
+                            <Button
+                                size="sm"
+                                className="ms-auto"
+                                onClick={() => router.post(`/sites/${site.name}/setup`)}
+                            >
+                                Try again
+                            </Button>
+                        )}
+                    </div>
+                    <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">
+                        {site.setup_output || 'Waiting for the queue worker…'}
+                    </pre>
+                </div>
+            )}
+
             <div className="grid gap-4 md:grid-cols-2">
                 <div className={cn(panel, 'space-y-3')}>
                     <Heading>Domains</Heading>

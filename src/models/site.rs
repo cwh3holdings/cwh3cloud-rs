@@ -2,6 +2,16 @@ use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
+/// Where setting a Site up stands: DNS, `cwh3-site-create`, then its first Deployment.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+}
+
 /// A Laravel Rust app hosted on the Shared Server, with its own user, database and port.
 #[model(route_key = "name")]
 pub struct Site {
@@ -25,6 +35,12 @@ pub struct Site {
     pub live_release: Option<String>,
     pub live_commit: Option<String>,
     pub deployed_at: Option<Timestamp>,
+    /// Where setting the Site up stands. `None` for a Site set up before the Console tracked it,
+    /// and for the Console itself.
+    pub setup_status: Option<SetupStatus>,
+    /// What setting the Site up printed, newest line last.
+    #[default]
+    pub setup_output: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -41,6 +57,11 @@ impl Site {
         std::iter::once(self.domain.as_str())
             .chain(self.aliases.0.iter().map(String::as_str))
             .chain(self.redirect_domains.0.iter().map(String::as_str))
+    }
+
+    /// Whether the Site is waiting for, or in the middle of, being set up.
+    pub fn is_being_set_up(&self) -> bool {
+        matches!(self.setup_status, Some(SetupStatus::Queued | SetupStatus::Running))
     }
 
     /// Whether this is the Console itself, which bootstrap.sh installs and its own scripts deploy.
