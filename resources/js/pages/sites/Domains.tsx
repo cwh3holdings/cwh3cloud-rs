@@ -1,4 +1,5 @@
 import { router, useForm } from '@inertiajs/react';
+import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
 import { SectionHeader, Text, TextLink } from '@/components/typography';
@@ -13,14 +14,22 @@ import {
     AlertDialogTitle,
     AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 type Props = {
-    site: { name: string; domain: string; aliases: string[]; redirect_domains: string[] };
+    site: {
+        name: string;
+        domain: string;
+        aliases: string[];
+        redirect_domains: string[];
+        setup_status: 'queued' | 'running' | 'succeeded' | 'failed' | null;
+    };
     server_ip: string | null;
+    is_busy: boolean;
 };
 
 type Role = 'redirect' | 'serve';
@@ -33,11 +42,21 @@ function DomainLink({ domain }: { domain: string }) {
     );
 }
 
-function Remove({ site, domain, what }: { site: Props['site']; domain: string; what: string }) {
+function Remove({
+    site,
+    domain,
+    what,
+    disabled,
+}: {
+    site: Props['site'];
+    domain: string;
+    what: string;
+    disabled: boolean;
+}) {
     return (
         <AlertDialog>
             <AlertDialogTrigger asChild>
-                <Button variant="ghost" size="sm" className="ms-auto">
+                <Button variant="ghost" size="sm" className="ms-auto" disabled={disabled}>
                     Remove
                 </Button>
             </AlertDialogTrigger>
@@ -47,7 +66,8 @@ function Remove({ site, domain, what }: { site: Props['site']; domain: string; w
                         Stop {domain} {what}?
                     </AlertDialogTitle>
                     <AlertDialogDescription>
-                        Its DNS record stays at your DNS provider; delete it there if you no longer need it.
+                        Its DNS record stays where it is, in Route 53 or at your DNS provider; delete it there if you no
+                        longer need it.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -67,7 +87,15 @@ function Remove({ site, domain, what }: { site: Props['site']; domain: string; w
     );
 }
 
-export default function Domains({ site, server_ip }: Props) {
+export default function Domains({ site, server_ip, is_busy }: Props) {
+    useEffect(() => {
+        if (!is_busy) {
+            return;
+        }
+        const timer = window.setInterval(() => router.reload({ only: ['site', 'is_busy'] }), 3000);
+        return () => window.clearInterval(timer);
+    }, [is_busy]);
+
     const form = useForm<{ domain: string; role: Role }>({ domain: '', role: 'redirect' });
     const roles: { value: Role; label: string; description: string }[] = [
         {
@@ -85,11 +113,24 @@ export default function Domains({ site, server_ip }: Props) {
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
                     {
-                        ' · Adding a Domain makes Caddy answer on it and get it an HTTPS certificate. The Site is not deployed again.'
+                        ' · Adding a Domain points it at the Shared Server in Route 53 and gets it an HTTPS certificate. The Site is not deployed again.'
                     }
                 </>
             }
         >
+            {(site.setup_status === 'queued' || site.setup_status === 'running') && (
+                <Alert>
+                    <AlertTitle>Updating this Site's Domains. The Site page shows the progress.</AlertTitle>
+                </Alert>
+            )}
+            {site.setup_status === 'failed' && (
+                <Alert variant="destructive">
+                    <AlertTitle>
+                        The last change to the Domains failed. The Site page shows what went wrong and can try again.
+                    </AlertTitle>
+                </Alert>
+            )}
+
             <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
                 <div className="flex flex-wrap items-center gap-3 px-4 py-3">
                     <DomainLink domain={site.domain} />
@@ -99,14 +140,14 @@ export default function Domains({ site, server_ip }: Props) {
                     <div key={`serve-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
                         <DomainLink domain={domain} />
                         <Text>Serves this Site</Text>
-                        <Remove site={site} domain={domain} what="answering for this Site" />
+                        <Remove site={site} domain={domain} what="answering for this Site" disabled={is_busy} />
                     </div>
                 ))}
                 {site.redirect_domains.map((domain) => (
                     <div key={`redirect-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
                         <DomainLink domain={domain} />
                         <Text>Redirects to {site.domain}</Text>
-                        <Remove site={site} domain={domain} what="redirecting to this Site" />
+                        <Remove site={site} domain={domain} what="redirecting to this Site" disabled={is_busy} />
                     </div>
                 ))}
             </div>
@@ -154,7 +195,7 @@ export default function Domains({ site, server_ip }: Props) {
                         </label>
                     ))}
                 </fieldset>
-                <Button type="submit" disabled={form.processing}>
+                <Button type="submit" disabled={form.processing || is_busy}>
                     Add Domain
                 </Button>
             </form>
