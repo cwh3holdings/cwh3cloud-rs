@@ -9,13 +9,14 @@ import { Heading, SectionHeader, Text, TextLink, linkedPanel, panel } from '@/co
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { duration, shortSha, timeAgo } from '@/lib/time';
+import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
 
 type Site = {
     name: string;
     repository: string;
     branch: string;
-    domain: string;
-    response_ms: number | null;
+    domains: DomainStatus[];
+    setup_status: 'queued' | 'running' | 'succeeded' | 'failed' | null;
     live_commit: string | null;
     deployed_at: string | null;
     auto_deploy: boolean;
@@ -89,8 +90,28 @@ function ResourceCard({ label, usage, href }: { label: string; usage: Usage | nu
     );
 }
 
+/** One badge that sums up the Site: still being set up, down, partly down or up. */
+function summary(site: Site): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
+    if (site.setup_status === 'failed') {
+        return ['red', 'Setup failed'];
+    }
+    if (site.setup_status === 'queued' || site.setup_status === 'running') {
+        return ['blue', 'Setting up'];
+    }
+    if (site.domains.length === 0) {
+        return ['zinc', 'No Domains known'];
+    }
+    if (!site.domains.some((domain) => domain.up)) {
+        return ['red', 'Down'];
+    }
+    if (site.domains.some((domain) => !domain.up)) {
+        return ['amber', 'Partly down'];
+    }
+    return ['green', 'Up'];
+}
+
 function SiteCard({ site }: { site: Site }) {
-    const isUp = site.response_ms !== null;
+    const [variant, label] = summary(site);
     const sha = shortSha(site.live_commit);
 
     return (
@@ -107,24 +128,13 @@ function SiteCard({ site }: { site: Site }) {
                         {site.repository} · {site.branch}
                     </Text>
                 </div>
-                <Badge variant={isUp ? 'green' : 'red'}>{isUp ? 'Up' : 'Down'}</Badge>
+                <Badge variant={variant}>{label}</Badge>
             </div>
 
             <ul className="space-y-1">
-                <li className="flex items-center gap-2 text-sm">
-                    <span className={cn('size-2 shrink-0 rounded-full', isUp ? 'bg-green-500' : 'bg-red-500')} />
-                    <TextLink
-                        href={`https://${site.domain}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="relative z-10 truncate"
-                    >
-                        {site.domain}
-                    </TextLink>
-                    <Text className="ms-auto shrink-0 text-xs">
-                        {isUp ? `${site.response_ms} ms` : 'Not answering'}
-                    </Text>
-                </li>
+                {site.domains.map((status) => (
+                    <DomainStatusRow key={status.domain} status={status} linkClassName="relative z-10" />
+                ))}
             </ul>
 
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
