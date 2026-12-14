@@ -92,6 +92,7 @@ async fn a_build_that_fails_its_checksum_is_not_installed(app: Application) -> l
 
 #[laravel::test]
 async fn reverting_switches_back_to_an_earlier_release(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let site = create!(Site {
         name: "demo",

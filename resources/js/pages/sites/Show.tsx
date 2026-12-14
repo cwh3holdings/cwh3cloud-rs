@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
+import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
 import { cn } from '@/lib/utils';
 
 type Site = {
@@ -186,27 +187,25 @@ export default function Show({
     is_busy,
     server_ip,
     is_console,
-    response_ms,
+    domain_statuses,
 }: {
     site: Site;
     deployments: Deployment[];
     is_busy: boolean;
     server_ip: string | null;
     is_console: boolean;
-    response_ms: number | null;
+    domain_statuses: DomainStatus[];
 }) {
     useEffect(() => {
         if (!is_busy) {
             return;
         }
         const timer = window.setInterval(
-            () => router.reload({ only: ['site', 'deployments', 'is_busy', 'response_ms'] }),
+            () => router.reload({ only: ['site', 'deployments', 'is_busy', 'domain_statuses'] }),
             3000,
         );
         return () => window.clearInterval(timer);
     }, [is_busy]);
-
-    const isUp = response_ms !== null;
 
     return (
         <AppLayout
@@ -254,35 +253,8 @@ export default function Show({
                 <div className={cn(panel, 'space-y-3')}>
                     <Heading>Domains</Heading>
                     <ul className="space-y-1">
-                        <li className="flex items-center gap-2 text-sm">
-                            <span
-                                className={cn('size-2 shrink-0 rounded-full', isUp ? 'bg-green-500' : 'bg-red-500')}
-                            />
-                            <TextLink
-                                href={`https://${site.domain}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="truncate"
-                            >
-                                {site.domain}
-                            </TextLink>
-                            <Text className="ms-auto shrink-0 text-xs">
-                                {isUp ? `Up · ${response_ms} ms` : 'Not answering'}
-                            </Text>
-                        </li>
-                        {site.aliases.map((domain) => (
-                            <li key={domain} className="flex items-center gap-2 text-sm">
-                                <span className="size-2 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-600" />
-                                <TextLink
-                                    href={`https://${domain}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="truncate"
-                                >
-                                    {domain}
-                                </TextLink>
-                                <Text className="ms-auto shrink-0 text-xs">Serves this Site</Text>
-                            </li>
+                        {domain_statuses.map((status) => (
+                            <DomainStatusRow key={status.domain} status={status} />
                         ))}
                         {site.redirect_domains.map((domain) => (
                             <li key={domain} className="flex items-center gap-2 text-sm">
@@ -300,7 +272,7 @@ export default function Show({
                         ))}
                     </ul>
                     <Text className="text-xs">
-                        Checked with a request to /up on the Site, each time this page loads.
+                        Checked with a request to /up on each Domain over HTTPS, each time this page loads.
                     </Text>
                     {!is_console && (
                         <TextLink href={`/sites/${site.name}/domains`} className="block text-sm">

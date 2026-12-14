@@ -59,6 +59,13 @@ impl Site {
             .chain(self.redirect_domains.0.iter().map(String::as_str))
     }
 
+    /// The Domains that serve the Site: its main Domain and its aliases, not those that redirect.
+    pub fn served_domains(&self) -> Vec<String> {
+        std::iter::once(self.domain.clone())
+            .chain(self.aliases.0.iter().cloned())
+            .collect()
+    }
+
     /// Whether the Site is waiting for, or in the middle of, being set up.
     pub fn is_being_set_up(&self) -> bool {
         matches!(self.setup_status, Some(SetupStatus::Queued | SetupStatus::Running))

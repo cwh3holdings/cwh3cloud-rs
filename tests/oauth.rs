@@ -128,6 +128,7 @@ async fn only_claude_can_register(app: Application) -> laravel::Result<()> {
 
 #[laravel::test]
 async fn an_approved_app_reads_every_site_and_can_be_revoked(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
     let user = User::factory().with_two_factor(SECRET).create().await?;
     create!(Site {
         name: "demo",

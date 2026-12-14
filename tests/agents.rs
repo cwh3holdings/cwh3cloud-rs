@@ -118,6 +118,7 @@ async fn an_agent_connects_and_lists_the_read_only_tools(app: Application) -> la
 
 #[laravel::test]
 async fn tools_answer_about_the_tokens_site_only(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
     let demo = site("demo", 8101).await?;
     let other = site("other", 8102).await?;
     let (token, _) = AgentToken::issue(&demo, "Laptop").await?;

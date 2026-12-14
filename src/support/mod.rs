@@ -4,6 +4,7 @@ pub mod caddy;
 pub mod console_environment;
 pub mod console_queue;
 pub mod cpu_history;
+pub mod domain_check;
 pub mod github;
 pub mod postgres;
 pub mod route53;

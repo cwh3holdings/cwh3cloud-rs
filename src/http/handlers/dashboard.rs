@@ -1,7 +1,8 @@
 use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
-use crate::models::Site;
+use crate::models::{SetupStatus, Site};
+use crate::support::domain_check::{self, DomainStatus};
 use crate::support::shared_server;
 
 #[derive(Serialize)]
@@ -9,9 +10,9 @@ struct SiteSummary {
     name: String,
     repository: String,
     branch: String,
-    domain: String,
-    /// Milliseconds `/up` took on the Site's local port, or `None` when it didn't answer 200.
-    response_ms: Option<u64>,
+    /// Each Domain that serves the Site, checked over HTTPS.
+    domains: Vec<DomainStatus>,
+    setup_status: Option<SetupStatus>,
     live_commit: Option<String>,
     deployed_at: Option<laravel::time::Timestamp>,
     auto_deploy: bool,
@@ -19,15 +20,25 @@ struct SiteSummary {
 
 #[laravel::auth::page(home)]
 pub async fn show() -> laravel::Result<Page> {
-    let mut sites = Vec::new();
-    for mut site in Site::query().order_by(Site::name).get().await? {
+    let mut all = Site::query().order_by(Site::name).get().await?;
+    for site in &mut all {
         site.sync_console_release().await?;
+    }
+    let statuses = domain_check::check(all.iter().flat_map(Site::served_domains)).await;
+
+    let mut sites = Vec::new();
+    for site in all {
+        let domains = site
+            .served_domains()
+            .iter()
+            .filter_map(|domain| statuses.iter().find(|status| &status.domain == domain).cloned())
+            .collect();
         sites.push(SiteSummary {
-            response_ms: shared_server::site_response_ms(site.port).await,
+            domains,
+            setup_status: site.setup_status,
             name: site.name,
             repository: site.repository,
             branch: site.branch,
-            domain: site.domain,
             live_commit: site.live_commit,
             deployed_at: site.deployed_at,
             auto_deploy: site.auto_deploy,

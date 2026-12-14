@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
 use crate::models::{Deployment, Site};
-use crate::support::{caddy, shared_server, site_database, site_environment, site_logs};
+use crate::support::{caddy, domain_check, shared_server, site_database, site_environment, site_logs};
 
 /// What the server tells an agent when it connects.
 pub const INSTRUCTIONS: &str = "CWH3 Cloud hosts this Site: a Laravel Rust app on a shared Ubuntu \
@@ -79,7 +79,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up, and its page in the Console.",
+            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), and its page in the Console.",
             json!({}),
             &[],
         ),
@@ -266,6 +266,7 @@ fn number(arguments: &Value, key: &str, default: u64, max: u64) -> laravel::Resu
 
 async fn get_site(site: &Site) -> Value {
     let response_ms = shared_server::site_response_ms(site.port).await;
+    let over_https = domain_check::check(site.served_domains()).await;
 
     json!({
         "name": site.name,
@@ -281,6 +282,7 @@ async fn get_site(site: &Site) -> Value {
         "deployed_at": site.deployed_at,
         "answers_up": response_ms.is_some(),
         "response_ms": response_ms,
+        "domains_over_https": over_https,
         "console_url": format!("{}/sites/{}", laravel::config().app.url.trim_end_matches('/'), site.name),
     })
 }
