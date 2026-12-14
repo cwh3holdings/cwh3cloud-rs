@@ -1,13 +1,27 @@
-//! Reads a Site's Builds from its GitHub releases. Public repositories need no token.
+//! Reads a Site's Builds from its GitHub releases, through the Console's GitHub App.
+//!
+//! The App only needs to read repository contents, which includes releases. Each repository is
+//! read with a short-lived installation token limited to that one repository and to reading its
+//! contents, so the Console can deploy from private repositories too.
 //!
 //! The build workflow writes a `branch=<name>` line into each release's notes for every branch the
 //! commit was built from, and a Site only deploys Builds from its own branch. Releases from before
 //! those lines were built only from `main`, so a release without one counts as `main`.
 
-use laravel::cache;
-use laravel::http::client;
+use laravel::http::client::{self, PendingRequest};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
+use ring::rand::SystemRandom;
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use rustls_pki_types::PrivateKeyDer;
+use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
+use serde_json::json;
+
+use crate::config::services::GitHub;
+use crate::models::oauth::base64_url;
+
+const API_URL: &str = "https://api.github.com";
 
 /// The asset the Site template's build workflow attaches to each `build-<commit>` release.
 pub const BUILD_ASSET: &str = "site-build.tar.gz";
@@ -20,6 +34,7 @@ pub struct Build {
     pub tag: String,
     /// The 12-character commit the tag names.
     pub commit: String,
+    /// The API addresses of the Build's two assets, read with the installation token.
     pub archive_url: String,
     pub checksum_url: String,
 }
@@ -36,57 +51,209 @@ struct Release {
 #[derive(Deserialize)]
 struct Asset {
     name: String,
-    browser_download_url: String,
+    url: String,
 }
 
-/// The most recently published Build from `branch`. GitHub doesn't list releases by date, so sort them.
-pub async fn latest_build(repository: &str, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
-    let releases: Vec<Release> = client::get(format!("https://api.github.com/repos/{repository}/releases"))
-        .query([("per_page", "100")])
+/// Whether the GitHub App's client ID and private key are set in the Console's `.env`.
+pub fn is_configured() -> bool {
+    settings().is_some()
+}
+
+/// The secret GitHub signs each webhook delivery with, if one is set.
+pub fn webhook_secret() -> Option<String> {
+    laravel::config()
+        .section::<GitHub>()
+        .webhook_secret
+        .clone()
+        .filter(|secret| !secret.is_empty())
+}
+
+/// Whether the App is installed on the repository, so the Console can read it.
+pub async fn can_read(repository: &str) -> laravel::Result<bool> {
+    let response = as_app().await?.get(format!("/repos/{repository}/installation")).await?;
+    if response.status() == 404 {
+        return Ok(false);
+    }
+    response.ensure_successful()?;
+
+    Ok(true)
+}
+
+/// The page on GitHub where the App is installed or given more repositories.
+pub async fn install_url() -> laravel::Result<String> {
+    #[derive(Deserialize)]
+    struct App {
+        html_url: String,
+    }
+    let app: App = as_app().await?.get("/app").await?.ensure_successful()?.json()?;
+
+    Ok(format!("{}/installations/new", app.html_url))
+}
+
+/// A repository the App is installed on, read with an installation token.
+pub struct Repository {
+    name: String,
+    token: String,
+}
+
+impl Repository {
+    /// Swaps the App's token for one limited to this repository and to reading its contents.
+    pub async fn connect(name: &str) -> laravel::Result<Self> {
+        #[derive(Deserialize)]
+        struct Installation {
+            id: u64,
+        }
+        #[derive(Deserialize)]
+        struct AccessToken {
+            token: String,
+        }
+
+        let installation: Installation = as_app()
+            .await?
+            .get(format!("/repos/{name}/installation"))
+            .await?
+            .ensure_successful()?
+            .json()?;
+        let short_name = name.split_once('/').map_or(name, |(_, short_name)| short_name);
+        let access: AccessToken = as_app()
+            .await?
+            .post(format!("/app/installations/{}/access_tokens", installation.id))
+            .json(json!({
+                "repositories": [short_name],
+                "permissions": { "contents": "read" },
+            }))
+            .await?
+            .ensure_successful()?
+            .json()?;
+
+        Ok(Self {
+            name: name.to_owned(),
+            token: access.token,
+        })
+    }
+
+    /// The most recently published Build from `branch`. GitHub doesn't list releases by date, so
+    /// sort them.
+    pub async fn latest_build(&self, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
+        let releases: Vec<Release> = self
+            .client()
+            .get(format!("/repos/{}/releases", self.name))
+            .query([("per_page", "100")])
+            .await?
+            .ensure_successful()?
+            .json()?;
+
+        Ok(newest(releases, asset, branch))
+    }
+
+    /// The Build of `commit` from `branch`, once GitHub Actions has published it.
+    pub async fn build_of(&self, commit: &str, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
+        let Some(short) = commit.get(..12) else {
+            return Ok(None);
+        };
+        let response = self
+            .client()
+            .get(format!("/repos/{}/releases/tags/build-{short}", self.name))
+            .await?;
+        if response.status() == 404 {
+            return Ok(None);
+        }
+        let release: Release = response.ensure_successful()?.json()?;
+
+        Ok(newest(vec![release], asset, branch))
+    }
+
+    /// Downloads one of a Build's assets. GitHub answers with a redirect to a short-lived download
+    /// link on another host, which the HTTP client follows without sending the token there.
+    pub async fn download(&self, url: &str) -> laravel::Result<Vec<u8>> {
+        let response = client::get(url)
+            .token(&self.token)
+            .header("user-agent", "cwh3-console")
+            .header("accept", "application/octet-stream")
+            .timeout(5.minutes())
+            .await?
+            .ensure_successful()?;
+
+        Ok(response.bytes().to_vec())
+    }
+
+    fn client(&self) -> PendingRequest {
+        api().token(&self.token)
+    }
+}
+
+fn api() -> PendingRequest {
+    client::base_url(API_URL)
         .header("user-agent", "cwh3-console")
         .header("accept", "application/vnd.github+json")
-        .await?
-        .ensure_successful()?
-        .json()?;
-
-    Ok(newest(releases, asset, branch))
+        .timeout(30.seconds())
 }
 
-/// The most recently published Build from `branch`, if the repository's releases changed since the
-/// last call for that branch.
-/// GitHub doesn't count a `304 Not Modified` against the hourly limit for requests without a
-/// token, so this can run every minute.
-pub async fn new_build(repository: &str, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
-    let etag_key = etag_key(repository, branch);
-    let etag: Option<String> = cache::get(&etag_key).await?;
-
-    let mut request = client::get(format!("https://api.github.com/repos/{repository}/releases"))
-        .query([("per_page", "100")])
-        .header("user-agent", "cwh3-console")
-        .header("accept", "application/vnd.github+json");
-    if let Some(etag) = &etag {
-        request = request.header("if-none-match", etag);
-    }
-    let response = request.await?;
-    if response.status() == 304 {
-        return Ok(None);
-    }
-    let response = response.ensure_successful()?;
-    if let Some(etag) = response.header("etag") {
-        cache::put(&etag_key, etag.to_owned(), 1.day()).await?;
-    }
-
-    Ok(newest(response.json()?, asset, branch))
+/// An API client authenticated as the App itself.
+async fn as_app() -> laravel::Result<PendingRequest> {
+    Ok(api().token(&jwt().await?))
 }
 
-/// Makes the next `new_build` read the releases again, for a Build that couldn't be handled yet.
-pub async fn check_again(repository: &str, branch: &str) -> laravel::Result<()> {
-    cache::forget(&etag_key(repository, branch)).await?;
-    Ok(())
+struct Settings {
+    client_id: String,
+    private_key_path: String,
 }
 
-fn etag_key(repository: &str, branch: &str) -> String {
-    format!("github:releases:{repository}:{branch}:etag")
+fn settings() -> Option<Settings> {
+    let config = laravel::config();
+    let github = config.section::<GitHub>();
+    let filled = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
+
+    Some(Settings {
+        client_id: filled(&github.client_id)?,
+        private_key_path: filled(&github.private_key_path)?,
+    })
+}
+
+/// A JSON Web Token signed with the App's private key (RS256), valid for nine minutes. GitHub
+/// allows at most ten, and recommends backdating "issued at" by a minute in case the clocks differ.
+async fn jwt() -> laravel::Result<String> {
+    let settings = settings().ok_or_else(|| {
+        laravel::Error::msg(
+            "The GitHub App is not set up: GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_PATH must be set in .env.",
+        )
+    })?;
+    let unreadable = || {
+        laravel::Error::msg(format!(
+            "Can't read the GitHub App's private key at {}.",
+            settings.private_key_path
+        ))
+    };
+    let pem = tokio::fs::read(&settings.private_key_path)
+        .await
+        .map_err(|_| unreadable())?;
+    let key = match PrivateKeyDer::from_pem_slice(&pem).map_err(|_| unreadable())? {
+        PrivateKeyDer::Pkcs1(key) => RsaKeyPair::from_der(key.secret_pkcs1_der()),
+        PrivateKeyDer::Pkcs8(key) => RsaKeyPair::from_pkcs8(key.secret_pkcs8_der()),
+        _ => return Err(unreadable()),
+    }
+    .map_err(|_| unreadable())?;
+
+    let now = Timestamp::now().as_second();
+    let unsigned = format!(
+        "{}.{}",
+        base64_url(json!({ "typ": "JWT", "alg": "RS256" }).to_string().as_bytes()),
+        base64_url(
+            json!({ "iat": now - 60, "exp": now + 540, "iss": settings.client_id })
+                .to_string()
+                .as_bytes()
+        ),
+    );
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        unsigned.as_bytes(),
+        &mut signature,
+    )
+    .map_err(|_| laravel::Error::msg("Couldn't sign the GitHub App's token."))?;
+
+    Ok(format!("{unsigned}.{}", base64_url(&signature)))
 }
 
 /// The branches a release was built from, from the `branch=` lines in its notes.
@@ -113,7 +280,7 @@ fn newest(releases: Vec<Release>, asset_name: &str, branch: &str) -> Option<Buil
                     .assets
                     .iter()
                     .find(|asset| asset.name == name)
-                    .map(|asset| asset.browser_download_url.clone())
+                    .map(|asset| asset.url.clone())
             };
             let build = Build {
                 commit: commit.to_owned(),
@@ -145,7 +312,7 @@ mod tests {
             assets: [BUILD_ASSET.to_owned(), format!("{BUILD_ASSET}.sha256")]
                 .into_iter()
                 .map(|name| Asset {
-                    browser_download_url: format!("https://example.com/{tag}/{name}"),
+                    url: format!("https://example.com/{tag}/{name}"),
                     name,
                 })
                 .collect(),

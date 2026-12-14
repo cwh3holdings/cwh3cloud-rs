@@ -15,6 +15,7 @@ import {
     AlertDialogTitle,
     AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -48,6 +49,7 @@ type Deployment = {
     status: Status;
     build_tag: string | null;
     commit: string | null;
+    commit_message: string | null;
     release: string | null;
     output: string | null;
     created_at: string;
@@ -133,7 +135,11 @@ function DeploymentEntry({
                     <Badge variant={STATUS_COLORS[deployment.status]}>{statusLabel(deployment.status)}</Badge>
                 )}
                 <span className="font-mono text-sm">{shortSha(deployment.commit) ?? 'latest'}</span>
-                {deployment.build_tag && <Text className="truncate">{deployment.build_tag}</Text>}
+                {deployment.commit_message ? (
+                    <Text className="truncate">{deployment.commit_message.split('\n')[0]}</Text>
+                ) : (
+                    deployment.build_tag && <Text className="truncate">{deployment.build_tag}</Text>
+                )}
                 <span className="ms-auto flex items-center gap-3">
                     <Text>
                         {deployment.trigger === 'push' ? 'Push' : 'Manual'} · {timeAgo(deployment.created_at)}
@@ -188,6 +194,7 @@ export default function Show({
     server_ip,
     is_console,
     domain_statuses,
+    github_is_configured,
 }: {
     site: Site;
     deployments: Deployment[];
@@ -195,6 +202,7 @@ export default function Show({
     server_ip: string | null;
     is_console: boolean;
     domain_statuses: DomainStatus[];
+    github_is_configured: boolean;
 }) {
     useEffect(() => {
         if (!is_busy) {
@@ -223,11 +231,20 @@ export default function Show({
                 </>
             }
             actions={
-                <Button disabled={is_busy} onClick={() => router.post(`/sites/${site.name}/deployments`)}>
+                <Button
+                    disabled={is_busy || !github_is_configured}
+                    onClick={() => router.post(`/sites/${site.name}/deployments`)}
+                >
                     Deploy
                 </Button>
             }
         >
+            {!github_is_configured && (
+                <Alert>
+                    <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
+                </Alert>
+            )}
+
             {site.setup_status && site.setup_status !== 'succeeded' && (
                 <div className={cn(panel, 'space-y-3')}>
                     <div className="flex items-center gap-3">
@@ -378,7 +395,10 @@ export default function Show({
                     <Label htmlFor="auto-deploy" className="font-medium">
                         Deploy automatically when {site.branch} is pushed to
                     </Label>
-                    <Text className="text-xs">Each new Build deploys within a minute of GitHub publishing it.</Text>
+                    <Text className="text-xs">
+                        GitHub tells the Console about each push, and the Deployment starts once GitHub Actions
+                        publishes that commit's Build.
+                    </Text>
                 </div>
             </div>
 

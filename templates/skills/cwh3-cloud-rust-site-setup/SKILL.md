@@ -32,7 +32,7 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 
 1. Push the repo with the workflow and wait for the first Build to appear under the repo's releases.
 2. In the Console, create the Site with the repo and its main Domain. Point the Domain's DNS at the Shared Server.
-3. Press Deploy, or turn on auto-deploy so each finished Build deploys by itself.
+3. Install the Console's GitHub App on the repo, then press Deploy, or turn on auto-deploy so each push to the Site's branch deploys once its Build is published.
 
 ## When a Deployment fails
 

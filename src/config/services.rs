@@ -23,3 +23,15 @@ pub struct SharedServer {
     #[env("SHARED_SERVER_IP")]
     pub ip: Option<String>,
 }
+
+/// The Console's GitHub App, which reads Site repos' Builds and tells the Console about each push.
+/// Left empty, Sites can't be created or deployed.
+#[derive(Debug, Clone, Section)]
+pub struct GitHub {
+    #[env("GITHUB_APP_CLIENT_ID")]
+    pub client_id: Option<String>,
+    #[env("GITHUB_APP_PRIVATE_KEY_PATH")]
+    pub private_key_path: Option<String>,
+    #[env("GITHUB_WEBHOOK_SECRET")]
+    pub webhook_secret: Option<String>,
+}

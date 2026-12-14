@@ -1,4 +1,3 @@
-use laravel::http::client;
 use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
@@ -8,7 +7,7 @@ use serde::Serialize;
 
 use crate::jobs::SetUpSite;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site};
-use crate::support::{domain_check, shared_server};
+use crate::support::{domain_check, github, shared_server};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
 const RESERVED_NAMES: [&str; 10] = [
@@ -56,13 +55,20 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
         invalid!(domain => format!("{} already belongs to {owner}.", form.domain));
     }
 
-    // Until the GitHub App is connected, Builds can only be downloaded from public repositories.
-    let repository = client::get(format!("https://api.github.com/repos/{}", form.repository))
-        .header("user-agent", "cwh3-console")
-        .await;
-    match repository {
-        Ok(response) if response.status().is_success() => {}
-        Ok(_) => invalid!(repository => "GitHub can't find that repository. For now it must be public."),
+    // Checks that the GitHub App can read the repository, so the first Deployment won't fail on it.
+    if !github::is_configured() {
+        invalid!(repository => "The GitHub App is not set up yet, so the Console can't deploy from GitHub.");
+    }
+    match github::can_read(&form.repository).await {
+        Ok(true) => {}
+        Ok(false) => match github::install_url().await {
+            Ok(url) => invalid!(repository => format!(
+                "The Console's GitHub App can't see this repository yet. Give it access at {url}, then try again."
+            )),
+            Err(_) => {
+                invalid!(repository => "The Console's GitHub App can't see this repository yet. Give it access, then try again.")
+            }
+        },
         Err(_) => invalid!(repository => "GitHub couldn't be reached. Try again in a minute."),
     }
 
@@ -136,6 +142,7 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
             deployments => rows,
             is_busy,
             server_ip => shared_server::public_ipv4().await,
+            github_is_configured => github::is_configured(),
         },
     ))
 }
