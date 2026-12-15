@@ -33,6 +33,12 @@
             "Resource": "*"
         },
         {
+            "Sid": "MarkDistributionsAsThisConsolesAndReadThatMark",
+            "Effect": "Allow",
+            "Action": ["cloudfront:TagResource", "cloudfront:ListTagsForResource"],
+            "Resource": "*"
+        },
+        {
             "Sid": "LetTheCdnReadSiteBuckets",
             "Effect": "Allow",
             "Action": "s3:PutBucketPolicy",

@@ -644,8 +644,8 @@ Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and 
 in front of its bucket) when you ask on the Site's pages. It can only add A records, the DKIM
 and certificate records SES and ACM ask for and the CDN's alias records, never change or remove
 a CloudFront distribution, and only makes
-buckets and IAM users named for Sites, which it labels as its own and refuses to touch if
-another Console made them. To make the key, open AWS CloudShell and paste:
+buckets, IAM users and CloudFront distributions for Sites, which it labels as its own and
+refuses to touch if another Console made them. To make the key, open AWS CloudShell and paste:
 
 USER=$aws_user
 ACCOUNT=\$(aws sts get-caller-identity --query Account --output text)
