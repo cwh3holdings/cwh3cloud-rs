@@ -79,7 +79,7 @@ fn github_app_key() -> &'static str {
 
 /// The `X-Hub-Signature-256` header GitHub would send with `payload`, signed with the tests' secret.
 pub fn github_signature(payload: &[u8]) -> String {
-    use crate::support::route53::{hex, hmac};
+    use crate::support::aws::{hex, hmac};
 
     format!("sha256={}", hex(&hmac(GITHUB_WEBHOOK_SECRET.as_bytes(), payload)))
 }

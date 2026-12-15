@@ -12,8 +12,8 @@ use serde_json::json;
 
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site};
+use crate::support::aws::{hex, hmac};
 use crate::support::github;
-use crate::support::route53::{hex, hmac};
 
 #[derive(Deserialize)]
 struct Push {

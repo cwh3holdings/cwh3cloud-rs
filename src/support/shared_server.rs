@@ -195,13 +195,19 @@ pub async fn public_ipv4() -> Option<String> {
     {
         return Some(ip);
     }
-    let url = &laravel::config().app.url;
-    let host = url.split("://").nth(1)?.split(['/', ':']).next()?;
-    tokio::net::lookup_host((host, 443))
+    let host = console_domain()?;
+    tokio::net::lookup_host((host.as_str(), 443))
         .await
         .ok()?
         .find(|address| address.is_ipv4() && !address.ip().is_loopback())
         .map(|address| address.ip().to_string())
+}
+
+/// The Console's own domain, from `APP_URL`.
+pub fn console_domain() -> Option<String> {
+    let url = &laravel::config().app.url;
+    let host = url.split("://").nth(1)?.split(['/', ':']).next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 /// A systemd service's state ("active", "failed", "missing", ...) and, while

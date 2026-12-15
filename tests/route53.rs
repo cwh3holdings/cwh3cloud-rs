@@ -197,7 +197,7 @@ async fn a_refusal_from_aws_still_adds_the_domain(app: Application) -> laravel::
     assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
     assert!(
         site.setup_output
-            .contains("Route 53 refused the change: Not allowed Add shop.example.com's A record yourself.")
+            .contains("Route 53 refused the request: Not allowed Add shop.example.com's A record yourself.")
     );
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo redirect shop.example.com");
 
@@ -231,7 +231,7 @@ async fn a_record_that_cannot_be_confirmed_live_is_still_added(app: Application)
     let site = reload().await?;
     assert!(site.setup_output.contains(
         "Route 53 now points shop.example.com here. Route 53 couldn't say whether the record has spread \
-         (Route 53 refused the change: No GetChange). So the first HTTPS certificate request may fail; \
+         (Route 53 refused the request: No GetChange). So the first HTTPS certificate request may fail; \
          Caddy tries again by itself, waiting longer each time."
     ));
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo redirect shop.example.com");
