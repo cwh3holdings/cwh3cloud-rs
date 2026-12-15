@@ -24,7 +24,23 @@ pub struct ServerHealth {
     pub disk: Option<Usage>,
     pub load: Option<f64>,
     pub cpus: Option<usize>,
+    pub nightly_backup: Backup,
 }
+
+/// How the nightly database backup went last time, and when it runs next.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Backup {
+    /// succeeded, failed, skipped, running, never (not run yet) or unknown.
+    pub state: &'static str,
+    pub last_run: Option<Timestamp>,
+    pub next_run: Option<Timestamp>,
+}
+
+const BACKUP_SERVICE: &str = "cwh3-backup-databases.service";
+const BACKUP_TIMER: &str = "cwh3-backup-databases.timer";
+/// Written by cwh3-backup-databases when it finishes. Unlike systemd's record of the run,
+/// it survives a restart.
+const LAST_BACKUP: &str = "/var/lib/cwh3/last-backup";
 
 #[derive(Debug, Serialize)]
 pub struct ServiceHealth {
@@ -57,7 +73,98 @@ pub async fn health() -> ServerHealth {
         disk: disk_usage().await,
         load: read("/proc/loadavg").await.as_deref().and_then(parse_loadavg),
         cpus: std::thread::available_parallelism().ok().map(usize::from),
+        nightly_backup: backup().await,
     }
+}
+
+/// How the nightly backup went, from systemd's record of its service and timer and the
+/// result the backup script wrote.
+pub async fn backup() -> Backup {
+    let output = process::run([
+        "systemctl",
+        "show",
+        BACKUP_SERVICE,
+        BACKUP_TIMER,
+        "--property=LoadState,ActiveState,Result,ExecMainExitTimestamp,LastTriggerUSec,NextElapseUSecRealtime",
+        "--timestamp=unix",
+    ])
+    .await
+    .ok()
+    .filter(|result| result.successful())
+    .map(|result| result.output().to_string());
+    parse_backup(output.as_deref(), read(LAST_BACKUP).await.as_deref())
+}
+
+fn parse_backup(systemctl: Option<&str>, last_backup: Option<&str>) -> Backup {
+    let unknown = Backup {
+        state: "unknown",
+        last_run: None,
+        next_run: None,
+    };
+    // systemctl prints one block of properties per unit, in the order asked for.
+    let mut blocks = systemctl.unwrap_or_default().split("\n\n");
+    let (Some(service), Some(timer)) = (blocks.next(), blocks.next()) else {
+        return unknown;
+    };
+    let value = |block: &'static str, key: &str| -> Option<&str> {
+        let block = if block == "service" { service } else { timer };
+        block
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    let time = |block: &'static str, key: &str| {
+        value(block, key)
+            .and_then(|stamp| stamp.strip_prefix('@')?.parse().ok())
+            .and_then(|seconds: i64| Timestamp::from_second(seconds).ok())
+    };
+    if value("timer", "LoadState") != Some("loaded") {
+        return unknown;
+    }
+
+    let last_run = time("timer", "LastTriggerUSec");
+    let finished = time("service", "ExecMainExitTimestamp");
+    let recorded = last_backup.and_then(parse_last_backup);
+    let active = value("service", "ActiveState");
+
+    let state = if matches!(active, Some("activating" | "active")) {
+        "running"
+    } else if let Some((result, _)) = recorded {
+        result
+    } else if active == Some("failed")
+        || (finished.is_some() && value("service", "Result").is_some_and(|r| r != "success"))
+    {
+        "failed"
+    } else if finished.is_some() {
+        "succeeded"
+    } else if last_run.is_some() {
+        // The timer fired before the last restart, and systemd has forgotten how the run went.
+        "unknown"
+    } else {
+        "never"
+    };
+
+    Backup {
+        state,
+        last_run: last_run.or(recorded.and_then(|(_, at)| at)).or(finished),
+        next_run: time("timer", "NextElapseUSecRealtime"),
+    }
+}
+
+/// `result=` and `finished=` from the file the backup script writes.
+fn parse_last_backup(text: &str) -> Option<(&'static str, Option<Timestamp>)> {
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    let result = match value("result")? {
+        "succeeded" => "succeeded",
+        "failed" => "failed",
+        "skipped" => "skipped",
+        _ => return None,
+    };
+    Some((result, value("finished").and_then(|at| at.parse().ok())))
 }
 
 /// How a Site answers on its local port: `Some(milliseconds)` when `/up` returns 200.
@@ -229,6 +336,43 @@ mod tests {
         );
         let failed = parse_unit_status("ActiveState=failed\nActiveEnterTimestamp=@1797186942\n", Some(1)).unwrap();
         assert_eq!((failed.since, failed.memory), (None, None));
+    }
+
+    #[test]
+    fn the_nightly_backup_state_comes_from_systemd_and_the_recorded_result() {
+        let timer =
+            "LoadState=loaded\nActiveState=active\nLastTriggerUSec=@1797186942\nNextElapseUSecRealtime=@1797273342\n";
+        let ran = format!(
+            "LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainExitTimestamp=@1797187000\n\n{timer}"
+        );
+        let backup = parse_backup(Some(&ran), Some("finished=2026-12-15T03:00:00Z\nresult=failed\n"));
+        assert_eq!(backup.state, "failed");
+        assert_eq!(backup.last_run, Timestamp::from_second(1_797_186_942).ok());
+        assert_eq!(backup.next_run, Timestamp::from_second(1_797_273_342).ok());
+        assert_eq!(parse_backup(Some(&ran), None).state, "succeeded");
+
+        let running = format!("LoadState=loaded\nActiveState=activating\n\n{timer}");
+        assert_eq!(
+            parse_backup(Some(&running), Some("result=succeeded\n")).state,
+            "running"
+        );
+
+        let never =
+            "LoadState=loaded\nActiveState=inactive\nExecMainExitTimestamp=\n\nLoadState=loaded\nLastTriggerUSec=\n";
+        assert_eq!(parse_backup(Some(never), None).state, "never");
+        let forgotten = format!("LoadState=loaded\nActiveState=inactive\n\n{timer}");
+        assert_eq!(parse_backup(Some(&forgotten), None).state, "unknown");
+
+        let missing = "LoadState=not-found\n\nLoadState=not-found\n";
+        assert_eq!(parse_backup(Some(missing), Some("result=succeeded\n")).state, "unknown");
+        assert_eq!(parse_backup(None, None).state, "unknown");
+
+        let recorded = parse_backup(
+            Some(&forgotten.replace("LastTriggerUSec=@1797186942", "LastTriggerUSec=")),
+            Some("finished=2026-12-15T03:00:00Z\nresult=skipped\n"),
+        );
+        assert_eq!(recorded.state, "skipped");
+        assert_eq!(recorded.last_run, "2026-12-15T03:00:00Z".parse().ok());
     }
 
     #[test]

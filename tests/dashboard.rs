@@ -24,7 +24,8 @@ async fn the_dashboard_lists_sites_and_the_shared_server(app: Application) -> la
         .has_count("site_names", 2)
         .has("sites.0.domains")
         .has("server.services")
-        .has("server.restart_required");
+        .has("server.restart_required")
+        .has("server.nightly_backup.state");
 
     Ok(())
 }

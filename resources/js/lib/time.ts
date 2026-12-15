@@ -24,6 +24,12 @@ export function timeAgo(iso: string): string {
     return `${largestUnit(seconds)} ago`;
 }
 
+/** "in 5 hours", for a time still to come. */
+export function timeFromNow(iso: string): string {
+    const seconds = Math.max(1, Math.floor((new Date(iso).getTime() - Date.now()) / 1000));
+    return `in ${largestUnit(seconds)}`;
+}
+
 /** "3 days", for how long the Shared Server has been up. */
 export function duration(seconds: number): string {
     return largestUnit(seconds);
