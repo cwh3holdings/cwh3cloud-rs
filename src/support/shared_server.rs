@@ -204,6 +204,14 @@ pub async fn public_ipv4() -> Option<String> {
         .map(|address| address.ip().to_string())
 }
 
+/// The ssh command that logs into the Shared Server from the user's own computer, or `None`
+/// when its IP address is unknown.
+pub async fn login_command() -> Option<String> {
+    let ip = public_ipv4().await?;
+    let config = laravel::config().section::<SharedServer>().clone();
+    Some(format!("ssh -i {} {}@{ip}", config.ssh_key, config.ssh_user))
+}
+
 /// A systemd service's state ("active", "failed", "missing", ...) and, while
 /// it is active, when it started.
 #[derive(Debug, PartialEq, Serialize)]
