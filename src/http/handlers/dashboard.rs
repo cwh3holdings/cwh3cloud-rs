@@ -2,6 +2,7 @@ use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
 use crate::models::{SetupStatus, Site};
+use crate::support::console_update;
 use crate::support::domain_check::{self, DomainStatus};
 use crate::support::shared_server;
 
@@ -52,6 +53,8 @@ pub async fn show() -> laravel::Result<Page> {
             server => shared_server::health().await,
             login_command => shared_server::login_command().await,
             github_is_configured => crate::support::github::is_configured(),
+            // Lazy, so the once-a-minute refresh of the Sites and Server doesn't evaluate it.
+            console_update => inertia::lazy(async || console_update::available().await),
         },
     ))
 }

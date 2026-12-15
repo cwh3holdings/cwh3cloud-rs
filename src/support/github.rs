@@ -90,10 +90,11 @@ pub async fn install_url() -> laravel::Result<String> {
     Ok(format!("{}/installations/new", app.html_url))
 }
 
-/// A repository the App is installed on, read with an installation token.
+/// A repository the Console reads Builds from: through the App with an installation token, or,
+/// for a public repository, with no sign-in at all.
 pub struct Repository {
     name: String,
-    token: String,
+    token: Option<String>,
 }
 
 impl Repository {
@@ -128,8 +129,16 @@ impl Repository {
 
         Ok(Self {
             name: name.to_owned(),
-            token: access.token,
+            token: Some(access.token),
         })
+    }
+
+    /// A public repository, read with no App. GitHub allows 60 such requests an hour per server.
+    pub fn public(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            token: None,
+        }
     }
 
     /// The most recently published Build from `branch`. GitHub doesn't list releases by date, so
@@ -166,8 +175,11 @@ impl Repository {
     /// Downloads one of a Build's assets. GitHub answers with a redirect to a short-lived download
     /// link on another host, which the HTTP client follows without sending the token there.
     pub async fn download(&self, url: &str) -> laravel::Result<Vec<u8>> {
-        let response = client::get(url)
-            .token(&self.token)
+        let mut request = client::get(url);
+        if let Some(token) = &self.token {
+            request = request.token(token);
+        }
+        let response = request
             .header("user-agent", "cwh3-console")
             .header("accept", "application/octet-stream")
             .timeout(5.minutes())
@@ -178,7 +190,10 @@ impl Repository {
     }
 
     fn client(&self) -> PendingRequest {
-        api().token(&self.token)
+        match &self.token {
+            Some(token) => api().token(token),
+            None => api(),
+        }
     }
 }
 

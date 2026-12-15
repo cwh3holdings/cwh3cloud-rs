@@ -184,9 +184,13 @@ async fn find_build(
     } else {
         github::BUILD_ASSET
     };
-    let repository = github::Repository::connect(&site.repository)
-        .await
-        .map_err(|error| format!("Couldn't read {} through the GitHub App: {error}", site.repository))?;
+    let repository = if site.is_console() {
+        console_repository(&site.repository, log).await
+    } else {
+        github::Repository::connect(&site.repository)
+            .await
+            .map_err(|error| format!("Couldn't read {} through the GitHub App: {error}", site.repository))?
+    };
 
     if let Some(commit) = deployment.commit.as_deref() {
         log.line(format!(
@@ -217,6 +221,22 @@ async fn find_build(
         })?;
 
     Ok(Some((repository, build)))
+}
+
+/// The Console's own repository, through the GitHub App where it's installed there, otherwise
+/// read as a public repository. Its Builds are public, so the Console can update itself before an
+/// App exists, and on servers whose App belongs to an account that doesn't own the repository.
+async fn console_repository(name: &str, log: &mut Log) -> github::Repository {
+    if github::is_configured() {
+        match github::Repository::connect(name).await {
+            Ok(repository) => return repository,
+            Err(error) => log.line(format!(
+                "The GitHub App can't read {name} ({error}), so reading its public releases instead"
+            )),
+        }
+    }
+
+    github::Repository::public(name)
 }
 
 async fn deploy(

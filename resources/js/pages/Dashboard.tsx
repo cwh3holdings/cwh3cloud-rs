@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { FolderGit2, RotateCw } from 'lucide-react';
+import { ArrowUpCircle, FolderGit2, RotateCw } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { Callout } from '@/components/callout';
@@ -8,6 +8,7 @@ import { AppLayout } from '@/components/layouts';
 import { RestartServerButton } from '@/components/restart-server-button';
 import { Heading, SectionHeader, Text, TextLink, linkedPanel, panel } from '@/components/typography';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { duration, shortSha, timeAgo, timeFromNow } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
@@ -249,11 +250,14 @@ export default function Dashboard({
     server,
     login_command,
     github_is_configured,
+    console_update,
 }: {
     sites: Site[];
     server: Server;
     login_command: string | null;
     github_is_configured: boolean;
+    /** A newer Console Build than the live one, if GitHub has one. */
+    console_update: { build: string } | null;
 }) {
     useEffect(() => {
         const timer = window.setInterval(() => router.reload({ only: ['sites', 'server'] }), REFRESH_MS);
@@ -268,6 +272,23 @@ export default function Dashboard({
             description="How CWH3 Cloud's Sites and the Shared Server are doing. Refreshes every minute."
         >
             <div className="flex flex-col gap-10">
+                {console_update && (
+                    <Callout
+                        icon={<ArrowUpCircle />}
+                        heading={`A newer Console Build is ready: ${console_update.build}`}
+                    >
+                        <div className="flex flex-wrap items-center gap-3 pt-1">
+                            <Button size="sm" onClick={() => router.post('/sites/console/deployments')}>
+                                Update now
+                            </Button>
+                            <span>
+                                The Console restarts on the new Build, and switches back by itself if it doesn’t come
+                                up.
+                            </span>
+                        </div>
+                    </Callout>
+                )}
+
                 {!github_is_configured && (
                     <Callout
                         variant="warning"

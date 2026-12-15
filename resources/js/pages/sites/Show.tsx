@@ -238,14 +238,14 @@ export default function Show({
             }
             actions={
                 <Button
-                    disabled={is_busy || !github_is_configured}
+                    disabled={is_busy || !(github_is_configured || is_console)}
                     onClick={() => router.post(`/sites/${site.name}/deployments`)}
                 >
                     Deploy
                 </Button>
             }
         >
-            {!github_is_configured && (
+            {!github_is_configured && !is_console && (
                 <Alert>
                     <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
                     <AlertDescription>
