@@ -29,6 +29,15 @@ struct Existing {
     zone: &'static str,
     /// Whether another distribution, maybe in another account, already serves the domain.
     domain_taken: bool,
+    /// A distribution in this account that already serves the domain, and whose owner tag it has.
+    listed: Option<Owner>,
+}
+
+/// Whose owner tag a distribution in the account has.
+#[derive(Clone, Copy)]
+enum Owner {
+    ThisConsole,
+    Nobody,
 }
 
 fn error(status: u16, code: &str) -> client::FakeResponse {
@@ -73,6 +82,15 @@ fn aws(existing: Existing) -> client::HttpFake {
             if url.contains("/invalidation") {
                 return client::response().body("<Invalidation><Id>I123</Id><Status>InProgress</Status></Invalidation>");
             }
+            if url.contains("/tagging") {
+                let tags = match existing.listed {
+                    Some(Owner::ThisConsole) => {
+                        "<Tag><Key>cwh3-console</Key><Value>console.example.com</Value></Tag>"
+                    }
+                    _ => "<Tag><Key>team</Key><Value>marketing</Value></Tag>",
+                };
+                return client::response().body(format!("<Tags><Items>{tags}</Items></Tags>"));
+            }
             if is_post {
                 return if existing.domain_taken {
                     error(409, "CNAMEAlreadyExists")
@@ -90,6 +108,15 @@ fn aws(existing: Existing) -> client::HttpFake {
                 return client::response().body(format!(
                     "<Distribution><Id>E1</Id><ARN>arn:aws:cloudfront::111122223333:distribution/E1</ARN>\
                      <Status>Deployed</Status><DomainName>{DISTRIBUTION}</DomainName></Distribution>"
+                ));
+            }
+            if existing.listed.is_some() {
+                return client::response().body(format!(
+                    "<DistributionList><IsTruncated>false</IsTruncated><Items><DistributionSummary>\
+                     <Id>E9</Id><ARN>arn:aws:cloudfront::111122223333:distribution/E9</ARN>\
+                     <Status>Deployed</Status><DomainName>{DISTRIBUTION}</DomainName>\
+                     <Aliases><Items><CNAME>cdn.example.com</CNAME></Items></Aliases>\
+                     </DistributionSummary></Items></DistributionList>"
                 ));
             }
             client::response().body("<DistributionList><Items></Items></DistributionList>")
@@ -161,6 +188,7 @@ async fn the_cdn_gets_a_certificate_a_distribution_and_alias_records(app: Applic
     let http = aws(Existing {
         zone: "example.com",
         domain_taken: false,
+        listed: None,
     });
 
     let site = set_up(&app, "CDN.example.com").await?;
@@ -177,6 +205,12 @@ async fn the_cdn_gets_a_certificate_a_distribution_and_alias_records(app: Applic
     assert!(sent(&http, "<Name>_check.cdn.example.com.</Name><Type>CNAME</Type>"));
     assert!(sent(&http, "<OriginAccessControlId>OAC1</OriginAccessControlId>"));
     assert!(sent(&http, "<CNAME>cdn.example.com</CNAME>"));
+    http.assert_sent(|request| {
+        request.method() == "POST"
+            && request.url().to_string().contains("/distribution?WithTags")
+            && String::from_utf8_lossy(request.body())
+                .contains("<Tag><Key>cwh3-console</Key><Value>console.example.com</Value></Tag>")
+    });
     http.assert_sent(|request| {
         let body = String::from_utf8_lossy(request.body());
         request
@@ -214,6 +248,7 @@ async fn a_domain_outside_route53_stops_at_the_certificate_record(app: Applicati
     let http = aws(Existing {
         zone: "example.net",
         domain_taken: false,
+        listed: None,
     });
 
     let site = set_up(&app, "cdn.example.com").await?;
@@ -243,6 +278,7 @@ async fn a_domain_another_distribution_serves_stops_the_setup(app: Application) 
     let http = aws(Existing {
         zone: "example.com",
         domain_taken: true,
+        listed: None,
     });
 
     let site = set_up(&app, "cdn.example.com").await?;
@@ -259,6 +295,65 @@ async fn a_domain_another_distribution_serves_stops_the_setup(app: Application) 
             .any(|request| request.url().to_string().contains("s3.amazonaws.com"))
     );
     assert!(!sent(&http, "<AliasTarget>"));
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_distribution_this_console_made_is_used_again(app: Application) -> laravel::Result<()> {
+    site().await?;
+    let _processes = script();
+    let http = aws(Existing {
+        zone: "example.com",
+        domain_taken: false,
+        listed: Some(Owner::ThisConsole),
+    });
+
+    let site = set_up(&app, "cdn.example.com").await?;
+
+    assert_eq!(site.cdn_status, Some(SetupStatus::Succeeded), "{}", site.cdn_output);
+    assert_eq!(site.cdn_distribution_id.as_deref(), Some("E9"));
+    assert!(
+        !http.recorded().iter().any(|(request, _)| request.method() == "POST"
+            && request
+                .url()
+                .split('?')
+                .next()
+                .is_some_and(|path| path.ends_with("/distribution"))),
+        "made a second distribution"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_distribution_this_console_didnt_make_is_refused(app: Application) -> laravel::Result<()> {
+    site().await?;
+    let processes = script();
+    let http = aws(Existing {
+        zone: "example.com",
+        domain_taken: false,
+        listed: Some(Owner::Nobody),
+    });
+
+    let site = set_up(&app, "cdn.example.com").await?;
+
+    assert_eq!(site.cdn_status, Some(SetupStatus::Failed));
+    assert!(
+        site.cdn_output.contains("this Console didn't make it"),
+        "{}",
+        site.cdn_output
+    );
+    assert_eq!(site.cdn_distribution_id, None);
+    assert!(
+        !http.recorded().iter().any(|(request, _)| request
+            .url()
+            .to_string()
+            .contains(&format!("{BUCKET}.s3.amazonaws.com"))),
+        "gave the distribution access to the bucket"
+    );
+    assert!(!sent(&http, "<AliasTarget>"), "pointed the domain at it");
     processes.assert_nothing_ran();
 
     Ok(())
@@ -337,6 +432,7 @@ async fn the_page_shows_when_the_cdn_is_live_and_can_clear_its_cache(app: Applic
     let http = aws(Existing {
         zone: "example.com",
         domain_taken: false,
+        listed: None,
     });
     set_up(&app, "cdn.example.com").await?;
     let user = User::factory().with_two_factor("JBSWY3DPEHPK3PXQ").create().await?;

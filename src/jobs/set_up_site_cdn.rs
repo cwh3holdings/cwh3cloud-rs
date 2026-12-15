@@ -6,6 +6,7 @@ use laravel::queue::{Queueable, job};
 use crate::models::{SetupStatus, Site};
 use crate::support::aws::{Aws, Refusal};
 use crate::support::route53;
+use crate::support::shared_server::console_domain;
 use crate::support::site_cdn::{PUBLIC_FOLDER, SiteCdn};
 use crate::support::site_environment;
 
@@ -69,7 +70,16 @@ impl SetUpSiteCdn {
             return finish(&mut site, SetupStatus::Failed, "The CDN has no domain yet.").await;
         };
 
-        match set_up(&mut site, aws, &domain).await? {
+        let Some(console) = console_domain() else {
+            return finish(
+                &mut site,
+                SetupStatus::Failed,
+                "The Console's APP_URL has no domain, which the CDN needs to mark what it creates as its own.",
+            )
+            .await;
+        };
+
+        match set_up(&mut site, aws, &domain, &console).await? {
             Ok(Some(line)) => finish(&mut site, SetupStatus::Failed, &line).await,
             Ok(None) => {
                 let url = format!("https://{domain}");
@@ -105,7 +115,12 @@ impl SetUpSiteCdn {
 
 /// The steps that talk to AWS. `Ok(Some(line))` is a stop that a later run carries on from, such
 /// as a certificate record still to be added by hand.
-async fn set_up(site: &mut Site, aws: Aws, domain: &str) -> laravel::Result<Result<Option<String>, Refusal>> {
+async fn set_up(
+    site: &mut Site,
+    aws: Aws,
+    domain: &str,
+    console: &str,
+) -> laravel::Result<Result<Option<String>, Refusal>> {
     let cdn = SiteCdn::new(aws);
     let in_route53 = route53::holds(domain).await;
     let mut lines = Vec::new();
@@ -167,7 +182,7 @@ async fn set_up(site: &mut Site, aws: Aws, domain: &str) -> laravel::Result<Resu
     let steps = async {
         let control = cdn.origin_access_control(site, &mut lines).await?;
         let distribution = cdn
-            .distribution(site, domain, &certificate.arn, &control, &bucket, &mut lines)
+            .distribution(site, domain, &certificate.arn, &control, &bucket, console, &mut lines)
             .await?;
         Ok::<_, Refusal>(distribution)
     };

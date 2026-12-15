@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::models::Site;
 use crate::support::aws::{Aws, REGION, Refusal, Request, blocks, escape, first, hex, unescape};
+use crate::support::site_aws::OWNER_TAG;
 use crate::support::site_storage::SiteStorage;
 
 /// The folder in the Site's bucket that the CDN serves. The rest of the bucket stays private.
@@ -214,8 +215,11 @@ impl SiteCdn {
         Ok(id)
     }
 
-    /// Finds the Site's distribution, or creates it. A distribution that already serves the
-    /// domain is reused, such as one a failed run created before it could save it.
+    /// Finds the Site's distribution, or creates it tagged as this Console's. A distribution that
+    /// already serves the domain is reused only when this Console made it, such as one a failed
+    /// run created before it could save it. Any other is refused, so the Site never shows someone
+    /// else's files as its CDN, and never lets their distribution read its bucket.
+    #[allow(clippy::too_many_arguments)]
     pub async fn distribution(
         &self,
         site: &Site,
@@ -223,12 +227,25 @@ impl SiteCdn {
         certificate_arn: &str,
         origin_access_control: &str,
         bucket: &str,
+        console_domain: &str,
         log: &mut Vec<String>,
     ) -> Result<Distribution, Refusal> {
         if let Some(existing) = self
             .existing_distribution(domain, site.cdn_distribution_id.as_deref())
             .await?
         {
+            if self.owner(&existing.arn).await?.as_deref() != Some(console_domain) {
+                return Err(Refusal {
+                    code: Some("NotThisConsoles".to_owned()),
+                    message: format!(
+                        "The CloudFront distribution {} already serves {domain}, but this Console didn't make it (it has no \
+                         {OWNER_TAG} tag for {console_domain}), so nothing was changed and it wasn't given access to the \
+                         Site's bucket. Remove {domain} from that distribution in AWS if it is no longer used, or choose \
+                         another domain for the CDN.",
+                        existing.id
+                    ),
+                });
+            }
             log.push(format!(
                 "Using the CloudFront distribution {} that already serves {domain}.",
                 existing.id
@@ -239,8 +256,8 @@ impl SiteCdn {
         let body = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>"#,
-                r#"<DistributionConfig xmlns="http://cloudfront.amazonaws.com/doc/{version}/">"#,
-                "<CallerReference>{reference}</CallerReference>",
+                r#"<DistributionConfigWithTags xmlns="http://cloudfront.amazonaws.com/doc/{version}/">"#,
+                "<DistributionConfig><CallerReference>{reference}</CallerReference>",
                 "<Aliases><Quantity>1</Quantity><Items><CNAME>{domain}</CNAME></Items></Aliases>",
                 "<Origins><Quantity>1</Quantity><Items><Origin><Id>{origin}</Id>",
                 "<DomainName>{bucket}.s3.{region}.amazonaws.com</DomainName><OriginPath></OriginPath>",
@@ -260,6 +277,8 @@ impl SiteCdn {
                 "<SSLSupportMethod>sni-only</SSLSupportMethod><MinimumProtocolVersion>TLSv1.2_2021</MinimumProtocolVersion>",
                 "</ViewerCertificate><HttpVersion>http2and3</HttpVersion><IsIPV6Enabled>true</IsIPV6Enabled>",
                 "</DistributionConfig>",
+                "<Tags><Items><Tag><Key>{tag}</Key><Value>{console}</Value></Tag></Items></Tags>",
+                "</DistributionConfigWithTags>",
             ),
             version = VERSION,
             reference = escape(&format!(
@@ -276,9 +295,11 @@ impl SiteCdn {
             headers = RESPONSE_HEADERS_POLICY,
             site = escape(&site.name),
             certificate = escape(certificate_arn),
+            tag = OWNER_TAG,
+            console = escape(console_domain),
         );
         let response = match self
-            .cloudfront("POST", &format!("/{VERSION}/distribution"), &[], body)
+            .cloudfront("POST", &format!("/{VERSION}/distribution"), &[("WithTags", "")], body)
             .await
         {
             Ok(response) => response,
@@ -370,6 +391,19 @@ impl SiteCdn {
             .await
             .ok()?;
         first(before_config(&body), "Status").map(str::to_owned)
+    }
+
+    /// The domain in the distribution's owner tag, if it has one.
+    async fn owner(&self, arn: &str) -> Result<Option<String>, Refusal> {
+        let body = self
+            .cloudfront(
+                "GET",
+                &format!("/{VERSION}/tagging"),
+                &[("Resource", arn)],
+                String::new(),
+            )
+            .await?;
+        Ok(owner_tag(&body))
     }
 
     async fn existing_distribution(&self, domain: &str, known: Option<&str>) -> Result<Option<Distribution>, Refusal> {
@@ -529,6 +563,15 @@ fn parse_distribution(xml: &str) -> Option<Distribution> {
     parse_summary(before_config(xml))
 }
 
+/// The domain in a distribution's owner tag, from ListTagsForResource.
+fn owner_tag(xml: &str) -> Option<String> {
+    blocks(xml, "Tag")
+        .into_iter()
+        .find(|tag| first(tag, "Key") == Some(OWNER_TAG))
+        .and_then(|tag| first(tag, "Value"))
+        .map(unescape)
+}
+
 fn parse_summary(xml: &str) -> Option<Distribution> {
     let own = xml.split("<Origins>").next().unwrap_or(xml);
     Some(Distribution {
@@ -558,6 +601,14 @@ mod tests {
             statement["Condition"]["StringEquals"]["AWS:SourceArn"],
             "arn:aws:cloudfront::111122223333:distribution/E1"
         );
+    }
+
+    #[test]
+    fn the_owner_tag_is_read_from_the_distributions_tags() {
+        let tags = "<Tags><Items><Tag><Key>other</Key><Value>x</Value></Tag>\
+                    <Tag><Key>cwh3-console</Key><Value>console.example.com</Value></Tag></Items></Tags>";
+        assert_eq!(owner_tag(tags).as_deref(), Some("console.example.com"));
+        assert_eq!(owner_tag("<Tags><Items></Items></Tags>"), None);
     }
 
     #[test]
