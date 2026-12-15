@@ -14,6 +14,7 @@ pub mod server_updates;
 pub mod shared_server;
 pub mod site_access_log;
 pub mod site_aws;
+pub mod site_cdn;
 pub mod site_commands;
 pub mod site_database;
 pub mod site_email;

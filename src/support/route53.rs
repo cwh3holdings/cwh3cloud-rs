@@ -148,6 +148,60 @@ pub async fn add_cname(name: &str, value: &str) -> Result<String, String> {
     ))
 }
 
+/// Route 53's own hosted zone ID for every CloudFront distribution, which alias records name.
+/// See <https://docs.aws.amazon.com/Route53/latest/APIReference/API_AliasTarget.html>.
+const CLOUDFRONT_ZONE: &str = "Z2FDTNDATAQYW2";
+
+/// Points `name`, such as a Site's CDN domain, at a CloudFront distribution with alias A and AAAA
+/// records, unless they are already there. Returns what happened, for a setup log, or why the
+/// name can't be used: any other A, AAAA or CNAME record at it is left alone.
+pub async fn point_at_cloudfront(name: &str, distribution: &str) -> Result<String, String> {
+    let Some(aws) = Aws::from_config() else {
+        return Ok(format!(
+            "Add a CNAME record for {name} pointing at {distribution} where its DNS is kept."
+        ));
+    };
+    let route53 = Route53 { aws };
+    let Some((zone, zone_name)) = route53.hosted_zone_for(name).await? else {
+        return Ok(format!(
+            "{name} isn't in a Route 53 hosted zone, so add a CNAME record for it pointing at {distribution} where its DNS is kept."
+        ));
+    };
+    let target = fqdn(distribution);
+    let mut missing = vec!["A", "AAAA"];
+    for record in route53.records_named(&zone, name).await? {
+        if !matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME") {
+            continue;
+        }
+        let is_ours = record.kind != "CNAME" && record.values.len() == 1 && fqdn(&record.values[0]) == target;
+        if is_ours {
+            missing.retain(|kind| *kind != record.kind);
+            continue;
+        }
+        let points_at = if record.values.is_empty() {
+            "an alias".to_owned()
+        } else {
+            record.values.join(", ")
+        };
+        return Err(format!(
+            "{name} already has a {} record in Route 53 ({points_at}). Remove it in Route 53 first.",
+            record.kind
+        ));
+    }
+    if missing.is_empty() {
+        return Ok(format!("{name} already points at {distribution}."));
+    }
+    route53.create_aliases(&zone, name, &missing, distribution).await?;
+    Ok(format!(
+        "Added alias records for {name} → {distribution} in Route 53 ({zone_name})."
+    ))
+}
+
+/// Whether one of the account's public hosted zones holds `domain`. `false` without an AWS key.
+pub async fn holds(domain: &str) -> bool {
+    zone_name_for(domain).await.is_some()
+}
+
 /// A record set at one name, as Route 53 lists it.
 #[derive(Debug, PartialEq, Eq)]
 struct Record {
@@ -274,6 +328,40 @@ impl Route53 {
         first(&response, "Id")
             .map(|id| id.trim_start_matches("/change/").to_owned())
             .ok_or_else(|| "Route 53 didn't say which change it made.".to_owned())
+    }
+
+    /// Adds alias records of the given types pointing `name` at a CloudFront distribution.
+    async fn create_aliases(&self, zone: &str, name: &str, kinds: &[&str], distribution: &str) -> Result<(), String> {
+        let changes: String = kinds
+            .iter()
+            .map(|kind| {
+                format!(
+                    concat!(
+                        "<Change><Action>CREATE</Action><ResourceRecordSet><Name>{name}</Name><Type>{kind}</Type>",
+                        "<AliasTarget><HostedZoneId>{zone}</HostedZoneId><DNSName>{target}</DNSName>",
+                        "<EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>",
+                        "</ResourceRecordSet></Change>",
+                    ),
+                    name = fqdn(name),
+                    kind = kind,
+                    zone = CLOUDFRONT_ZONE,
+                    target = escape(&fqdn(distribution)),
+                )
+            })
+            .collect();
+        let body = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+                r#"<ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/{version}/">"#,
+                "<ChangeBatch><Comment>Added by the CWH3 Cloud Console</Comment><Changes>{changes}</Changes>",
+                "</ChangeBatch></ChangeResourceRecordSetsRequest>",
+            ),
+            version = VERSION,
+            changes = changes,
+        );
+        self.send("POST", &format!("/{VERSION}/hostedzone/{zone}/rrset"), &[], &body)
+            .await
+            .map(|_| ())
     }
 
     /// Asks Route 53 every few seconds whether the change is INSYNC. Returns why it couldn't be

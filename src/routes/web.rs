@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    agents, auto_deploy, commands, console_queue, dashboard, database, deployments, domains, email, environment,
+    agents, auto_deploy, cdn, commands, console_queue, dashboard, database, deployments, domains, email, environment,
     github_webhook, logs, oauth, queue, scheduler, server_caddy, server_cpu, server_memory, server_postgres,
     server_restart, server_updates, sites, skills, storage,
 };
@@ -87,6 +87,9 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/queue", queue::update);
             route.get("/sites/{site}/scheduler", scheduler::show);
             route.post("/sites/{site}/scheduler", scheduler::update);
+            route.get("/sites/{site}/cdn", cdn::show);
+            route.post("/sites/{site}/cdn", cdn::set_up);
+            route.post("/sites/{site}/cdn/clear-cache", cdn::clear_cache);
             route.get("/sites/{site}/email", email::show);
             route.post("/sites/{site}/email", email::set_up);
             route.get("/sites/{site}/storage", storage::show);

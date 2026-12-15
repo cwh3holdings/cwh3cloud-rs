@@ -181,7 +181,7 @@ impl SiteStorage {
         }
     }
 
-    async fn s3(
+    pub(crate) async fn s3(
         &self,
         bucket: &str,
         method: &'static str,

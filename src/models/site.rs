@@ -57,6 +57,19 @@ pub struct Site {
     /// What setting up the Email Service printed, newest line last.
     #[default]
     pub email_output: String,
+    /// The domain the Site's public files are served from through CloudFront, such as
+    /// cdn.example.com, once its CDN Service has been set up.
+    pub cdn_domain: Option<String>,
+    /// The domain's free HTTPS certificate in AWS Certificate Manager.
+    pub cdn_certificate_arn: Option<String>,
+    pub cdn_distribution_id: Option<String>,
+    /// The distribution's own name, such as d111111abcdef8.cloudfront.net.
+    pub cdn_distribution_domain: Option<String>,
+    /// Where setting up the CDN Service stands. `None` until it is set up.
+    pub cdn_status: Option<SetupStatus>,
+    /// What setting up the CDN Service printed, newest line last.
+    #[default]
+    pub cdn_output: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -97,6 +110,11 @@ impl Site {
         matches!(self.email_status, Some(SetupStatus::Queued | SetupStatus::Running))
     }
 
+    /// Whether the CDN Service is waiting for, or in the middle of, being set up.
+    pub fn is_setting_up_cdn(&self) -> bool {
+        matches!(self.cdn_status, Some(SetupStatus::Queued | SetupStatus::Running))
+    }
+
     /// Whether the Site's AWS Services (Storage, Email) may be set up: once the Site itself is
     /// set up, and never for the Console, whose `.env` holds its own AWS key.
     pub fn can_use_aws_services(&self) -> bool {
@@ -112,6 +130,14 @@ impl Site {
     /// from.
     pub fn can_use_email(&self) -> bool {
         self.can_use_aws_services() && !self.domain.is_empty()
+    }
+
+    /// Whether the CDN Service may be set up: once Storage is, since the CDN serves files from
+    /// the Site's bucket.
+    pub fn can_use_cdn(&self) -> bool {
+        self.can_use_storage()
+            && self.storage_status == Some(SetupStatus::Succeeded)
+            && self.storage_bucket.as_deref().is_some_and(|bucket| !bucket.is_empty())
     }
 
     /// Whether a setup, Deployment or Revert is waiting or running, so the Site's Domains can't
