@@ -634,6 +634,10 @@ guide_github_app() {
 guide_aws_key() {
 	[[ -n "$(env_value AWS_ACCESS_KEY_ID)" ]] && return 0
 	log "Giving the Console an AWS key (optional)"
+	# Named after the Console's domain, so two Consoles in one AWS account never share a user or
+	# change each other's policies. IAM user names stop at 64 characters.
+	local aws_user="cwh3-console-$CONSOLE_DOMAIN"
+	aws_user="${aws_user:0:64}"
 	cat <<STEPS
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
 Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and CDN (CloudFront
@@ -643,7 +647,7 @@ a CloudFront distribution, and only makes
 buckets and IAM users named for Sites, which it labels as its own and refuses to touch if
 another Console made them. To make the key, open AWS CloudShell and paste:
 
-USER=cwh3-console
+USER=$aws_user
 ACCOUNT=\$(aws sts get-caller-identity --query Account --output text)
 aws iam create-user --user-name "\$USER"
 cat > route53.json <<'JSON'
@@ -661,13 +665,22 @@ JSON
 cat > site-boundary.json <<'JSON'
 $(cat "$release/server/iam/site-boundary.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
-sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" storage.json email.json cdn.json site-boundary.json
+sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" route53.json storage.json email.json cdn.json site-boundary.json
 aws iam get-policy --policy-arn "arn:aws:iam::\$ACCOUNT:policy/cwh3-site-boundary" >/dev/null 2>&1 \\
   || aws iam create-policy --policy-name cwh3-site-boundary --policy-document file://site-boundary.json
-aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-route53 --policy-document file://route53.json
-aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-storage --policy-document file://storage.json
-aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-email --policy-document file://email.json
-aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-cdn --policy-document file://cdn.json
+for name in route53 storage email cdn; do
+  ARN="arn:aws:iam::\$ACCOUNT:policy/\$USER-\$name"
+  if aws iam get-policy --policy-arn "\$ARN" >/dev/null 2>&1; then
+    for old in \$(aws iam list-policy-versions --policy-arn "\$ARN" --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
+      aws iam delete-policy-version --policy-arn "\$ARN" --version-id "\$old"
+    done
+    aws iam create-policy-version --policy-arn "\$ARN" --policy-document "file://\$name.json" --set-as-default >/dev/null
+  else
+    aws iam create-policy --policy-name "\$USER-\$name" --policy-document "file://\$name.json" >/dev/null
+  fi
+  aws iam attach-user-policy --user-name "\$USER" --policy-arn "\$ARN"
+  aws iam delete-user-policy --user-name "\$USER" --policy-name "cwh3-console-\$name" 2>/dev/null
+done
 aws iam create-access-key --user-name "\$USER"
 
 The last command prints AccessKeyId and SecretAccessKey. You can also add them later on the
