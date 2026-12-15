@@ -7,7 +7,7 @@ use crate::http::handlers::settings::{appearance, password, profile, recovery_co
 use crate::http::handlers::{
     agents, auto_deploy, commands, console_queue, dashboard, database, deployments, domains, environment,
     github_webhook, logs, oauth, queue, scheduler, server_caddy, server_cpu, server_memory, server_postgres,
-    server_restart, server_updates, sites, skills,
+    server_restart, server_updates, sites, skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -87,6 +87,8 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/queue", queue::update);
             route.get("/sites/{site}/scheduler", scheduler::show);
             route.post("/sites/{site}/scheduler", scheduler::update);
+            route.get("/sites/{site}/storage", storage::show);
+            route.post("/sites/{site}/storage", storage::set_up);
 
             // Shows the Site's secrets, so it asks for the password again (every 3 hours at most).
             route.middleware(require_password_confirmation).group(|route| {

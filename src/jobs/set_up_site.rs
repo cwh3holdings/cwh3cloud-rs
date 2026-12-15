@@ -99,6 +99,11 @@ impl SetUpSite {
             .await;
         }
 
+        // A bucket's CORS rule lists the Site's Domains, so it follows them.
+        if let Some(line) = crate::jobs::set_up_site_storage::follow_domains(&site).await? {
+            log(&mut site, &line).await?;
+        }
+
         let has_deployments = Deployment::query()
             .filter(Deployment::site_id.eq(site.id))
             .exists()

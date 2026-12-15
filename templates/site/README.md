@@ -9,6 +9,7 @@ The app needs:
 - A `/up` route that returns 200. The Laravel Rust starter has one. A Deployment waits for it before it goes live.
 - Migrations that run with `./app migrate --force`.
 - No `.env` in the repo. CWH3 Cloud writes the Site's `.env` on the server, with `APP_KEY`, `SERVER_PORT` and `DATABASE_URL`.
+- For Storage, the `s3` feature of `laravel-rust` (`cargo add laravel-rust --features s3`). Setting up Storage in the Console writes `FILESYSTEM_DISK=s3`, `AWS_BUCKET` and the Site's own AWS key into its `.env`; use `storage::temporary_url` and `storage::temporary_upload_url` so files go straight between the browser and the bucket.
 
 A Build is a `.tar.gz` holding `app` (the binary), `public/`, `resources/views/` and `build.json`. The Shared Server refuses a Build with symlinks, `.env` files or keys in it.
 

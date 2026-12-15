@@ -41,6 +41,13 @@ pub struct Site {
     /// What setting the Site up printed, newest line last.
     #[default]
     pub setup_output: String,
+    /// The Site's own S3 bucket, once its Storage Service has been set up.
+    pub storage_bucket: Option<String>,
+    /// Where setting up the Storage Service stands. `None` until it is set up.
+    pub storage_status: Option<SetupStatus>,
+    /// What setting up the Storage Service printed, newest line last.
+    #[default]
+    pub storage_output: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -69,6 +76,17 @@ impl Site {
     /// Whether the Site is waiting for, or in the middle of, being set up.
     pub fn is_being_set_up(&self) -> bool {
         matches!(self.setup_status, Some(SetupStatus::Queued | SetupStatus::Running))
+    }
+
+    /// Whether the Storage Service is waiting for, or in the middle of, being set up.
+    pub fn is_setting_up_storage(&self) -> bool {
+        matches!(self.storage_status, Some(SetupStatus::Queued | SetupStatus::Running))
+    }
+
+    /// Whether the Storage Service may be set up: once the Site itself is set up, and never for
+    /// the Console, whose `.env` holds its own AWS key.
+    pub fn can_use_storage(&self) -> bool {
+        !self.is_console() && self.setup_status == Some(SetupStatus::Succeeded)
     }
 
     /// Whether a setup, Deployment or Revert is waiting or running, so the Site's Domains can't

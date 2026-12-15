@@ -23,6 +23,7 @@ pub mod server_updates;
 pub mod settings;
 pub mod sites;
 pub mod skills;
+pub mod storage;
 
 /// What a server script said: its last line of output when it worked, or the
 /// fallback and its last line of errors when it didn't.

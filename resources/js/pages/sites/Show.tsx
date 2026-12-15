@@ -38,6 +38,8 @@ type Site = {
     auto_deploy: boolean;
     setup_status: Status | null;
     setup_output: string;
+    storage_bucket: string | null;
+    storage_status: Status | null;
 };
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -354,6 +356,23 @@ export default function Show({
                     >
                         <Heading>Scheduler</Heading>
                         <Text>Runs the Site's scheduled tasks when they're due.</Text>
+                    </Link>
+                )}
+
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/storage`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>Storage</Heading>
+                        <Text>
+                            {site.storage_status === 'succeeded'
+                                ? `Its files are kept in the S3 bucket ${site.storage_bucket}.`
+                                : 'A private Amazon S3 bucket for files, such as uploads.'}
+                        </Text>
+                        <Text className="ms-auto">
+                            {site.storage_status === null ? 'Set up storage →' : 'See storage →'}
+                        </Text>
                     </Link>
                 )}
 

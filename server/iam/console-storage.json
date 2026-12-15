@@ -1,0 +1,47 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "MakeAndCheckSiteBuckets",
+            "Effect": "Allow",
+            "Action": [
+                "s3:CreateBucket",
+                "s3:GetBucketTagging",
+                "s3:PutBucketTagging",
+                "s3:PutBucketPublicAccessBlock",
+                "s3:PutLifecycleConfiguration",
+                "s3:PutBucketCORS"
+            ],
+            "Resource": "arn:aws:s3:::cwh3cloud-*-ACCOUNT_ID"
+        },
+        {
+            "Sid": "NeverTouchBackups",
+            "Effect": "Deny",
+            "Action": "s3:*",
+            "Resource": ["arn:aws:s3:::cwh3cloud-backups-*", "arn:aws:s3:::cwh3cloud-backups-*/*"]
+        },
+        {
+            "Sid": "MakeSiteUsersOnlyUnderTheBoundary",
+            "Effect": "Allow",
+            "Action": ["iam:CreateUser", "iam:PutUserPolicy"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*",
+            "Condition": {
+                "StringEquals": {
+                    "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/cwh3-site-boundary"
+                }
+            }
+        },
+        {
+            "Sid": "LabelAndCheckSiteUsers",
+            "Effect": "Allow",
+            "Action": ["iam:TagUser", "iam:ListUserTags"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*"
+        },
+        {
+            "Sid": "ReplaceSiteUserKeys",
+            "Effect": "Allow",
+            "Action": ["iam:ListAccessKeys", "iam:CreateAccessKey", "iam:DeleteAccessKey"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*"
+        }
+    ]
+}
