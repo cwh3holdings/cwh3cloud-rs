@@ -16,12 +16,17 @@ pub struct Aws {
     pub secret: Option<String>,
 }
 
-/// The Shared Server's public IPv4 address. Left empty, the Console uses whatever its own
-/// domain resolves to.
+/// How to reach the Shared Server. Left empty, the IP address is whatever the Console's own
+/// domain resolves to. The SSH user and key are only shown on the dashboard, in the command
+/// that logs into the server; the Console itself never uses them.
 #[derive(Debug, Clone, Section)]
 pub struct SharedServer {
     #[env("SHARED_SERVER_IP")]
     pub ip: Option<String>,
+    #[env("SHARED_SERVER_SSH_USER", default = "ubuntu")]
+    pub ssh_user: String,
+    #[env("SHARED_SERVER_SSH_KEY", default = "~/.ssh/cwh3cloud.pem")]
+    pub ssh_key: String,
 }
 
 /// The Console's GitHub App, which reads Site repos' Builds and tells the Console about each push.

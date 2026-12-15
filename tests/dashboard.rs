@@ -25,7 +25,8 @@ async fn the_dashboard_lists_sites_and_the_shared_server(app: Application) -> la
         .has("sites.0.domains")
         .has("server.services")
         .has("server.restart_required")
-        .has("server.nightly_backup.state");
+        .has("server.nightly_backup.state")
+        .has("login_command");
 
     Ok(())
 }
@@ -113,6 +114,26 @@ async fn the_appearance_settings_page_opens(app: Application) -> laravel::Result
         .assert_ok()
         .assert_inertia()
         .component("settings/Appearance");
+
+    Ok(())
+}
+
+fn app_with_server_login() -> Application {
+    app::testing::configure()
+        .with_envs([("SHARED_SERVER_IP", "192.0.2.10"), ("SHARED_SERVER_SSH_USER", "admin")])
+        .create()
+}
+
+#[laravel::test(app = app_with_server_login)]
+async fn the_dashboard_shows_how_to_log_into_the_shared_server(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("login_command", "ssh -i ~/.ssh/cwh3cloud.pem admin@192.0.2.10");
 
     Ok(())
 }
