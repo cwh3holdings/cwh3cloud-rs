@@ -8,7 +8,7 @@ import { RestartServerButton } from '@/components/restart-server-button';
 import { Heading, SectionHeader, Text, TextLink, linkedPanel, panel } from '@/components/typography';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { duration, shortSha, timeAgo } from '@/lib/time';
+import { duration, shortSha, timeAgo, timeFromNow } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
 
 type Site = {
@@ -32,6 +32,22 @@ type Server = {
     disk: Usage | null;
     load: number | null;
     cpus: number | null;
+    nightly_backup: Backup;
+};
+
+type Backup = {
+    state: 'succeeded' | 'failed' | 'skipped' | 'running' | 'never' | 'unknown';
+    last_run: string | null;
+    next_run: string | null;
+};
+
+const BACKUP_BADGES: Record<Backup['state'], [variant: 'green' | 'red' | 'amber' | 'blue' | 'zinc', label: string]> = {
+    succeeded: ['green', 'Succeeded'],
+    failed: ['red', 'Failed'],
+    skipped: ['amber', 'Skipped'],
+    running: ['blue', 'Running'],
+    never: ['zinc', 'Not run yet'],
+    unknown: ['zinc', 'Result unknown'],
 };
 
 const REFRESH_MS = 60_000;
@@ -86,6 +102,28 @@ function ResourceCard({ label, usage, href }: { label: string; usage: Usage | nu
             <Text>
                 {bytes(usage.used_bytes)} of {bytes(usage.total_bytes)}
             </Text>
+        </div>
+    );
+}
+
+function BackupCard({ backup }: { backup: Backup }) {
+    const [variant, label] = BACKUP_BADGES[backup.state];
+
+    return (
+        <div className={cn(panel, 'space-y-2')}>
+            <div className="flex items-center justify-between gap-2">
+                <Heading>Database backups</Heading>
+                <Badge variant={variant}>{label}</Badge>
+            </div>
+            <Text>
+                {backup.last_run ? `Last run ${timeAgo(backup.last_run)}` : "Nightly backup of every Site's database"}
+            </Text>
+            {backup.next_run && <Text>Next run {timeFromNow(backup.next_run)}</Text>}
+            {backup.state === 'unknown' && backup.last_run && (
+                <Text className="text-xs">
+                    It ran before the server last restarted, and its result wasn't kept. The next run will show it.
+                </Text>
+            )}
         </div>
     );
 }
@@ -264,6 +302,7 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
                                 </Text>
                             </div>
                         )}
+                        <BackupCard backup={server.nightly_backup} />
                     </div>
                 </section>
             </div>
