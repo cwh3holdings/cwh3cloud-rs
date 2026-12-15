@@ -528,7 +528,10 @@ $CONSOLE_DOMAIN {
 	reverse_proxy 127.0.0.1:$CONSOLE_PORT
 }
 EOF
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+# Checked as the caddy user, so the Sites' access logs in /var/log/caddy that
+# checking opens stay writable by Caddy.
+install -d -o caddy -g caddy -m 755 /var/log/caddy
+runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
 systemctl enable caddy >/dev/null
 systemctl reload-or-restart caddy
 

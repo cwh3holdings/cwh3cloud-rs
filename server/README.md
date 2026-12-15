@@ -51,6 +51,7 @@ The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu`
 /opt/cwh3/bin/cwh3-site-*         root scripts the Console may run through sudo
 /etc/sudoers.d/cwh3-console       allows only those scripts
 /etc/caddy/Caddyfile, /etc/caddy/sites/console.caddy
+/var/log/caddy/<site>.log         each Site's requests as Caddy logs them, one JSON line each
 ```
 
 The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console` and `journalctl -u cwh3-console-worker` for background jobs such as Deployments.
@@ -65,6 +66,7 @@ sudo /opt/cwh3/bin/cwh3-site-command demo migrate:status
 sudo /opt/cwh3/bin/cwh3-site-database demo backup
 sudo /opt/cwh3/bin/cwh3-site-domains demo redirect www.demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-env demo show
+sudo /opt/cwh3/bin/cwh3-site-inspect demo migrations
 sudo /opt/cwh3/bin/cwh3-site-logs demo 50
 sudo /opt/cwh3/bin/cwh3-site-queue demo status
 sudo /opt/cwh3/bin/cwh3-site-schedule demo on

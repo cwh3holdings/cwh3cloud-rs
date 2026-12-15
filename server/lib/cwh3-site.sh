@@ -150,7 +150,9 @@ domain_owner() {
 # write_site_caddy NAME PORT SERVED REDIRECTED
 # Writes the Site's Caddy file: SERVED (space-separated, the main Domain
 # first) proxy to the Site, and REDIRECTED (maybe empty) redirect to the main
-# Domain, keeping the path. Caddy shows a short note until the Site runs.
+# Domain, keeping the path. Caddy shows a short note until the Site runs, and
+# logs each request to /var/log/caddy/NAME.log (JSON, one per line), which
+# cwh3-site-inspect reads for the Console's MCP server.
 write_site_caddy() {
 	local name="$1" port="$2" served="$3" redirected="$4" main
 	main="${served%% *}"
@@ -160,6 +162,9 @@ write_site_caddy() {
 ${served// /, } {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:$port
+	log {
+		output file /var/log/caddy/$name.log
+	}
 	handle_errors 502 503 {
 		respond "$name isn't running. Deploy it from the Console." 503
 	}
@@ -180,6 +185,15 @@ CADDY
 		fi
 	} >"$CADDY_SITES_DIR/$name.caddy.new"
 	mv "$CADDY_SITES_DIR/$name.caddy.new" "$CADDY_SITES_DIR/$name.caddy"
+}
+
+# Checks Caddy's whole config before a reload, so one bad Site can't take the
+# others down. It runs as the caddy user: checking opens each Site's log file,
+# and doing that as root would leave files the running Caddy can't write to.
+validate_caddy() {
+	install -d -o caddy -g caddy -m 755 /var/log/caddy
+	find /var/log/caddy -maxdepth 1 -name '*.log' ! -user caddy -exec chown caddy:caddy {} +
+	runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
 }
 
 # The hardening every unit that runs a Site's code gets, as in its main service.

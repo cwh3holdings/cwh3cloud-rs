@@ -6,6 +6,8 @@
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run as root." >&2; exit 1; }
 [[ $# -eq 0 ]] || { echo "Usage: cwh3-caddy-restart" >&2; exit 64; }
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+# As the caddy user, so files it opens for the Sites' access logs stay Caddy's.
+install -d -o caddy -g caddy -m 755 /var/log/caddy
+runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
 	{ echo "The Caddy config is invalid, so Caddy wasn't restarted." >&2; exit 65; }
 systemctl restart caddy.service

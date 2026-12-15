@@ -137,7 +137,7 @@ systemctl enable "cwh3-site-$NAME.service" >/dev/null
 if [[ ! -f "$CADDY_SITES_DIR/$NAME.caddy" ]]; then
 	write_site_caddy "$NAME" "$port" "$DOMAIN" ""
 fi
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+validate_caddy ||
 	die "Caddy rejected the new config; see: caddy validate --config /etc/caddy/Caddyfile"
 systemctl reload caddy
 

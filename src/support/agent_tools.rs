@@ -4,11 +4,14 @@
 
 use laravel::prelude::*;
 use laravel::process::Process;
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
 use crate::models::{Deployment, Site};
-use crate::support::{caddy, domain_check, shared_server, site_database, site_environment, site_logs};
+use crate::support::{
+    caddy, domain_check, shared_server, site_access_log, site_database, site_environment, site_inspect, site_logs,
+};
 
 /// What the server tells an agent when it connects.
 pub const INSTRUCTIONS: &str = "CWH3 Cloud hosts this Site: a Laravel Rust app on a shared Ubuntu \
@@ -18,6 +21,10 @@ about this one Site only, and only reads: it can't change, deploy or set up anyt
 - get-site: the Site's Domains, GitHub repository and branch, its live Release, and whether it answers.
 - list-deployments and get-deployment: recent Deployments, and the full output of one, such as why it failed.
 - read-logs: the newest entries the Site's web process, queue worker and scheduler wrote.
+- get-requests: what the web server answered over the last hour or day, per Domain: 4xx and 5xx \
+counts, failing paths and the slowest paths.
+- list-failed-jobs: the newest failed queue jobs, with their job and error.
+- get-migrations: which migrations have run on the live database, and which are pending.
 - list-env-names: the names (never the values) of the settings in the Site's .env.
 - get-database-schema: the tables and columns in the Site's database (never its rows).
 - get-server-status: whether the shared server the Site runs on is healthy.
@@ -33,8 +40,9 @@ every Site: this server only reads, and can't change, deploy or set up anything.
 - list-sites: every Site with its main Domain, live Release, last Deployment and whether it answers.
 - get-certificates: every Domain with the certificate Caddy serves for it and the last error Caddy logged.
 - get-server-status: whether the shared server is healthy: its services, memory, disk and load.
-- get-site, list-deployments, get-deployment, read-logs, list-env-names (names only, never values) \
-and get-database-schema (tables only, never rows) each take the Site's name, from list-sites.
+- get-site, list-deployments, get-deployment, read-logs, get-requests, list-failed-jobs, \
+get-migrations, list-env-names (names only, never values) and get-database-schema (tables only, \
+never rows) each take the Site's name, from list-sites.
 
 To change anything, such as deploying or editing a .env, ask the person you work for to do it \
 from the Console.";
@@ -102,6 +110,27 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
             "Read the logs",
             "The newest entries the Site's web process, queue worker and scheduler wrote, newest first.",
             json!({ "lines": { "type": "integer", "minimum": 1, "maximum": MAX_LOG_LINES, "description": "How many journal lines to read, 200 if left out." } }),
+            &[],
+        ),
+        tool(
+            "get-requests",
+            "Get the requests",
+            "What the Site's web server (Caddy) answered over the last hour or day, from its access log: requests per Domain split into 2xx, 3xx, 4xx and 5xx, the failing paths with their status and count, and the slowest paths. It catches broken app calls that never reach the Site's own log, such as 404s and 419s. Paths leave out query strings.",
+            json!({ "period": { "type": "string", "enum": ["hour", "day"], "default": "day", "description": "The last hour or the last day." } }),
+            &[],
+        ),
+        tool(
+            "list-failed-jobs",
+            "List failed jobs",
+            "The Site's newest failed queue jobs, newest first, from its failed_jobs table: the job's name, its queue, when it failed, and the start of its error. Use it to find out why queued email or other jobs failed.",
+            json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "The most failed jobs to give, newest first. 1 to 50." } }),
+            &[],
+        ),
+        tool(
+            "get-migrations",
+            "Get the migrations",
+            "Which migrations have run on the Site's live database, with their batch, compared with the migrations compiled into its live Deployment: pending ones (in the code, not run) and ones that ran but are no longer in the code. Each Deployment runs migrate --force.",
+            json!({}),
             &[],
         ),
         tool(
@@ -199,6 +228,20 @@ async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::R
             let lines = number(arguments, "lines", 200, MAX_LOG_LINES)?;
             read_logs(site, lines).await?
         }
+        "get-requests" => match arguments.get("period") {
+            None | Some(Value::Null) => requests(site, Period::Day).await?,
+            Some(period) if period == "day" => requests(site, Period::Day).await?,
+            Some(period) if period == "hour" => requests(site, Period::Hour).await?,
+            Some(_) => Err("period must be \"hour\" or \"day\".".to_owned()),
+        },
+        "list-failed-jobs" => match arguments.get("limit") {
+            None | Some(Value::Null) => failed_jobs(site, 20).await?,
+            Some(limit) => match limit.as_u64().filter(|limit| (1..=50).contains(limit)) {
+                Some(limit) => failed_jobs(site, limit).await?,
+                None => Err("limit must be a whole number from 1 to 50.".to_owned()),
+            },
+        },
+        "get-migrations" => migrations(site).await?,
         "list-env-names" => env_names(site).await?,
         "get-database-schema" => database_schema(site).await?,
         "get-server-status" => Ok(json!({ "server": shared_server::health().await })),
@@ -357,6 +400,112 @@ async fn read_logs(site: &Site, lines: u64) -> laravel::Result<Result<Value, Str
     }
 
     Ok(Ok(json!({ "entries": site_logs::entries(&result.output()) })))
+}
+
+#[derive(Clone, Copy)]
+enum Period {
+    Hour,
+    Day,
+}
+
+async fn requests(site: &Site, period: Period) -> laravel::Result<Result<Value, String>> {
+    let result = inspect(site, &["access-log", &site_access_log::MAX_BYTES.to_string()]).await?;
+    let Some(log) = result
+        .successful()
+        .then(|| site_access_log::parse(&result.output()))
+        .flatten()
+    else {
+        return Ok(Err(
+            "The server couldn't read the Site's access log. Try again in a moment.".to_owned(),
+        ));
+    };
+
+    let (name, hours) = match period {
+        Period::Hour => ("hour", 1),
+        Period::Day => ("day", 24),
+    };
+    let since = Timestamp::now() - hours.hours();
+    let requests = site_access_log::requests(&log.text);
+    let summary = site_access_log::summary(&requests, since, 10);
+    let is_whole_file = log.size <= site_access_log::MAX_BYTES;
+    let covers_period = is_whole_file || requests.first().is_some_and(|request| request.time <= since);
+    let note = if log.size == 0 {
+        Some("Caddy hasn't written an access log for this Site yet.".to_owned())
+    } else if !covers_period {
+        Some(format!(
+            "Busy period: only the requests since {} were read, the last {} bytes of the log.",
+            summary.oldest_read.map(|time| time.to_string()).unwrap_or_default(),
+            site_access_log::MAX_BYTES
+        ))
+    } else {
+        None
+    };
+
+    let mut answer = json!({ "period": name, "since": since });
+    if let (Some(answer), Value::Object(summary)) = (answer.as_object_mut(), json!(summary)) {
+        answer.extend(summary);
+    }
+    answer["note"] = json!(note);
+
+    Ok(Ok(answer))
+}
+
+async fn failed_jobs(site: &Site, limit: u64) -> laravel::Result<Result<Value, String>> {
+    let result = inspect(site, &["failed-jobs", &limit.to_string()]).await?;
+
+    Ok(
+        match result
+            .successful()
+            .then(|| site_inspect::failed_jobs(&result.output()))
+            .flatten()
+        {
+            Some(jobs) => {
+                let note = match jobs.is_empty() {
+                    true => "No failed jobs, or the Site has no failed_jobs table.",
+                    false => "Errors are cut to their first 4,000 characters.",
+                };
+                Ok(json!({ "failed_jobs": jobs, "note": note }))
+            }
+            None => Err("The server couldn't read the Site's failed jobs. Try again in a moment.".to_owned()),
+        },
+    )
+}
+
+async fn migrations(site: &Site) -> laravel::Result<Result<Value, String>> {
+    let result = inspect(site, &["migrations"]).await?;
+    if result.failed() {
+        return Ok(Err(
+            "The server couldn't read the Site's migrations. Try again in a moment.".to_owned(),
+        ));
+    }
+    let migrations = site_inspect::migrations(&result.output());
+    let ran = migrations.ran.as_deref().unwrap_or_default();
+    let pending: Vec<&String> = migrations
+        .files
+        .iter()
+        .filter(|file| !ran.iter().any(|ran| &ran.migration == *file))
+        .collect();
+    let ran_without_file: Vec<&String> = ran
+        .iter()
+        .map(|ran| &ran.migration)
+        .filter(|name| !migrations.files.contains(name))
+        .collect();
+
+    Ok(Ok(json!({
+        "migrations_table": migrations.ran.is_some(),
+        "ran": ran,
+        "pending": pending,
+        "ran_without_file": ran_without_file,
+        "files_in_live_deployment": migrations.files.len(),
+    })))
+}
+
+/// Runs `cwh3-site-inspect` for the Site, which only reads.
+async fn inspect(site: &Site, arguments: &[&str]) -> laravel::Result<laravel::process::ProcessResult> {
+    let mut command = vec!["sudo", "-n", "/opt/cwh3/bin/cwh3-site-inspect", &site.name];
+    command.extend_from_slice(arguments);
+
+    Process::new(command).timeout(90.seconds()).run().await
 }
 
 async fn env_names(site: &Site) -> laravel::Result<Result<Value, String>> {
