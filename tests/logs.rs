@@ -99,3 +99,78 @@ async fn only_signed_in_users_read_the_logs(app: Application) -> laravel::Result
 
     Ok(())
 }
+
+const ACCESS_LOG: &str = concat!(
+    "size=900000 modified=1797181300\n",
+    r#"{"ts":1797181200.5,"status":200,"duration":0.004,"request":{"method":"GET","host":"demo.example.com","uri":"/"}}"#,
+    "\n",
+    r#"{"ts":1797181201.5,"status":500,"duration":1.25,"request":{"method":"GET","host":"demo.example.com","uri":"/orders?token=secret"}}"#,
+    "\n",
+);
+
+#[laravel::test]
+async fn the_web_requests_show_the_newest_first(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site().await?;
+    let _processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo access-log 262144",
+        ACCESS_LOG,
+    );
+
+    app.get("/sites/demo/logs?log=requests")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("sites/Logs")
+        .equals("log", "requests")
+        .equals("entries.0.level", "error")
+        .equals("entries.0.summary", "500 GET demo.example.com/orders · 1250 ms")
+        .equals("entries.1.level", "info")
+        .equals("is_whole", false)
+        .equals("bytes", 262144)
+        .equals("log_size", 900000);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn showing_earlier_requests_reads_more_of_the_access_log_up_to_a_limit(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site().await?;
+    let processes = process::fake().with("sudo -n /opt/cwh3/bin/cwh3-site-inspect demo access-log *", ACCESS_LOG);
+
+    app.get("/sites/demo/logs?log=requests&bytes=99999999")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("bytes", 4194304)
+        .equals("is_whole", true);
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-inspect demo access-log 4194304");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_access_log_the_server_wont_hand_over_shows_as_unreadable(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site().await?;
+    let _processes = process::fake().with(
+        "sudo *",
+        process::result()
+            .error_output("sudo: a password is required\n")
+            .exit_code(1),
+    );
+
+    app.get("/sites/demo/logs?log=requests")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("entries", serde_json::Value::Null)
+        .equals("log_size", serde_json::Value::Null);
+
+    Ok(())
+}

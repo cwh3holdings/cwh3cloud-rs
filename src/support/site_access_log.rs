@@ -1,6 +1,7 @@
 //! Reads the end of a Site's Caddy access log, which Caddy writes as one JSON object per request to
 //! `/var/log/caddy/<site>.log` (`cwh3-site-inspect NAME access-log BYTES` prints it). The MCP server
-//! counts each Domain's responses by status class and finds the failing and the slowest paths.
+//! counts each Domain's responses by status class and finds the failing and the slowest paths, and
+//! the Logs page shows each request as an entry.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -8,8 +9,13 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::support::site_logs::Entry;
+
 /// The most bytes read from the end of the log, as `cwh3-site-inspect` allows.
 pub const MAX_BYTES: u64 = 4_194_304;
+
+/// How many bytes from the end of the log the Logs page reads first.
+pub const FIRST_BYTES: u64 = 262_144;
 
 /// What `cwh3-site-inspect NAME access-log BYTES` printed: the whole log's size, when it last
 /// changed, and its last bytes.
@@ -89,6 +95,42 @@ pub fn parse(output: &str) -> Option<AccessLog> {
 /// first line doesn't read as a request and is left out.
 pub fn requests(text: &str) -> Vec<Request> {
     text.lines().filter_map(request).collect()
+}
+
+/// The requests as Logs page entries, newest first. 5xx responses are errors and 4xx warnings, so
+/// the page's level filter picks out failed requests.
+pub fn entries(text: &str) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = text
+        .lines()
+        .filter_map(|line| {
+            let request = request(line)?;
+            let pretty = serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|value| serde_json::to_string_pretty(&value).ok())
+                .unwrap_or_else(|| line.trim().to_owned());
+
+            Some(Entry::new(
+                Some(request.time.to_string()),
+                Some(level(request.status)),
+                format!(
+                    "{} {} {}{} · {} ms",
+                    request.status, request.method, request.host, request.path, request.milliseconds
+                ),
+                pretty,
+            ))
+        })
+        .collect();
+    entries.reverse();
+    entries
+}
+
+/// The level a request gets on the Logs page.
+pub fn level(status: u16) -> &'static str {
+    match status {
+        500.. => "error",
+        400..=499 => "warning",
+        _ => "info",
+    }
 }
 
 /// Each Domain's responses by status class, the failing paths and the slowest paths, for the
@@ -229,6 +271,25 @@ mod tests {
             "status": status,
         })
         .to_string()
+    }
+
+    #[test]
+    fn entries_are_newest_first_with_a_level_by_status() {
+        let text = format!(
+            "{}\n{}\n{}\n",
+            line(1000.0, "GET", "demo.example.com", "/", 200, 0.004),
+            line(1001.0, "POST", "demo.example.com", "/login?token=secret", 419, 0.002),
+            line(1002.0, "GET", "demo.example.com", "/orders", 500, 1.25),
+        );
+        let entries = entries(&text);
+
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].summary, "500 GET demo.example.com/orders · 1250 ms");
+        assert_eq!(entries[0].level, Some("error"));
+        assert_eq!(entries[1].summary, "419 POST demo.example.com/login · 2 ms");
+        assert_eq!(entries[1].level, Some("warning"));
+        assert_eq!(entries[2].level, Some("info"));
+        assert!(entries[2].text.contains("\n  \"status\": 200"));
     }
 
     #[test]

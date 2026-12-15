@@ -34,6 +34,20 @@ pub struct Entry {
     pid: Option<String>,
 }
 
+impl Entry {
+    /// An entry that didn't come from the journal, such as a request in a Site's access log.
+    pub fn new(time: Option<String>, level: Option<&'static str>, summary: String, text: String) -> Self {
+        Self {
+            time,
+            level,
+            source: None,
+            summary,
+            text,
+            pid: None,
+        }
+    }
+}
+
 /// The entries in `cwh3-site-logs` output, newest first, with the lines a
 /// message carried on to (a panic's backtrace, say) joined to it.
 pub fn entries(output: &str) -> Vec<Entry> {
