@@ -29,7 +29,9 @@ It takes the same `--no-reboot` and `--build TAG` options. The last 5 Builds are
    sudo -u console sh -c 'cd /home/console/current && exec ./app users:create "Your Name" you@example.com'
    ```
 
-6. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
+6. Next it walks you through connecting the Console to GitHub, which the Console needs to deploy Sites, hear about each push and update itself. It prints the values for a new GitHub App (under **Settings → Developer settings → GitHub Apps → New GitHub App** of your account or organization), including the webhook URL and secret. Create the App, note its **Client ID**, press **Generate a private key**, then give the script the Client ID and paste the contents of the downloaded `.pem` file. The script saves both and restarts the Console. Last, press **Install App** on the App's page and install it on `cwh3holdings/cwh3cloud-rs` (so the Console can update itself) and on each Site's repo. Press Enter at the Client ID prompt to do this later; `sudo cwh3-update` asks again.
+7. Then it offers to add an AWS access key, optional, so the Console can add each Domain's A record in Route 53 for you. It prints a block to paste into AWS CloudShell, which creates an IAM user `cwh3-console` that can only add A records (the policy is [`iam/console-route53.json`](iam/console-route53.json)) and prints its key. Give the script the AccessKeyId and SecretAccessKey (the secret isn't shown as you paste it). Press Enter to skip; you can add the key later on the Console's own Environment page or with `sudo cwh3-update`. Without a key the Console tells you which DNS records to add yourself.
+8. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
 
 When the updates include a new kernel (a fresh Lightsail image usually needs one, such as the fix for CVE-2026-98432), the script reboots the server one minute after it finishes, which closes your SSH session. Everything starts again on its own. Pass `--no-reboot` to reboot yourself later.
 
@@ -43,6 +45,7 @@ The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu`
 ├── releases/<build>/             app (the binary), public/, resources/views/, server/
 └── shared/
     ├── .env                      mode 600, written once by bootstrap, kept across Builds
+    ├── github-app.pem            the GitHub App's private key, mode 600
     └── storage/                  linked into each Build
 /etc/systemd/system/cwh3-console.service, cwh3-console-worker.service
 /opt/cwh3/bin/cwh3-site-*         root scripts the Console may run through sudo
