@@ -42,6 +42,8 @@ type Site = {
     storage_status: Status | null;
     email_status: Status | null;
     email_domains: string[];
+    cdn_status: Status | null;
+    cdn_domain: string | null;
 };
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -390,6 +392,23 @@ export default function Show({
                                 : 'Sends email, such as signup verification, through Amazon SES.'}
                         </Text>
                         <Text className="ms-auto">{site.email_status === null ? 'Set up email →' : 'See email →'}</Text>
+                    </Link>
+                )}
+
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/cdn`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>CDN</Heading>
+                        <Text>
+                            {site.cdn_status === 'succeeded'
+                                ? `Its public files are served from ${site.cdn_domain} through Amazon CloudFront.`
+                                : "Serves the Site's public files quickly worldwide through Amazon CloudFront."}
+                        </Text>
+                        <Text className="ms-auto">
+                            {site.cdn_status === null ? 'Set up the CDN →' : 'See the CDN →'}
+                        </Text>
                     </Link>
                 )}
 

@@ -1,4 +1,4 @@
-//! Signed requests to the few AWS APIs the Console calls itself (Route 53, IAM, STS, S3 and SES), with
+//! Signed requests to the few AWS APIs the Console calls itself (Route 53, IAM, STS, S3, SES, ACM and CloudFront), with
 //! AWS Signature Version 4. The Console's own key comes from its `.env`; without one, every
 //! AWS feature is skipped.
 //!
@@ -155,13 +155,22 @@ impl Aws {
         if response.status().is_success() {
             return Ok(text);
         }
-        // XML APIs (IAM, S3, Route 53) put the code and message in the body; JSON ones (SES) put
+        // XML APIs (IAM, S3, Route 53, CloudFront) put the code and message in the body; JSON ones (SES, ACM) put
         // the code in a header, sometimes followed by ":" and a link, and the message in the body.
         let json: Option<serde_json::Value> = serde_json::from_str(&text).ok();
         let code = first(&text, "Code").map(unescape).or_else(|| {
             response
                 .header("x-amzn-errortype")
                 .and_then(|kind| kind.split(':').next())
+                .filter(|kind| !kind.is_empty())
+                .map(str::to_owned)
+        });
+        // JSON 1.1 APIs (ACM) may only name it in the body, as `__type`, after a namespace and "#".
+        let code = code.or_else(|| {
+            json.as_ref()
+                .and_then(|json| json.get("__type"))
+                .and_then(|kind| kind.as_str())
+                .and_then(|kind| kind.rsplit('#').next())
                 .filter(|kind| !kind.is_empty())
                 .map(str::to_owned)
         });

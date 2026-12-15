@@ -1,0 +1,75 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AskForFreeDnsCheckedCertificates",
+            "Effect": "Allow",
+            "Action": "acm:RequestCertificate",
+            "Resource": "*",
+            "Condition": {
+                "StringEquals": {
+                    "acm:ValidationMethod": "DNS",
+                    "acm:Export": "DISABLED"
+                }
+            }
+        },
+        {
+            "Sid": "SeeCertificates",
+            "Effect": "Allow",
+            "Action": ["acm:DescribeCertificate", "acm:ListCertificates"],
+            "Resource": "*"
+        },
+        {
+            "Sid": "MakeDistributionsButNeverChangeOrRemoveThem",
+            "Effect": "Allow",
+            "Action": [
+                "cloudfront:CreateDistribution",
+                "cloudfront:GetDistribution",
+                "cloudfront:ListDistributions",
+                "cloudfront:CreateOriginAccessControl",
+                "cloudfront:ListOriginAccessControls",
+                "cloudfront:CreateInvalidation"
+            ],
+            "Resource": "*"
+        },
+        {
+            "Sid": "LetTheCdnReadSiteBuckets",
+            "Effect": "Allow",
+            "Action": "s3:PutBucketPolicy",
+            "Resource": "arn:aws:s3:::cwh3cloud-*-ACCOUNT_ID"
+        },
+        {
+            "Sid": "NeverTouchBackups",
+            "Effect": "Deny",
+            "Action": "s3:*",
+            "Resource": ["arn:aws:s3:::cwh3cloud-backups-*", "arn:aws:s3:::cwh3cloud-backups-*/*"]
+        },
+        {
+            "Sid": "OnlyAddCdnAliasRecords",
+            "Effect": "Allow",
+            "Action": "route53:ChangeResourceRecordSets",
+            "Resource": "arn:aws:route53:::hostedzone/*",
+            "Condition": {
+                "ForAllValues:StringEquals": {
+                    "route53:ChangeResourceRecordSetsActions": ["CREATE"],
+                    "route53:ChangeResourceRecordSetsRecordTypes": ["A", "AAAA"]
+                }
+            }
+        },
+        {
+            "Sid": "OnlyAddCertificateCheckRecords",
+            "Effect": "Allow",
+            "Action": "route53:ChangeResourceRecordSets",
+            "Resource": "arn:aws:route53:::hostedzone/*",
+            "Condition": {
+                "ForAllValues:StringEquals": {
+                    "route53:ChangeResourceRecordSetsActions": ["CREATE"],
+                    "route53:ChangeResourceRecordSetsRecordTypes": ["CNAME"]
+                },
+                "ForAllValues:StringLike": {
+                    "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["_*"]
+                }
+            }
+        }
+    ]
+}
