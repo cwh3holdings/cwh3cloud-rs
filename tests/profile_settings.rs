@@ -109,3 +109,55 @@ async fn the_password_needs_the_current_one_and_a_match(app: Application) -> lar
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_account_can_be_deleted_with_its_password(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let other = User::factory().with_two_factor(SECRET).create().await?;
+
+    app.get("/settings/profile")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("only_account", false);
+
+    app.delete("/settings/profile")
+        .from("/settings/profile")
+        .acting_as(&user)
+        .form([("password", "wrong")])
+        .await
+        .assert_redirect_back_with_errors(&["password"]);
+    assert!(User::find(user.id).await?.is_some());
+
+    app.delete("/settings/profile")
+        .acting_as(&user)
+        .form([("password", "password")])
+        .await
+        .assert_redirect_to("/")
+        .assert_guest();
+    assert!(User::find(user.id).await?.is_none());
+    assert!(User::find(other.id).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_only_account_cant_be_deleted(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+
+    app.get("/settings/profile")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("only_account", true);
+
+    app.delete("/settings/profile")
+        .from("/settings/profile")
+        .acting_as(&user)
+        .form([("password", "password")])
+        .await
+        .assert_redirect_back_with_errors(&["password"]);
+    assert!(User::find(user.id).await?.is_some());
+
+    Ok(())
+}
