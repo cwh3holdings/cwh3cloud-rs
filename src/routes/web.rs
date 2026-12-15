@@ -49,6 +49,7 @@ pub fn routes(route: &mut Router) {
             route.redirect("/settings", "/settings/profile");
             route.get("/settings/profile", profile::show);
             route.put("/settings/profile", profile::update);
+            route.delete("/settings/profile", profile::destroy);
             route.get("/settings/appearance", appearance::show);
             route.post("/server/restart", server_restart::store);
             route.get("/server/caddy", server_caddy::show);
