@@ -16,6 +16,7 @@ pub mod site_access_log;
 pub mod site_aws;
 pub mod site_commands;
 pub mod site_database;
+pub mod site_email;
 pub mod site_environment;
 pub mod site_inspect;
 pub mod site_logs;

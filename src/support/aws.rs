@@ -1,4 +1,4 @@
-//! Signed requests to the few AWS APIs the Console calls itself (Route 53, IAM, STS and S3), with
+//! Signed requests to the few AWS APIs the Console calls itself (Route 53, IAM, STS, S3 and SES), with
 //! AWS Signature Version 4. The Console's own key comes from its `.env`; without one, every
 //! AWS feature is skipped.
 //!
@@ -155,9 +155,26 @@ impl Aws {
         if response.status().is_success() {
             return Ok(text);
         }
-        let code = first(&text, "Code").map(unescape);
+        // XML APIs (IAM, S3, Route 53) put the code and message in the body; JSON ones (SES) put
+        // the code in a header, sometimes followed by ":" and a link, and the message in the body.
+        let json: Option<serde_json::Value> = serde_json::from_str(&text).ok();
+        let code = first(&text, "Code").map(unescape).or_else(|| {
+            response
+                .header("x-amzn-errortype")
+                .and_then(|kind| kind.split(':').next())
+                .filter(|kind| !kind.is_empty())
+                .map(str::to_owned)
+        });
         let reason = first(&text, "Message")
             .map(unescape)
+            .or_else(|| {
+                json.as_ref().and_then(|json| {
+                    json.get("message")
+                        .or_else(|| json.get("Message"))
+                        .and_then(|message| message.as_str())
+                        .map(str::to_owned)
+                })
+            })
             .or_else(|| code.clone())
             .unwrap_or_else(|| response.status().to_string());
         tracing::error!(service = request.service, status = %response.status(), ?code, %reason, "AWS refused a request");

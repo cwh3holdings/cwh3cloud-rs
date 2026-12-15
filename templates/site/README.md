@@ -10,6 +10,7 @@ The app needs:
 - Migrations that run with `./app migrate --force`.
 - No `.env` in the repo. CWH3 Cloud writes the Site's `.env` on the server, with `APP_KEY`, `SERVER_PORT` and `DATABASE_URL`.
 - For Storage, the `s3` feature of `laravel-rust` (`cargo add laravel-rust --features s3`). Setting up Storage in the Console writes `FILESYSTEM_DISK=s3`, `AWS_BUCKET` and the Site's own AWS key into its `.env`; use `storage::temporary_url` and `storage::temporary_upload_url` so files go straight between the browser and the bucket.
+- For Email, the `ses` feature of `laravel-rust` (`cargo add laravel-rust --features ses`). Setting up Email in the Console writes `MAIL_MAILER=ses`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_DOMAINS` and the Site's own AWS key into its `.env`. The Site may send from any address at the domains in `MAIL_FROM_DOMAINS`. A new AWS account starts in SES's sandbox, where email only reaches addresses verified in SES until AWS moves it out.
 
 A Build is a `.tar.gz` holding `app` (the binary), `public/`, `resources/views/` and `build.json`. The Shared Server refuses a Build with symlinks, `.env` files or keys in it.
 

@@ -1,0 +1,55 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AddAndCheckSendingDomains",
+            "Effect": "Allow",
+            "Action": ["ses:CreateEmailIdentity", "ses:GetEmailIdentity"],
+            "Resource": "arn:aws:ses:us-east-1:ACCOUNT_ID:identity/*"
+        },
+        {
+            "Sid": "SeeWhetherSesLeftTheSandbox",
+            "Effect": "Allow",
+            "Action": "ses:GetAccount",
+            "Resource": "*"
+        },
+        {
+            "Sid": "OnlyAddDkimRecords",
+            "Effect": "Allow",
+            "Action": "route53:ChangeResourceRecordSets",
+            "Resource": "arn:aws:route53:::hostedzone/*",
+            "Condition": {
+                "ForAllValues:StringEquals": {
+                    "route53:ChangeResourceRecordSetsActions": ["CREATE"],
+                    "route53:ChangeResourceRecordSetsRecordTypes": ["CNAME"]
+                },
+                "ForAllValues:StringLike": {
+                    "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["*._domainkey.*"]
+                }
+            }
+        },
+        {
+            "Sid": "MakeSiteUsersOnlyUnderTheBoundary",
+            "Effect": "Allow",
+            "Action": ["iam:CreateUser", "iam:PutUserPolicy"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*",
+            "Condition": {
+                "StringEquals": {
+                    "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/cwh3-site-boundary"
+                }
+            }
+        },
+        {
+            "Sid": "LabelAndCheckSiteUsers",
+            "Effect": "Allow",
+            "Action": ["iam:TagUser", "iam:ListUserTags"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*"
+        },
+        {
+            "Sid": "ReplaceSiteUserKeys",
+            "Effect": "Allow",
+            "Action": ["iam:ListAccessKeys", "iam:CreateAccessKey", "iam:DeleteAccessKey"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*"
+        }
+    ]
+}
