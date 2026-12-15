@@ -195,3 +195,83 @@ async fn deploying_the_console_installs_its_own_build(app: Application) -> larav
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_console_updates_from_its_public_releases_when_the_app_cant_read_its_repository(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    create!(Site {
+        name: Site::CONSOLE,
+        repository: "example/console",
+        domain: "console.example.com",
+        port: 8001
+    })
+    .await?;
+    let assets = "https://api.github.com/repos/example/console/releases/assets";
+    let digest = "a".repeat(64);
+    // The App belongs to another account, so it isn't installed on the Console's repository.
+    let http = laravel::http::client::fake()
+        .with(
+            "api.github.com/repos/*/installation",
+            laravel::http::client::response().status(404),
+        )
+        .with("releases/assets/2", format!("{digest}  console-build.tar.gz\n"))
+        .with("releases/assets/1", "the build")
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            json!([{
+                "tag_name": "build-cccccccccccc",
+                "published_at": "2026-12-12T09:00:00Z",
+                "assets": [
+                    { "name": "console-build.tar.gz", "url": format!("{assets}/1") },
+                    { "name": "console-build.tar.gz.sha256", "url": format!("{assets}/2") },
+                ],
+            }]),
+        );
+    let processes = process::fake().with("sha256sum", format!("{digest}  -\n")).with(
+        "sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc",
+        "release=build-cccccccccccc\n",
+    );
+
+    app.post("/sites/console/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/console");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc");
+    // The releases and the Build were read with no sign-in.
+    http.assert_sent(|request| request.url().contains("/repos/example/console/releases"));
+    assert!(
+        http.sent()
+            .iter()
+            .filter(|request| request.url().contains("/releases"))
+            .all(|request| request.header("authorization").is_none())
+    );
+    let deployment = Deployment::query().first().await?.expect("a Deployment");
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_still_needs_the_app(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site().await?;
+    let http = laravel::http::client::fake().with(
+        "api.github.com/repos/*/installation",
+        laravel::http::client::response().status(404),
+    );
+    let _processes = process::fake();
+
+    app.post("/sites/demo/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    let deployment = Deployment::query().first().await?.expect("a Deployment");
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert!(!http.sent().iter().any(|request| request.url().contains("/releases")));
+
+    Ok(())
+}

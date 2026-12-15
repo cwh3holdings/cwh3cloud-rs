@@ -137,3 +137,133 @@ async fn the_dashboard_shows_how_to_log_into_the_shared_server(app: Application)
 
     Ok(())
 }
+
+async fn console_on(release: &str) -> laravel::Result<Site> {
+    let mut console = create!(Site {
+        name: Site::CONSOLE,
+        repository: "example/console",
+        domain: "console.example.com",
+        port: 8001
+    })
+    .await?;
+    laravel::model::update!(console {
+        live_release: Some(release.to_owned())
+    })
+    .await?;
+    Ok(console)
+}
+
+fn console_releases(tag: &str) -> serde_json::Value {
+    json!([{
+        "tag_name": tag,
+        "published_at": "2026-12-15T09:00:00Z",
+        "assets": [
+            { "name": "console-build.tar.gz", "url": "https://api.github.com/repos/example/console/releases/assets/1" },
+            { "name": "console-build.tar.gz.sha256", "url": "https://api.github.com/repos/example/console/releases/assets/2" },
+        ],
+    }])
+}
+
+#[laravel::test]
+async fn a_newer_console_build_is_offered(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_on("build-aaaaaaaaaaaa").await?;
+    let http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            console_releases("build-bbbbbbbbbbbb"),
+        )
+        .with("*", 200);
+
+    for _ in 0..2 {
+        app.get("/")
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("console_update", json!({ "build": "build-bbbbbbbbbbbb" }));
+    }
+
+    // Asked GitHub once, with no sign-in, and reused the answer for the second page load.
+    let asked: Vec<_> = http
+        .sent()
+        .into_iter()
+        .filter(|request| request.url().contains("/repos/example/console/releases"))
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].header("authorization").is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_offered_when_the_console_is_current(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_on("build-bbbbbbbbbbbb").await?;
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            console_releases("build-bbbbbbbbbbbb"),
+        )
+        .with("*", 200);
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("console_update", json!(null));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_offered_when_github_cant_be_asked(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_on("build-aaaaaaaaaaaa").await?;
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            client::response().status(403),
+        )
+        .with("*", 200);
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("console_update", json!(null));
+    assert!(!laravel::cache::has(app::support::console_update::CACHE_KEY).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_minutely_refresh_doesnt_ask_github(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_on("build-aaaaaaaaaaaa").await?;
+    let http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            console_releases("build-bbbbbbbbbbbb"),
+        )
+        .with("*", 200);
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .reload_only(&["sites", "server"])
+        .await
+        .missing("console_update");
+
+    // Only the first page load asked.
+    let asked = http
+        .sent()
+        .iter()
+        .filter(|request| request.url().contains("/releases"))
+        .count();
+    assert_eq!(asked, 1);
+
+    Ok(())
+}

@@ -584,7 +584,9 @@ github_app_steps() {
      A private App can only be installed where it's created, so if your repos belong to an
      organization, enter that organization first. The page checks the name with GitHub.
   3. GitHub sends you back, the Console saves the App and restarts, and GitHub asks where to
-     install it: choose $REPO (so the Console can update itself) and each Site's repo.
+     install it: choose each Site's repo. The Console doesn't need the App to update itself:
+     its Dashboard offers Update now when a newer Build is out. If your account owns $REPO,
+     add it too, and the Console updates itself right after each push.
 STEPS
 }
 

@@ -4,6 +4,7 @@ pub mod background;
 pub mod caddy;
 pub mod console_environment;
 pub mod console_queue;
+pub mod console_update;
 pub mod cpu_history;
 pub mod domain_check;
 pub mod github;
