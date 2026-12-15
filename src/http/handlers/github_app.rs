@@ -1,0 +1,106 @@
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use serde::Serialize;
+
+use crate::support::github;
+use crate::support::github_app_setup::{self, STATE_KEY};
+
+#[derive(Serialize)]
+struct Connected {
+    name: String,
+    owner: Option<String>,
+    install_url: String,
+}
+
+/// The Console's GitHub App: the one it's connected to, and a button that has GitHub create one
+/// from the Console's manifest. Its route asks for the password again, because creating an App
+/// rewrites the Console's .env.
+pub async fn show(session: Session) -> laravel::Result<Page> {
+    let state = match session.get::<String>(STATE_KEY).filter(|state| state.len() == 40) {
+        Some(state) => state,
+        None => {
+            let state = laravel::str::random(40);
+            session.put(STATE_KEY, state.clone());
+            state
+        }
+    };
+
+    let is_configured = github::is_configured();
+    let (connected, problem) = if is_configured {
+        match github::app().await {
+            Ok(app) => (
+                Some(Connected {
+                    install_url: install_url(&app.slug),
+                    name: app.name,
+                    owner: app.owner.map(|owner| owner.login),
+                }),
+                None,
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "couldn't read the Console's GitHub App");
+                (
+                    None,
+                    Some(
+                        "The Console has GitHub App settings, but GitHub didn't accept them. The App may have been deleted or its key replaced. Create a new App below.",
+                    ),
+                )
+            }
+        }
+    } else {
+        (None, None)
+    };
+
+    Ok(inertia::render(
+        "server/GitHub",
+        props! {
+            state,
+            manifest => github_app_setup::manifest().to_string(),
+            is_configured,
+            connected,
+            problem,
+        },
+    ))
+}
+
+#[laravel::query]
+pub struct Callback {
+    code: Option<String>,
+    state: Option<String>,
+}
+
+/// Where GitHub sends the person back after creating the App. Saves the App's settings, then
+/// sends them on to choose which repositories it can read.
+pub async fn callback(session: Session, Query(query): Query<Callback>) -> laravel::Result<Redirect> {
+    let expected: Option<String> = session.pull(STATE_KEY);
+    let matches = expected.is_some() && expected == query.state;
+    let code = query.code.filter(|code| github_app_setup::is_code(code));
+    let Some(code) = code.filter(|_| matches) else {
+        session.flash(
+            "status",
+            "That link back from GitHub wasn't for this page, so nothing was saved. Start again from here.".to_owned(),
+        );
+        return Ok(redirect!(show));
+    };
+
+    match github_app_setup::connect(&code).await {
+        Ok(connected) => {
+            session.flash(
+                "status",
+                format!(
+                    "The GitHub App {} is set up and the Console is restarting with it. Choose the repositories it can read on GitHub.",
+                    connected.slug
+                ),
+            );
+            Ok(Redirect::to(install_url(&connected.slug)))
+        }
+        Err(problem) => {
+            session.flash("status", problem);
+            Ok(redirect!(show))
+        }
+    }
+}
+
+/// GitHub's page for choosing which repositories the App can read.
+fn install_url(slug: &str) -> String {
+    format!("https://github.com/apps/{slug}/installations/new")
+}

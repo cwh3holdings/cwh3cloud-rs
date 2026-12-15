@@ -7,10 +7,7 @@ use serde::Serialize;
 use crate::models::Site;
 use crate::support::{console_environment, site_environment};
 
-const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-env";
-
-/// `cwh3-site-env` exits with this when the .env changed after the Console read it.
-const CHANGED_SINCE_READ: i32 = 75;
+use crate::support::site_environment::{CHANGED_SINCE_READ, SCRIPT};
 
 #[derive(Serialize)]
 struct Setting {

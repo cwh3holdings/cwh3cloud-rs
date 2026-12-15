@@ -57,7 +57,7 @@ pub fn fake_github() -> client::HttpFake {
 
 /// A throwaway private key for the tests' GitHub App, in the PKCS#1 form GitHub hands out, made with
 /// OpenSSL the first time it's needed so no key is ever kept in the repository.
-fn github_app_key() -> &'static str {
+pub fn github_app_key() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
         let path = std::env::temp_dir().join("cwh3-console-test-github-app-pkcs1.pem");

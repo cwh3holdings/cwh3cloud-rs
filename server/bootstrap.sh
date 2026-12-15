@@ -328,9 +328,8 @@ MAIL_MAILER=log
 EOF
 fi
 
-# The Console reads Site repos and hears about each push through a GitHub App of your own. Its
-# webhook secret is made here; the App's client ID and private key are asked for near the end
-# (or printed as steps when nobody is at the keyboard).
+# The Console reads Site repos and hears about each push through a GitHub App of your own, which
+# its GitHub App page creates in one step and saves here. The key goes beside this one.
 github_key="$CONSOLE_HOME/shared/github-app.pem"
 if ! grep -q '^GITHUB_' "$env_file"; then
 	cat >>"$env_file" <<EOF
@@ -571,63 +570,25 @@ set_env() {
 	mv "$tmp" "$env_file"
 }
 
-github_app_ready() { [[ -n "$(env_value GITHUB_APP_CLIENT_ID)" && -s "$github_key" ]]; }
+# The Console's GitHub App is set up once its client ID and the key file it names are in place.
+github_app_ready() {
+	local key
+	key="$(env_value GITHUB_APP_PRIVATE_KEY_PATH)"
+	[[ -n "$(env_value GITHUB_APP_CLIENT_ID)" && -n "$key" && -s "$key" ]]
+}
 
 github_app_steps() {
 	cat <<STEPS
-  1. Create a GitHub App, under your account's or organization's Settings > Developer settings >
-     GitHub Apps > New GitHub App, with:
-       GitHub App name:      anything, such as "CWH3 Cloud $CONSOLE_DOMAIN"
-       Homepage URL:         https://$CONSOLE_DOMAIN
-       Webhook URL:          https://$CONSOLE_DOMAIN/github/webhook
-       Webhook secret:       $1
-       Repository permissions > Contents: Read-only
-       Subscribe to events:  Push
-       Where can this GitHub App be installed?  Only on this account
-  2. On the App's page, note its Client ID and press "Generate a private key".
+  1. Sign in to the Console and open https://$CONSOLE_DOMAIN/server/github
+  2. Press Create GitHub App. GitHub opens with the App filled in; press its Create button.
+     A private App can only be installed where it's created, so if your repos belong to an
+     organization, enter that organization first.
+  3. GitHub sends you back, the Console saves the App and restarts, and GitHub asks where to
+     install it: choose $REPO (so the Console can update itself) and each Site's repo.
 STEPS
 }
 
 console_changed=0
-
-# Asks for the GitHub App's Client ID and private key, so the Console can read Site repos and
-# hear about each push. Skipped when the App is already set up.
-guide_github_app() {
-	github_app_ready && return 0
-	log "Connecting the Console to GitHub"
-	echo "The Console deploys Sites and updates itself through a GitHub App of your own."
-	echo
-	github_app_steps "$(env_value GITHUB_WEBHOOK_SECRET)"
-	echo
-	local client_id="" line pem=""
-	while :; do
-		read -rp "The App's Client ID (Enter to do this later): " client_id || client_id=""
-		client_id="${client_id//[[:space:]]/}"
-		[[ -z "$client_id" ]] && return 0
-		[[ "$client_id" =~ ^[A-Za-z0-9.]{8,40}$ ]] && break
-		echo "That doesn't look like a Client ID (letters and digits, such as Iv23li...). Try again."
-	done
-	echo "Open the downloaded .pem file in a text editor, copy all of it, and paste it here."
-	echo "(It starts with -----BEGIN and ends with -----END ... PRIVATE KEY-----.)"
-	while IFS= read -r line; do
-		line="${line%$'\r'}"
-		[[ -z "$pem" && -z "$line" ]] && continue
-		pem+="$line"$'\n'
-		[[ "$line" == -----END*PRIVATE\ KEY----- ]] && break
-	done
-	if ! openssl pkey -noout <<<"$pem" 2>/dev/null; then
-		echo "That isn't a private key, so nothing was saved. Run sudo cwh3-update to try again."
-		return 0
-	fi
-	install -o "$CONSOLE_USER" -g "$CONSOLE_USER" -m 600 /dev/null "$github_key"
-	printf '%s' "$pem" >"$github_key"
-	set_env GITHUB_APP_CLIENT_ID "$client_id"
-	set_env GITHUB_APP_PRIVATE_KEY_PATH "$github_key"
-	console_changed=1
-	echo
-	echo "Saved. Last step: on the App's page, press Install App and install it on $REPO"
-	echo "(so the Console can update itself) and on each Site's repo."
-}
 
 # Asks for the Console's own AWS access key, used to add Route 53 records for Sites' Domains.
 # Optional: without it the Console skips AWS and asks you to add DNS records yourself.
@@ -709,7 +670,6 @@ STEPS
 }
 
 if [[ -t 0 ]]; then
-	guide_github_app
 	guide_aws_key
 	if [[ "$console_changed" == "1" ]]; then
 		log "Restarting the Console with its new settings"
@@ -734,16 +694,8 @@ fi
 
 if ! github_app_ready; then
 	echo
-	echo "Connect the Console to GitHub, so it can deploy Sites and hear about each push."
-	echo "Run sudo cwh3-update to be walked through it, or do it by hand:"
-	github_app_steps "the value this prints: sudo sed -n 's/^GITHUB_WEBHOOK_SECRET=//p' $env_file"
-	cat <<EOF
-  3. Copy the downloaded .pem to this server as $github_key, then run:
-       sudo chown $CONSOLE_USER:$CONSOLE_USER $github_key && sudo chmod 600 $github_key
-  4. Put the Client ID after GITHUB_APP_CLIENT_ID= in $env_file, then run:
-       sudo systemctl restart cwh3-console cwh3-console-worker
-  5. Install the App on $REPO, so the Console can update itself, and on each Site's repo.
-EOF
+	echo "Last step: connect the Console to GitHub, so it can deploy Sites and hear about each push."
+	github_app_steps
 fi
 
 if [[ -f /var/run/reboot-required ]]; then

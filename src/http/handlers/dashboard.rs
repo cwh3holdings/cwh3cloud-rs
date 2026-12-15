@@ -51,6 +51,7 @@ pub async fn show() -> laravel::Result<Page> {
             sites,
             server => shared_server::health().await,
             login_command => shared_server::login_command().await,
+            github_is_configured => crate::support::github::is_configured(),
         },
     ))
 }

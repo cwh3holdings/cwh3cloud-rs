@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { RotateCw } from 'lucide-react';
+import { FolderGit2, RotateCw } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { Callout } from '@/components/callout';
@@ -248,10 +248,12 @@ export default function Dashboard({
     sites,
     server,
     login_command,
+    github_is_configured,
 }: {
     sites: Site[];
     server: Server;
     login_command: string | null;
+    github_is_configured: boolean;
 }) {
     useEffect(() => {
         const timer = window.setInterval(() => router.reload({ only: ['sites', 'server'] }), REFRESH_MS);
@@ -266,6 +268,16 @@ export default function Dashboard({
             description="How CWH3 Cloud's Sites and the Shared Server are doing. Refreshes every minute."
         >
             <div className="flex flex-col gap-10">
+                {!github_is_configured && (
+                    <Callout
+                        variant="warning"
+                        icon={<FolderGit2 />}
+                        heading="The GitHub App isn't set up yet, so no Site can be deployed."
+                    >
+                        <TextLink href="/server/github">Set up the GitHub App</TextLink>
+                    </Callout>
+                )}
+
                 <section className="space-y-4">
                     <SectionHeader title="Sites">
                         <Link
@@ -295,6 +307,12 @@ export default function Dashboard({
                                 className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
                             >
                                 Updates
+                            </Link>
+                            <Link
+                                href="/server/github"
+                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
+                            >
+                                GitHub App
                             </Link>
                             <RestartServerButton />
                         </div>

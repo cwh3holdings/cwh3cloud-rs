@@ -227,19 +227,26 @@ async fn jwt() -> laravel::Result<String> {
     let pem = tokio::fs::read(&settings.private_key_path)
         .await
         .map_err(|_| unreadable())?;
-    let key = match PrivateKeyDer::from_pem_slice(&pem).map_err(|_| unreadable())? {
+
+    signed_jwt(&settings.client_id, &pem).ok_or_else(unreadable)
+}
+
+/// A JSON Web Token for the App with this client ID, signed with `pem`. `None` when `pem` isn't an
+/// RSA private key.
+fn signed_jwt(client_id: &str, pem: &[u8]) -> Option<String> {
+    let key = match PrivateKeyDer::from_pem_slice(pem).ok()? {
         PrivateKeyDer::Pkcs1(key) => RsaKeyPair::from_der(key.secret_pkcs1_der()),
         PrivateKeyDer::Pkcs8(key) => RsaKeyPair::from_pkcs8(key.secret_pkcs8_der()),
-        _ => return Err(unreadable()),
+        _ => return None,
     }
-    .map_err(|_| unreadable())?;
+    .ok()?;
 
     let now = Timestamp::now().as_second();
     let unsigned = format!(
         "{}.{}",
         base64_url(json!({ "typ": "JWT", "alg": "RS256" }).to_string().as_bytes()),
         base64_url(
-            json!({ "iat": now - 60, "exp": now + 540, "iss": settings.client_id })
+            json!({ "iat": now - 60, "exp": now + 540, "iss": client_id })
                 .to_string()
                 .as_bytes()
         ),
@@ -251,9 +258,73 @@ async fn jwt() -> laravel::Result<String> {
         unsigned.as_bytes(),
         &mut signature,
     )
-    .map_err(|_| laravel::Error::msg("Couldn't sign the GitHub App's token."))?;
+    .ok()?;
 
-    Ok(format!("{unsigned}.{}", base64_url(&signature)))
+    Some(format!("{unsigned}.{}", base64_url(&signature)))
+}
+
+/// Whether `pem` is a private key the Console can sign the App's tokens with.
+pub fn is_usable_key(pem: &str) -> bool {
+    signed_jwt("check", pem.as_bytes()).is_some()
+}
+
+/// The App the Console signs in as, as GitHub describes it.
+#[derive(Debug, Deserialize)]
+pub struct App {
+    pub name: String,
+    pub slug: String,
+    #[serde(default)]
+    pub owner: Option<Owner>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Owner {
+    pub login: String,
+}
+
+/// The App the Console signs in as. Fails when the key is wrong or the App was deleted.
+pub async fn app() -> laravel::Result<App> {
+    Ok(as_app().await?.get("/app").await?.ensure_successful()?.json()?)
+}
+
+/// An App GitHub just registered from the Console's manifest, with its private key and webhook
+/// secret. GitHub hands these over only once.
+#[derive(Deserialize)]
+pub struct RegisteredApp {
+    pub id: u64,
+    pub slug: String,
+    pub client_id: String,
+    pub pem: String,
+    #[serde(default)]
+    pub webhook_secret: Option<String>,
+    #[serde(default)]
+    pub owner: Option<Owner>,
+}
+
+/// Swaps the one-time code GitHub sends back after registering an App from a manifest for the
+/// App's client ID, private key and webhook secret. The code works once, within an hour.
+pub async fn register_from_manifest(code: &str) -> laravel::Result<RegisteredApp> {
+    Ok(api()
+        .post(format!("/app-manifests/{code}/conversions"))
+        .json(json!({}))
+        .await?
+        .ensure_successful()?
+        .json()?)
+}
+
+/// Sets the secret GitHub signs the App's webhook deliveries with, signing in with the App's own
+/// new key. Used when GitHub didn't make a secret while registering the App.
+pub async fn set_webhook_secret(client_id: &str, pem: &str, secret: &str) -> laravel::Result<()> {
+    let token = signed_jwt(client_id, pem.as_bytes())
+        .ok_or_else(|| laravel::Error::msg("The new App's private key can't be read."))?;
+    api()
+        .token(&token)
+        .patch("/app/hook/config")
+        .json(json!({ "secret": secret, "content_type": "json" }))
+        .await?
+        .ensure_successful()?;
+
+    Ok(())
 }
 
 /// The branches a release was built from, from the `branch=` lines in its notes.
