@@ -1,8 +1,8 @@
 import { router, useForm } from '@inertiajs/react';
-import { Check, Copy, KeyRound } from 'lucide-react';
-import { useState } from 'react';
+import { KeyRound } from 'lucide-react';
 
 import { Callout } from '@/components/callout';
+import { CopyBlock } from '@/components/copy-block';
 import { FormField } from '@/components/form-field';
 import { AppLayout } from '@/components/layouts';
 import { Heading, SectionHeader, Text, TextLink } from '@/components/typography';
@@ -33,29 +33,6 @@ type Props = {
 };
 
 const TOKEN_PLACEHOLDER = '<token>';
-
-function CopyBlock({ text }: { text: string }) {
-    const [copied, setCopied] = useState(false);
-
-    return (
-        <div className="flex items-start gap-2 rounded-md bg-zinc-100 p-3 dark:bg-zinc-900">
-            <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-pre-wrap break-all">{text}</pre>
-            <Button
-                variant="ghost"
-                size="sm"
-                aria-label="Copy"
-                onClick={() => {
-                    void navigator.clipboard.writeText(text).then(() => {
-                        setCopied(true);
-                        window.setTimeout(() => setCopied(false), 2000);
-                    });
-                }}
-            >
-                {copied ? <Check /> : <Copy />}
-            </Button>
-        </div>
-    );
-}
 
 function Revoke({ site, token }: { site: Props['site']; token: Token }) {
     return (

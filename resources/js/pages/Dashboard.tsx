@@ -3,6 +3,7 @@ import { RotateCw } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { Callout } from '@/components/callout';
+import { CopyBlock } from '@/components/copy-block';
 import { AppLayout } from '@/components/layouts';
 import { RestartServerButton } from '@/components/restart-server-button';
 import { Heading, SectionHeader, Text, TextLink, linkedPanel, panel } from '@/components/typography';
@@ -128,6 +129,55 @@ function BackupCard({ backup }: { backup: Backup }) {
     );
 }
 
+function ServerLogin({ command, siteNames }: { command: string | null; siteNames: string[] }) {
+    return (
+        <section className="space-y-4">
+            <SectionHeader title="Log into the Shared Server" />
+            <Text>For the few jobs the Console can&apos;t do, such as running a command that asks questions.</Text>
+            <div className={cn(panel, 'max-w-2xl space-y-4')}>
+                {command ? (
+                    <div className="space-y-2">
+                        <Heading>On your computer, in a terminal</Heading>
+                        <Text>
+                            On Windows, use the WSL (Ubuntu) terminal, not AWS CloudShell. The command expects the
+                            server&apos;s SSH key at the path after -i; if yours is elsewhere, set SHARED_SERVER_SSH_KEY
+                            on the Console&apos;s <TextLink href="/sites/console/environment">Environment</TextLink>{' '}
+                            page. The prompt ends in ubuntu@…:~$ once you are on the server.
+                        </Text>
+                        <CopyBlock text={command} />
+                    </div>
+                ) : (
+                    <Text>
+                        The Shared Server&apos;s IP address is unknown, so the login command can&apos;t be shown. Set
+                        SHARED_SERVER_IP on the Console&apos;s{' '}
+                        <TextLink href="/sites/console/environment">Environment</TextLink> page.
+                    </Text>
+                )}
+                <Text>
+                    If port 22 is blocked, open the server in the{' '}
+                    <TextLink href="https://lightsail.aws.amazon.com/" target="_blank">
+                        Lightsail console
+                    </TextLink>{' '}
+                    and use Connect using SSH instead.
+                </Text>
+                {siteNames.length > 0 && (
+                    <div className="space-y-2">
+                        <Heading>Then, on the server, to work as a Site</Heading>
+                        <Text>
+                            A Site&apos;s Linux user has no login shell, so su doesn&apos;t work. This opens a shell as
+                            the Site&apos;s user in its live Deployment, where ./app runs the Site&apos;s commands and
+                            they can ask questions. Type exit to go back to ubuntu.
+                        </Text>
+                        {siteNames.map((name) => (
+                            <CopyBlock key={name} text={`sudo -u ${name} -H bash -c 'cd ~/current && exec bash'`} />
+                        ))}
+                    </div>
+                )}
+            </div>
+        </section>
+    );
+}
+
 /** One badge that sums up the Site: still being set up, down, partly down or up. */
 function summary(site: Site): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
     if (site.setup_status === 'failed') {
@@ -194,7 +244,15 @@ function SiteCard({ site }: { site: Site }) {
     );
 }
 
-export default function Dashboard({ sites, server }: { sites: Site[]; server: Server }) {
+export default function Dashboard({
+    sites,
+    server,
+    login_command,
+}: {
+    sites: Site[];
+    server: Server;
+    login_command: string | null;
+}) {
     useEffect(() => {
         const timer = window.setInterval(() => router.reload({ only: ['sites', 'server'] }), REFRESH_MS);
         return () => window.clearInterval(timer);
@@ -305,6 +363,8 @@ export default function Dashboard({ sites, server }: { sites: Site[]; server: Se
                         <BackupCard backup={server.nightly_backup} />
                     </div>
                 </section>
+
+                <ServerLogin command={login_command} siteNames={sites.map((site) => site.name)} />
             </div>
         </AppLayout>
     );

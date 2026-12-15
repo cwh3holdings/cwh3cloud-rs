@@ -47,6 +47,10 @@ pub async fn show() -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Dashboard",
-        props! { sites, server => shared_server::health().await },
+        props! {
+            sites,
+            server => shared_server::health().await,
+            login_command => shared_server::login_command().await,
+        },
     ))
 }
