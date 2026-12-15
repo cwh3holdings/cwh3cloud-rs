@@ -15,7 +15,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use rustls_pki_types::PrivateKeyDer;
 use rustls_pki_types::pem::PemObject;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::services::GitHub;
@@ -285,6 +285,44 @@ pub struct Owner {
 /// The App the Console signs in as. Fails when the key is wrong or the App was deleted.
 pub async fn app() -> laravel::Result<App> {
     Ok(as_app().await?.get("/app").await?.ensure_successful()?.json()?)
+}
+
+/// What GitHub says about an account name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    Organization,
+    User,
+    /// GitHub has no account by that name.
+    Missing,
+    /// GitHub couldn't be asked just now, or gave an answer the Console doesn't understand.
+    Unchecked,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+/// Whether a login is an organization or a person, from GitHub's public profile. Needs no App,
+/// so it works before one exists.
+pub async fn account_kind(login: &str) -> AccountKind {
+    let Ok(response) = api().get(format!("/users/{login}")).await else {
+        return AccountKind::Unchecked;
+    };
+    if response.status() == 404 {
+        return AccountKind::Missing;
+    }
+    let account: Option<Account> = response
+        .ensure_successful()
+        .ok()
+        .and_then(|response| response.json().ok());
+    match account.as_ref().map(|account| account.kind.as_str()) {
+        Some("Organization") => AccountKind::Organization,
+        Some("User") => AccountKind::User,
+        _ => AccountKind::Unchecked,
+    }
 }
 
 /// An App GitHub just registered from the Console's manifest, with its private key and webhook

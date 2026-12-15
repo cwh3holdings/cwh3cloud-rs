@@ -1,5 +1,5 @@
 import { ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { FormField } from '@/components/form-field';
 import { AppLayout } from '@/components/layouts';
@@ -25,6 +25,12 @@ type Props = {
 /** GitHub's own rule for account and organization names. */
 const ORGANIZATION = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 
+/** What GitHub said about a name, as the Console passes it on. */
+type Kind = 'organization' | 'user' | 'missing' | 'unchecked';
+
+/** How long to wait after the last keystroke before asking GitHub, so typing doesn't ask once a letter. */
+const CHECK_DELAY_MS = 400;
+
 function createUrl(organization: string, state: string): string {
     const path = organization
         ? `/organizations/${encodeURIComponent(organization)}/settings/apps/new`
@@ -35,9 +41,54 @@ function createUrl(organization: string, state: string): string {
 
 export default function GitHub({ state, manifest, is_configured, connected, problem }: Props) {
     const [organization, setOrganization] = useState('');
+    const [checked, setChecked] = useState<{ name: string; kind: Kind } | null>(null);
     const trimmed = organization.trim();
-    const organizationError =
-        trimmed && !ORGANIZATION.test(trimmed) ? "That isn't a GitHub organization name." : undefined;
+    const isWellFormed = !trimmed || ORGANIZATION.test(trimmed);
+
+    useEffect(() => {
+        if (!trimmed || !isWellFormed) {
+            return;
+        }
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => {
+            fetch(`/server/github/accounts/${encodeURIComponent(trimmed)}`, {
+                headers: { accept: 'application/json' },
+                signal: controller.signal,
+            })
+                .then((response) => (response.ok ? response.json() : { kind: 'unchecked' }))
+                .then((answer: { kind: Kind }) => setChecked({ name: trimmed, kind: answer.kind }))
+                .catch((error: unknown) => {
+                    if (!controller.signal.aborted) {
+                        setChecked({ name: trimmed, kind: 'unchecked' });
+                    }
+                    return error;
+                });
+        }, CHECK_DELAY_MS);
+
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [trimmed, isWellFormed]);
+
+    const kind = checked?.name === trimmed ? checked.kind : null;
+    const organizationError = !isWellFormed
+        ? "That isn't a GitHub organization name."
+        : kind === 'missing'
+          ? 'GitHub has no organization by that name. Check the spelling.'
+          : kind === 'user'
+            ? `${trimmed} is a person’s account, not an organization. To create the App there, sign in to GitHub as ${trimmed} and leave this box empty.`
+            : undefined;
+    const organizationNote = !trimmed
+        ? undefined
+        : kind === 'organization'
+          ? `${trimmed} is a GitHub organization.`
+          : kind === 'unchecked'
+            ? 'GitHub couldn’t be asked about that name just now, so check the spelling yourself before you go on.'
+            : isWellFormed && kind === null
+              ? 'Checking with GitHub…'
+              : undefined;
+    const canCreate = !trimmed || kind === 'organization' || kind === 'unchecked';
 
     return (
         <AppLayout
@@ -92,9 +143,14 @@ export default function GitHub({ state, manifest, is_configured, connected, prob
                         error={organizationError}
                         autoComplete="off"
                     />
+                    {organizationNote && (
+                        <p className="text-sm text-zinc-500 dark:text-white/60" aria-live="polite">
+                            {organizationNote}
+                        </p>
+                    )}
                     <form method="post" action={createUrl(trimmed, state)}>
                         <input type="hidden" name="manifest" value={manifest} />
-                        <Button type="submit" disabled={Boolean(organizationError)}>
+                        <Button type="submit" disabled={!canCreate}>
                             <ExternalLink />
                             {is_configured ? 'Create a new GitHub App' : 'Create GitHub App'}
                         </Button>

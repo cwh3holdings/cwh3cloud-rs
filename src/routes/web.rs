@@ -101,6 +101,7 @@ pub fn routes(route: &mut Router) {
                 route.put("/sites/{site}/environment", environment::update);
                 route.get("/server/github", github_app::show);
                 route.get("/server/github/callback", github_app::callback);
+                route.get("/server/github/accounts/{login}", github_app::account);
             });
         });
     });
