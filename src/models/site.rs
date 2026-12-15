@@ -48,6 +48,15 @@ pub struct Site {
     /// What setting up the Storage Service printed, newest line last.
     #[default]
     pub storage_output: String,
+    /// The domains the Site sends email from, its main Domain's first, once its Email Service
+    /// has been set up.
+    #[default]
+    pub email_domains: Json<Vec<String>>,
+    /// Where setting up the Email Service stands. `None` until it is set up.
+    pub email_status: Option<SetupStatus>,
+    /// What setting up the Email Service printed, newest line last.
+    #[default]
+    pub email_output: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -83,10 +92,26 @@ impl Site {
         matches!(self.storage_status, Some(SetupStatus::Queued | SetupStatus::Running))
     }
 
-    /// Whether the Storage Service may be set up: once the Site itself is set up, and never for
-    /// the Console, whose `.env` holds its own AWS key.
-    pub fn can_use_storage(&self) -> bool {
+    /// Whether the Email Service is waiting for, or in the middle of, being set up.
+    pub fn is_setting_up_email(&self) -> bool {
+        matches!(self.email_status, Some(SetupStatus::Queued | SetupStatus::Running))
+    }
+
+    /// Whether the Site's AWS Services (Storage, Email) may be set up: once the Site itself is
+    /// set up, and never for the Console, whose `.env` holds its own AWS key.
+    pub fn can_use_aws_services(&self) -> bool {
         !self.is_console() && self.setup_status == Some(SetupStatus::Succeeded)
+    }
+
+    /// Whether the Storage Service may be set up. See [`Self::can_use_aws_services`].
+    pub fn can_use_storage(&self) -> bool {
+        self.can_use_aws_services()
+    }
+
+    /// Whether the Email Service may be set up: as Storage, and the Site needs a Domain to send
+    /// from.
+    pub fn can_use_email(&self) -> bool {
+        self.can_use_aws_services() && !self.domain.is_empty()
     }
 
     /// Whether a setup, Deployment or Revert is waiting or running, so the Site's Domains can't

@@ -3,7 +3,7 @@
 //! The Console only ever adds A records. A name that already points somewhere else is left
 //! alone and refused, and nothing here creates a hosted zone, which would cost money.
 
-use crate::support::aws::{Aws, Request, blocks, first, unescape};
+use crate::support::aws::{Aws, Request, blocks, escape, first, unescape};
 use crate::support::shared_server;
 
 const HOST: &str = "route53.amazonaws.com";
@@ -70,7 +70,7 @@ pub async fn point_at_server(domain: &str) -> laravel::Result<Result<Outcome, Pr
     let route53 = Route53 { aws };
 
     let zone = match route53.hosted_zone_for(domain).await {
-        Ok(Some(zone)) => zone,
+        Ok(Some((zone, _))) => zone,
         Ok(None) => return Ok(Ok(Outcome::NoZone)),
         Err(reason) => return Ok(Err(Problem::Failed(reason))),
     };
@@ -91,6 +91,61 @@ pub async fn point_at_server(domain: &str) -> laravel::Result<Result<Outcome, Pr
     // comes before the record has spread fails the certificate. Route 53 says INSYNC once all of
     // its DNS servers for the zone have the change.
     Ok(Ok(Outcome::Created(route53.wait_until_live(&change).await)))
+}
+
+/// The name of the Route 53 hosted zone that holds `domain`, such as `example.com` for
+/// `www.example.com`. `None` without the Console's AWS key, outside Route 53, or when Route 53
+/// can't be asked.
+pub async fn zone_name_for(domain: &str) -> Option<String> {
+    let route53 = Route53 {
+        aws: Aws::from_config()?,
+    };
+    route53
+        .hosted_zone_for(domain)
+        .await
+        .ok()
+        .flatten()
+        .map(|(_, name)| name)
+}
+
+/// Adds a CNAME record `name` → `value`, such as one of a domain's DKIM records for SES, unless
+/// it is already there. Returns what happened, for a setup log, or why the name can't be used:
+/// any other record already at that name is left alone. Like the A records, nothing is ever
+/// changed or deleted.
+pub async fn add_cname(name: &str, value: &str) -> Result<String, String> {
+    let Some(aws) = Aws::from_config() else {
+        return Ok(format!(
+            "Add a CNAME record for {name} pointing at {value} where its DNS is kept."
+        ));
+    };
+    let route53 = Route53 { aws };
+    let Some((zone, zone_name)) = route53.hosted_zone_for(name).await? else {
+        return Ok(format!(
+            "{name} isn't in a Route 53 hosted zone, so add a CNAME record for it pointing at {value} where its DNS is kept."
+        ));
+    };
+    let records = route53.records_named(&zone, name).await?;
+    if let Some(record) = records.first() {
+        let points_at_value = record.kind == "CNAME"
+            && record.values.len() == 1
+            && record.values[0].trim_end_matches('.').eq_ignore_ascii_case(value);
+        if points_at_value {
+            return Ok(format!("{name} already points at {value}."));
+        }
+        let target = if record.values.is_empty() {
+            "an alias".to_owned()
+        } else {
+            record.values.join(", ")
+        };
+        return Err(format!(
+            "{name} already has a {} record in Route 53 ({target}). Remove it in Route 53 first.",
+            record.kind
+        ));
+    }
+    route53.create_record(&zone, name, "CNAME", value).await?;
+    Ok(format!(
+        "Added a CNAME record for {name} → {value} in Route 53 ({zone_name})."
+    ))
 }
 
 /// A record set at one name, as Route 53 lists it.
@@ -137,10 +192,11 @@ struct Route53 {
 }
 
 impl Route53 {
-    /// The public hosted zone with the longest name that holds `domain`, as its id.
-    async fn hosted_zone_for(&self, domain: &str) -> Result<Option<String>, String> {
+    /// The public hosted zone with the longest name that holds `domain`, as its id and its name
+    /// (without the final dot).
+    async fn hosted_zone_for(&self, domain: &str) -> Result<Option<(String, String)>, String> {
         let name = fqdn(domain);
-        let mut best: Option<(String, usize)> = None;
+        let mut best: Option<(String, String)> = None;
         let mut marker: Option<String> = None;
         loop {
             let query = marker
@@ -157,8 +213,12 @@ impl Route53 {
                 };
                 let zone_name = zone_name.to_ascii_lowercase();
                 let holds = name == zone_name || name.ends_with(&format!(".{zone_name}"));
-                if holds && best.as_ref().is_none_or(|(_, length)| zone_name.len() > *length) {
-                    best = Some((id.trim_start_matches("/hostedzone/").to_owned(), zone_name.len()));
+                if holds
+                    && best
+                        .as_ref()
+                        .is_none_or(|(_, best_name)| zone_name.len() > best_name.len())
+                {
+                    best = Some((id.trim_start_matches("/hostedzone/").to_owned(), zone_name));
                 }
             }
             if first(&body, "IsTruncated") != Some("true") {
@@ -169,7 +229,7 @@ impl Route53 {
                 break;
             }
         }
-        Ok(best.map(|(id, _)| id))
+        Ok(best.map(|(id, name)| (id, name.trim_end_matches('.').to_owned())))
     }
 
     /// The record sets at exactly `domain`.
@@ -186,21 +246,27 @@ impl Route53 {
         Ok(parse_records(&body, &name))
     }
 
-    /// Adds the record and returns the id of the change, for [`Self::wait_until_live`].
+    /// Adds an A record and returns the id of the change, for [`Self::wait_until_live`].
     async fn create_a_record(&self, zone: &str, domain: &str, ip: &str) -> Result<String, String> {
+        self.create_record(zone, domain, "A", ip).await
+    }
+
+    /// Adds one record and returns the id of the change.
+    async fn create_record(&self, zone: &str, name: &str, kind: &str, value: &str) -> Result<String, String> {
         let body = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>"#,
                 r#"<ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/{version}/">"#,
                 "<ChangeBatch><Comment>Added by the CWH3 Cloud Console</Comment><Changes><Change>",
-                "<Action>CREATE</Action><ResourceRecordSet><Name>{name}</Name><Type>A</Type><TTL>{ttl}</TTL>",
-                "<ResourceRecords><ResourceRecord><Value>{ip}</Value></ResourceRecord></ResourceRecords>",
+                "<Action>CREATE</Action><ResourceRecordSet><Name>{name}</Name><Type>{kind}</Type><TTL>{ttl}</TTL>",
+                "<ResourceRecords><ResourceRecord><Value>{value}</Value></ResourceRecord></ResourceRecords>",
                 "</ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>",
             ),
             version = VERSION,
-            name = fqdn(domain),
+            name = fqdn(name),
+            kind = kind,
             ttl = TTL,
-            ip = ip,
+            value = escape(value),
         );
         let response = self
             .send("POST", &format!("/{VERSION}/hostedzone/{zone}/rrset"), &[], &body)

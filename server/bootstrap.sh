@@ -636,9 +636,10 @@ guide_aws_key() {
 	log "Giving the Console an AWS key (optional)"
 	cat <<STEPS
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
-Site's Storage (its own S3 bucket and IAM user) when you ask on the Site's Storage page. It can
-only add A records, and only makes buckets and users named for Sites, which it labels as its own
-and refuses to touch if another Console made them. To make the key, open AWS CloudShell and paste:
+Site's Storage (its own S3 bucket) and Email (Amazon SES from its own domains) when you ask on
+the Site's pages. It can only add A records and the DKIM records SES asks for, and only makes
+buckets and IAM users named for Sites, which it labels as its own and refuses to touch if
+another Console made them. To make the key, open AWS CloudShell and paste:
 
 USER=cwh3-console
 ACCOUNT=\$(aws sts get-caller-identity --query Account --output text)
@@ -649,14 +650,18 @@ JSON
 cat > storage.json <<'JSON'
 $(cat "$release/server/iam/console-storage.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
+cat > email.json <<'JSON'
+$(cat "$release/server/iam/console-email.json" 2>/dev/null || echo "(policy file missing from this Build)")
+JSON
 cat > site-boundary.json <<'JSON'
 $(cat "$release/server/iam/site-boundary.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
-sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" storage.json site-boundary.json
+sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" storage.json email.json site-boundary.json
 aws iam get-policy --policy-arn "arn:aws:iam::\$ACCOUNT:policy/cwh3-site-boundary" >/dev/null 2>&1 \\
   || aws iam create-policy --policy-name cwh3-site-boundary --policy-document file://site-boundary.json
 aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-route53 --policy-document file://route53.json
 aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-storage --policy-document file://storage.json
+aws iam put-user-policy --user-name "\$USER" --policy-name cwh3-console-email --policy-document file://email.json
 aws iam create-access-key --user-name "\$USER"
 
 The last command prints AccessKeyId and SecretAccessKey. You can also add them later on the

@@ -40,6 +40,8 @@ type Site = {
     setup_output: string;
     storage_bucket: string | null;
     storage_status: Status | null;
+    email_status: Status | null;
+    email_domains: string[];
 };
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -373,6 +375,21 @@ export default function Show({
                         <Text className="ms-auto">
                             {site.storage_status === null ? 'Set up storage →' : 'See storage →'}
                         </Text>
+                    </Link>
+                )}
+
+                {!is_console && (
+                    <Link
+                        href={`/sites/${site.name}/email`}
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>Email</Heading>
+                        <Text>
+                            {site.email_status === 'succeeded'
+                                ? `It sends through Amazon SES from ${site.email_domains.join(', ')}.`
+                                : 'Sends email, such as signup verification, through Amazon SES.'}
+                        </Text>
+                        <Text className="ms-auto">{site.email_status === null ? 'Set up email →' : 'See email →'}</Text>
                     </Link>
                 )}
 

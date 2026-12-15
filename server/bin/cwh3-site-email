@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Turns on the Email Service for a Site: points its mailer at Amazon SES and
+# gives it the access key of its own IAM user, which may only send email from
+# the Site's own domains. MAIL_FROM_ADDRESS is the default sender and
+# MAIL_FROM_DOMAINS lists every domain the Site may send from. The Console
+# adds the domains to SES and makes the IAM user and the key; this only writes
+# them into the Site's .env, then restarts the Site so it reads them.
+#
+# The key comes over stdin, two lines (access key ID, then secret), so it
+# never shows up in the process list. Safe to run again: it replaces the same
+# lines. The .env it replaces is kept in the Environment page's history.
+#
+# The Console runs this through sudo (server/sudoers/cwh3-console), so it is
+# safe with any arguments: it only touches the .env of a Site cwh3-site-create
+# made, only these settings, and never the Console's own .env, which holds
+# the Console's AWS key.
+#
+# Usage (as root): cwh3-site-email NAME FROM_ADDRESS DOMAIN[,DOMAIN...] < key
+set -euo pipefail
+
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 3 ]] || die "Usage: $0 NAME FROM_ADDRESS DOMAIN[,DOMAIN...] < key" 64
+
+NAME="$1"
+FROM="$2"
+FROM_DOMAINS="$3"
+check_site_name "$NAME"
+load_site "$NAME"
+
+DOMAIN_RE='^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$'
+if [[ -z "$FROM_DOMAINS" || "$FROM_DOMAINS" == *, || "$FROM_DOMAINS" == ,* || "$FROM_DOMAINS" == *,,* ]]; then
+	die "Not a list of domains: $FROM_DOMAINS" 65
+fi
+IFS=, read -r -a domain_list <<<"$FROM_DOMAINS"
+for domain in "${domain_list[@]}"; do
+	[[ "$domain" =~ $DOMAIN_RE ]] || die "Not a domain: $domain" 65
+done
+[[ "$FROM" =~ ^[a-z0-9._+-]+@[a-z0-9.-]+$ ]] || die "Not an email address: $FROM" 65
+[[ ",$FROM_DOMAINS," == *",${FROM#*@},"* ]] || die "$FROM isn't at one of the domains $FROM_DOMAINS." 65
+
+SHARED="$SITE_HOME/shared"
+ENV_FILE="$SHARED/.env"
+if [[ -L "$SHARED" || ! -f "$ENV_FILE" || -L "$ENV_FILE" ]]; then
+	die "$ENV_FILE is missing. Create the Site first."
+fi
+
+KEY_ID=""
+KEY_SECRET=""
+read -r KEY_ID || true
+read -r KEY_SECRET || true
+# The exact shapes AWS uses, which also keeps anything else out of the .env.
+[[ "$KEY_ID" =~ ^AKIA[A-Z0-9]{16}$ ]] || die "The first line of stdin must be an IAM access key ID." 65
+[[ "$KEY_SECRET" =~ ^[A-Za-z0-9/+]{40}$ ]] || die "The second line of stdin must be an IAM secret access key." 65
+
+# The same lock as the Environment page, so the two never change the .env at once.
+exec 9>"/run/lock/cwh3-site-env-$NAME.lock"
+flock 9
+
+declare -A SETTINGS=(
+	[MAIL_MAILER]=ses
+	[MAIL_FROM_ADDRESS]="$FROM"
+	[MAIL_FROM_DOMAINS]="$FROM_DOMAINS"
+	[AWS_ACCESS_KEY_ID]="$KEY_ID"
+	[AWS_SECRET_ACCESS_KEY]="$KEY_SECRET"
+	[AWS_DEFAULT_REGION]=us-east-1
+)
+KEYS=(MAIL_MAILER MAIL_FROM_ADDRESS MAIL_FROM_DOMAINS AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION)
+
+# Rewrite the .env with these settings replaced (or added at the end), as a new
+# file owned by the Site and moved into place in one step.
+NEW_ENV=$(mktemp "$SHARED/.env.XXXXXX")
+trap 'rm -f "$NEW_ENV"' EXIT
+declare -A written=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+	key=${line%%=*}
+	if [[ "$line" == *=* && -n "${SETTINGS[$key]+set}" ]]; then
+		if [[ -z "${written[$key]+set}" ]]; then
+			printf '%s=%s\n' "$key" "${SETTINGS[$key]}" >>"$NEW_ENV"
+			written[$key]=1
+		fi
+	else
+		printf '%s\n' "$line" >>"$NEW_ENV"
+	fi
+done <"$ENV_FILE"
+added_header=0
+for key in "${KEYS[@]}"; do
+	if [[ -z "${written[$key]+set}" ]]; then
+		if ((!added_header)); then
+			printf '\n# Email (Amazon SES), set by CWH3 Cloud\n' >>"$NEW_ENV"
+			added_header=1
+		fi
+		printf '%s=%s\n' "$key" "${SETTINGS[$key]}" >>"$NEW_ENV"
+	fi
+done
+
+HISTORY="$ENV_HISTORY_DIR/$NAME"
+install -d -m 0755 /var/lib/cwh3
+install -d -m 0700 "$ENV_HISTORY_DIR" "$HISTORY"
+version=$(keep_env_version "$ENV_FILE" "$HISTORY")
+chown "$NAME:$NAME" "$NEW_ENV"
+chmod 0600 "$NEW_ENV"
+mv -f "$NEW_ENV" "$ENV_FILE"
+trap - EXIT
+echo "Set MAIL_MAILER=ses, MAIL_FROM_ADDRESS=$FROM, MAIL_FROM_DOMAINS=$FROM_DOMAINS and the Site's own AWS key in its .env. The .env it replaced is kept as $version."
+
+# A running Site read its .env when it started, so restart it. A Site that
+# isn't running yet reads the new one when its first Deployment starts it.
+if systemctl is-active --quiet "$SITE_UNIT"; then
+	systemctl restart "$SITE_UNIT"
+	if wait_until_up "$SITE_PORT"; then
+		echo "Restarted the Site."
+	else
+		echo "Restarted the Site, but it isn't answering /up yet." >&2
+	fi
+fi
+restart_site_worker
