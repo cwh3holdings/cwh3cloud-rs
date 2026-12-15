@@ -15,7 +15,7 @@ import {
     AlertDialogTitle,
     AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { Alert, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -248,6 +248,9 @@ export default function Show({
             {!github_is_configured && (
                 <Alert>
                     <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
+                    <AlertDescription>
+                        <TextLink href="/server/github">Set up the GitHub App</TextLink>
+                    </AlertDescription>
                 </Alert>
             )}
 

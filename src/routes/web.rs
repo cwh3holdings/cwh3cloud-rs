@@ -6,8 +6,8 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     agents, auto_deploy, cdn, commands, console_queue, dashboard, database, deployments, domains, email, environment,
-    github_webhook, logs, oauth, queue, scheduler, server_caddy, server_cpu, server_memory, server_postgres,
-    server_restart, server_updates, sites, skills, storage,
+    github_app, github_webhook, logs, oauth, queue, scheduler, server_caddy, server_cpu, server_memory,
+    server_postgres, server_restart, server_updates, sites, skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -95,10 +95,12 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}/storage", storage::show);
             route.post("/sites/{site}/storage", storage::set_up);
 
-            // Shows the Site's secrets, so it asks for the password again (every 3 hours at most).
+            // Shows or rewrites secrets, so it asks for the password again (every 3 hours at most).
             route.middleware(require_password_confirmation).group(|route| {
                 route.get("/sites/{site}/environment", environment::show);
                 route.put("/sites/{site}/environment", environment::update);
+                route.get("/server/github", github_app::show);
+                route.get("/server/github/callback", github_app::callback);
             });
         });
     });

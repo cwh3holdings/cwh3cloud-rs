@@ -28,6 +28,12 @@ pub const MANAGED_KEYS: [(&str, &str); 5] = [
     ),
 ];
 
+/// Reads and saves a Site's .env, or the Console's own when the Site is `console`.
+pub const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-env";
+
+/// `cwh3-site-env` exits with this when the .env changed after the Console read it.
+pub const CHANGED_SINCE_READ: i32 = 75;
+
 /// The largest .env `cwh3-site-env` accepts.
 pub const MAX_BYTES: usize = 65_536;
 
@@ -96,6 +102,33 @@ pub fn normalize(contents: &str) -> String {
     contents
 }
 
+/// `contents` with `key` set to `value`: the last line that sets `key` is replaced, and any
+/// earlier ones removed, or the line is added at the end. `value` is written as it is, so it must
+/// not need quoting.
+pub fn set_value(contents: &str, key: &str, value: &str) -> String {
+    let sets_key = |line: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        line.strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    let lines: Vec<&str> = contents.lines().collect();
+    let last = lines.iter().rposition(|line| sets_key(line));
+    let mut result = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if Some(index) == last {
+            result.push_str(&format!("{key}={value}\n"));
+        } else if !sets_key(line) {
+            result.push_str(line);
+            result.push('\n');
+        }
+    }
+    if last.is_none() {
+        result.push_str(&format!("{key}={value}\n"));
+    }
+    result
+}
+
 pub fn sha256(contents: &str) -> String {
     Sha256::digest(contents.as_bytes())
         .iter()
@@ -106,6 +139,23 @@ pub fn sha256(contents: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sets_a_value_in_place_or_at_the_end() {
+        let contents = "APP_NAME=Console\nGITHUB_APP_CLIENT_ID=\n# note\nGITHUB_APP_CLIENT_ID=old\nAPP_URL=https://console.example.com\n";
+        assert_eq!(
+            set_value(contents, "GITHUB_APP_CLIENT_ID", "Iv1.new"),
+            "APP_NAME=Console\n# note\nGITHUB_APP_CLIENT_ID=Iv1.new\nAPP_URL=https://console.example.com\n"
+        );
+        assert_eq!(
+            set_value("APP_NAME=Console", "GITHUB_WEBHOOK_SECRET", "abc"),
+            "APP_NAME=Console\nGITHUB_WEBHOOK_SECRET=abc\n"
+        );
+        assert_eq!(
+            set_value("GITHUB_APP_CLIENT_ID_OLD=x\n", "GITHUB_APP_CLIENT_ID", "y"),
+            "GITHUB_APP_CLIENT_ID_OLD=x\nGITHUB_APP_CLIENT_ID=y\n"
+        );
+    }
 
     #[test]
     fn reads_settings_the_way_the_site_does() {
