@@ -211,9 +211,31 @@ pub fn is_code(value: &str) -> bool {
     (1..=128).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
+/// GitHub's rule for account and organization names: letters, digits and single hyphens, not at
+/// either end, at most 39 characters.
+pub fn is_account_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=39).contains(&bytes.len())
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        && bytes.first() != Some(&b'-')
+        && bytes.last() != Some(&b'-')
+        && !value.contains("--")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_names_follow_githubs_rule() {
+        assert!(is_account_name("example-org"));
+        assert!(is_account_name("a1"));
+        assert!(!is_account_name("-example"));
+        assert!(!is_account_name("example-"));
+        assert!(!is_account_name("ex--ample"));
+        assert!(!is_account_name("ex/ample"));
+        assert!(!is_account_name(&"a".repeat(40)));
+    }
 
     #[test]
     fn checks_what_github_sends_back() {

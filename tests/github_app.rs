@@ -106,6 +106,47 @@ async fn the_page_shows_the_connected_app_and_the_manifest(app: Application) -> 
 }
 
 #[laravel::test]
+async fn the_page_can_check_an_organization_name(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let http = client::fake()
+        .with(
+            "api.github.com/users/example-org",
+            json!({ "login": "example-org", "type": "Organization" }),
+        )
+        .with(
+            "api.github.com/users/someone",
+            json!({ "login": "someone", "type": "User" }),
+        )
+        .with("api.github.com/users/busy-org", client::response().status(403))
+        .with("api.github.com/users/*", client::response().status(404));
+
+    for (login, kind) in [
+        ("example-org", json!("organization")),
+        ("someone", json!("user")),
+        ("exmaple-org", json!("missing")),
+        ("busy-org", json!("unchecked")),
+    ] {
+        app.get(format!("/server/github/accounts/{login}"))
+            .acting_as(&user)
+            .with_session(session(None))
+            .await
+            .assert_ok()
+            .assert_json(json!({ "kind": kind }));
+    }
+
+    let asked = http.recorded().len();
+    app.get("/server/github/accounts/not--a-name")
+        .acting_as(&user)
+        .with_session(session(None))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "kind": "missing" }));
+    assert_eq!(http.recorded().len(), asked, "asked GitHub about a name it can't have");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_callback_for_another_page_saves_nothing(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let http = client::fake();

@@ -1,6 +1,6 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::support::github;
 use crate::support::github_app_setup::{self, STATE_KEY};
@@ -60,6 +60,23 @@ pub async fn show(session: Session) -> laravel::Result<Page> {
             problem,
         },
     ))
+}
+
+#[derive(Deserialize)]
+pub struct AccountParams {
+    login: String,
+}
+
+/// Whether a GitHub login is an organization, a person, or unknown to GitHub, so the page can
+/// catch a mistyped organization before sending the person to GitHub.
+pub async fn account(Params(params): Params<AccountParams>) -> laravel::Result<Response> {
+    let kind = if github_app_setup::is_account_name(&params.login) {
+        github::account_kind(&params.login).await
+    } else {
+        github::AccountKind::Missing
+    };
+
+    Ok(serde_json::to_string(&serde_json::json!({ "kind": kind }))?.with_header("content-type", "application/json"))
 }
 
 #[laravel::query]

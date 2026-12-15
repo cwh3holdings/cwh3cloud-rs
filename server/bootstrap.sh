@@ -582,7 +582,7 @@ github_app_steps() {
   1. Sign in to the Console and open https://$CONSOLE_DOMAIN/server/github
   2. Press Create GitHub App. GitHub opens with the App filled in; press its Create button.
      A private App can only be installed where it's created, so if your repos belong to an
-     organization, enter that organization first.
+     organization, enter that organization first. The page checks the name with GitHub.
   3. GitHub sends you back, the Console saves the App and restarts, and GitHub asks where to
      install it: choose $REPO (so the Console can update itself) and each Site's repo.
 STEPS
