@@ -62,7 +62,7 @@ trap 'rm -f "$backup"' EXIT
 cp -p "$caddy_file" "$backup"
 
 write_site_caddy "$NAME" "$SITE_PORT" "$served" "$redirected"
-if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+if ! validate_caddy; then
 	cp -p "$backup" "$caddy_file"
 	die "Caddy rejected the new config, so the Domains are unchanged."
 fi

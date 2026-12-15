@@ -128,7 +128,7 @@ export default function Agents({ site, tokens, apps, new_token, mcp_url }: Props
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
                     {
-                        " · Lets a coding agent working on this Site's repository read its Deployments, logs, .env names and database schema through the Console's MCP server. Agents can only read, and only this Site."
+                        " · Lets a coding agent working on this Site's repository read its Deployments, logs, requests, failed jobs, migrations, .env names and database schema through the Console's MCP server. Agents can only read, and only this Site."
                     }
                 </>
             }

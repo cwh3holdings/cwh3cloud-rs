@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Reads a few things about a Site for the Console's MCP server, which coding
+# agents use to look into a Site. It only reads.
+#
+#   cwh3-site-inspect NAME failed-jobs [LIMIT]
+#       The newest failed queue jobs (20 if left out, at most 50), as one JSON
+#       array of {id, queue, failed_at, job, error}: job is the payload's
+#       display_name, or its job when it has none, and error the first 4,000
+#       characters of the error. Prints "missing" when the Site's database
+#       has no failed_jobs table.
+#   cwh3-site-inspect NAME migrations
+#       Which migrations have run on the Site's database, and which its live
+#       Deployment has, one per line:
+#         ran<TAB>BATCH<TAB>MIGRATION   from the migrations table
+#         file<TAB>MIGRATION            compiled into the live Deployment
+#       or "table=missing" in place of the ran lines when there is no
+#       migrations table. A Site's migrations are compiled into its binary,
+#       so the file lines come from the binary's own migrate:status, which
+#       only reads. No live Deployment means no file lines.
+#   cwh3-site-inspect NAME access-log BYTES
+#       The end of the Site's Caddy access log (/var/log/caddy/NAME.log, one
+#       JSON object per request), at most its last BYTES bytes (up to 4 MB),
+#       after a first line "size=<the file's size in bytes> modified=<its
+#       mtime, in seconds since 1970>". Prints only "size=0 modified=0" when
+#       Caddy hasn't written the file yet.
+#
+# The Console runs this through sudo (server/sudoers/cwh3-console), so it is
+# safe with any arguments. Database reads and the binary run as the Site's own
+# user, never as a superuser.
+#
+# Exit codes: 64 usage, 65 bad input.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+usage() {
+	die "Usage: $0 NAME failed-jobs [LIMIT] | NAME migrations | NAME access-log BYTES" 64
+}
+
+require_root
+[[ $# -ge 2 ]] || usage
+NAME="$1"
+ACTION="$2"
+check_site_name "$NAME"
+load_site "$NAME"
+
+# Runs SQL as the Site's own database role over the local socket. Unaligned,
+# tuples only, a tab between columns.
+site_sql() {
+	runuser -u "$NAME" -- env -i PATH=/usr/bin:/bin HOME="$SITE_HOME" \
+		psql -X -q -t -A -F $'\t' -v ON_ERROR_STOP=1 -d "$NAME" -c "$1" </dev/null
+}
+
+has_table() {
+	[[ "$(site_sql "SELECT to_regclass('public.$1') IS NOT NULL")" == t ]]
+}
+
+case "$ACTION" in
+failed-jobs)
+	[[ $# -le 3 ]] || usage
+	LIMIT="${3:-20}"
+	[[ "$LIMIT" =~ ^[1-9][0-9]?$ && "$LIMIT" -le 50 ]] || die "LIMIT is a number from 1 to 50." 65
+	if ! has_table failed_jobs; then
+		echo missing
+		exit 0
+	fi
+	# The job's name is read from the payload's text, not parsed as JSON, so
+	# one payload that isn't valid JSON can't break the list...
+	site_sql "SELECT coalesce(json_agg(j ORDER BY j.failed_at DESC, j.id DESC), '[]') FROM (
+		SELECT id, queue, failed_at,
+			coalesce(substring(payload FROM '\"display_name\":\"([^\"]*)\"'),
+				substring(payload FROM '\"job\":\"([^\"]*)\"')) AS job,
+			left(error, 4000) AS error
+		FROM public.failed_jobs
+		ORDER BY failed_at DESC, id DESC
+		LIMIT $LIMIT
+	) j"
+	;;
+migrations)
+	[[ $# -eq 2 ]] || usage
+	if has_table migrations; then
+		site_sql "SELECT 'ran', batch, migration FROM public.migrations ORDER BY batch, id"
+	else
+		echo table=missing
+	fi
+	CURRENT="$SITE_HOME/current"
+	[[ -x "$CURRENT/app" ]] || exit 0
+	# Every migration the binary has is listed, ran or pending, except those
+	# it marks "ran, not registered", which only the table has...
+	status=$(cd "$CURRENT" && timeout --kill-after=5s 60s \
+		runuser -u "$NAME" -- env -i \
+		HOME="$SITE_HOME" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 NO_COLOR=1 \
+		APP_BASE_PATH="$CURRENT" \
+		"$CURRENT/app" migrate:status </dev/null)
+	grep -v 'not registered' <<<"$status" |
+		grep -oE '^[[:space:]]*[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{6}_[A-Za-z0-9_]+' |
+		tr -d '[:blank:]' | sed 's/^/file\t/' | sort || true
+	;;
+access-log)
+	[[ $# -eq 3 ]] || usage
+	BYTES="$3"
+	[[ "$BYTES" =~ ^[1-9][0-9]{0,6}$ && "$BYTES" -le 4194304 ]] || die "BYTES is a number from 1 to 4194304." 65
+	log="/var/log/caddy/$NAME.log"
+	[[ ! -L "$log" ]] || die "$log is a link; not reading it." 65
+	if [[ ! -f "$log" ]]; then
+		echo "size=0 modified=0"
+		exit 0
+	fi
+	stat -c 'size=%s modified=%Y' "$log"
+	tail -c "$BYTES" "$log"
+	;;
+*)
+	usage
+	;;
+esac

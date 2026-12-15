@@ -165,3 +165,77 @@ async fn tools_answer_about_the_tokens_site_only(app: Application) -> laravel::R
 
     Ok(())
 }
+
+#[laravel::test]
+async fn agents_read_failed_jobs_migrations_and_requests(app: Application) -> laravel::Result<()> {
+    let demo = site("demo", 8101).await?;
+    let (token, _) = AgentToken::issue(&demo, "Laptop").await?;
+    let now = laravel::time::Timestamp::now().as_second() as f64;
+    let request = |seconds_ago: f64, uri: &str, status: u16| {
+        json!({ "ts": now - seconds_ago, "request": { "method": "GET", "host": "demo.example.com", "uri": uri }, "duration": 0.25, "status": status })
+            .to_string()
+    };
+    let log = format!(
+        "size=900 modified=1765800000\n{}\n{}\n{}\n",
+        request(7200.0, "/old", 500),
+        request(60.0, "/missing?token=secret", 404),
+        request(30.0, "/", 200),
+    );
+    let _processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo failed-jobs 5",
+            r#"[{"id":3,"queue":"default","failed_at":"2026-12-15T10:00:00","job":"app::jobs::SendWelcome","error":"connection refused"}]"#,
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo migrations",
+            "ran\t1\t0001_01_01_000000_create_users_table\nran\t1\t2026_01_01_000000_dropped\nfile\t0001_01_01_000000_create_users_table\nfile\t2026_12_15_000000_create_posts_table\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-inspect demo access-log 4194304", log);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(1, "list-failed-jobs", json!({ "limit": 5 })))
+        .await
+        .assert_json_path("result.structuredContent.failed_jobs.0.job", "app::jobs::SendWelcome")
+        .assert_json_path("result.structuredContent.failed_jobs.0.error", "connection refused");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(2, "list-failed-jobs", json!({ "limit": 51 })))
+        .await
+        .assert_json_path("result.isError", true);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(3, "get-migrations", json!({})))
+        .await
+        .assert_json_path("result.structuredContent.migrations_table", true)
+        .assert_json_path(
+            "result.structuredContent.pending",
+            json!(["2026_12_15_000000_create_posts_table"]),
+        )
+        .assert_json_path(
+            "result.structuredContent.ran_without_file",
+            json!(["2026_01_01_000000_dropped"]),
+        )
+        .assert_json_path("result.structuredContent.files_in_live_deployment", 2);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(4, "get-requests", json!({ "period": "hour" })))
+        .await
+        .assert_json_path("result.structuredContent.period", "hour")
+        .assert_json_path("result.structuredContent.requests", 2)
+        .assert_json_path("result.structuredContent.domains.0.status_4xx", 1)
+        .assert_json_path("result.structuredContent.errors.0.path", "/missing")
+        .assert_json_path("result.structuredContent.note", Value::Null)
+        .assert_dont_see("secret");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(5, "get-requests", json!({ "period": "week" })))
+        .await
+        .assert_json_path("result.isError", true);
+
+    Ok(())
+}
