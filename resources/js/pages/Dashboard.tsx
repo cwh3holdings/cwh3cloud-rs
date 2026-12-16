@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { duration, shortSha, timeAgo, timeFromNow } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
+import { type Services, servicesBadge } from '@/components/site-services';
 
 type Site = {
     name: string;
@@ -22,6 +23,7 @@ type Site = {
     live_commit: string | null;
     deployed_at: string | null;
     auto_deploy: boolean;
+    services: Services;
 };
 
 type Usage = { used_bytes: number; total_bytes: number };
@@ -299,7 +301,7 @@ function ServerLogin({ command, siteNames }: { command: string | null; siteNames
     );
 }
 
-/** One badge that sums up the Site: still being set up, down, partly down or up. */
+/** One badge that sums up the Site: still being set up, its app not running, down, partly down or up. */
 function summary(site: Site): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
     if (site.setup_status === 'failed') {
         return ['red', 'Setup failed'];
@@ -307,11 +309,18 @@ function summary(site: Site): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'gre
     if (site.setup_status === 'queued' || site.setup_status === 'running') {
         return ['blue', 'Setting up'];
     }
+    const servicesProblem = servicesBadge(site.services);
+    if (servicesProblem && servicesProblem[0] === 'red') {
+        return servicesProblem;
+    }
     if (site.domains.length === 0) {
         return ['zinc', 'No Domains known'];
     }
     if (!site.domains.some((domain) => domain.up)) {
         return ['red', 'Down'];
+    }
+    if (servicesProblem) {
+        return servicesProblem;
     }
     if (site.domains.some((domain) => !domain.up)) {
         return ['amber', 'Partly down'];

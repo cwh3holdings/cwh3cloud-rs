@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::jobs::SetUpSite;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site};
-use crate::support::{domain_check, github, shared_server};
+use crate::support::{domain_check, github, shared_server, site_services};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
 const RESERVED_NAMES: [&str; 10] = [
@@ -137,6 +137,7 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
         "sites/Show",
         props! {
             domain_statuses => domain_check::check(site.served_domains()).await,
+            services => site_services::of(&site).await,
             is_console => site.is_console(),
             site,
             deployments => rows,

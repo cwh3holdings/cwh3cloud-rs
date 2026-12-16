@@ -1,0 +1,158 @@
+//! Whether a Site's app and queue worker are running, read from systemd, so the Console can say
+//! plainly when one isn't. systemd restarts a crashed service a few times; if it keeps crashing,
+//! systemd stops trying and the service stays down until it's started again.
+
+use laravel::process;
+use serde::Serialize;
+
+use crate::models::Site;
+
+/// How one of a Site's services is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceState {
+    Running,
+    /// It exited and systemd is about to start it again, or it's still starting.
+    Restarting,
+    /// It kept crashing, so systemd stopped restarting it.
+    Failed,
+    /// It should run but isn't, and systemd isn't restarting it.
+    Stopped,
+    /// It's turned off, as a queue worker is until the Site uses a queue.
+    Off,
+    /// systemd couldn't be asked.
+    Unknown,
+}
+
+impl ServiceState {
+    pub fn is_down(self) -> bool {
+        matches!(self, Self::Failed | Self::Stopped)
+    }
+}
+
+/// A Site's app and its queue worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Services {
+    pub app: ServiceState,
+    pub worker: ServiceState,
+}
+
+/// The systemd units that run a Site's app and its queue worker.
+pub fn units(site: &Site) -> (String, String) {
+    if site.is_console() {
+        (
+            "cwh3-console.service".to_owned(),
+            "cwh3-console-worker.service".to_owned(),
+        )
+    } else {
+        (
+            format!("cwh3-site-{}.service", site.name),
+            format!("cwh3-site-{}-worker.service", site.name),
+        )
+    }
+}
+
+/// How the Site's services are doing, or `None` while nothing is deployed, since then there is
+/// nothing to run.
+pub async fn of(site: &Site) -> Option<Services> {
+    if site.live_release.is_none() && !site.is_console() {
+        return None;
+    }
+    let (app, worker) = units(site);
+    let output = process::run([
+        "systemctl",
+        "show",
+        app.as_str(),
+        worker.as_str(),
+        "--property=Id,ActiveState,SubState,UnitFileState,Result",
+    ])
+    .await
+    .ok()
+    .filter(|result| result.successful())
+    .map(|result| result.output().to_string());
+
+    let Some(output) = output else {
+        return Some(Services {
+            app: ServiceState::Unknown,
+            worker: ServiceState::Unknown,
+        });
+    };
+
+    Some(Services {
+        app: state_of(&output, &app),
+        worker: state_of(&output, &worker),
+    })
+}
+
+/// Reads one unit's block from `systemctl show` output that lists several, one block per unit.
+fn state_of(output: &str, unit: &str) -> ServiceState {
+    let block = output
+        .split("\n\n")
+        .find(|block| block.lines().any(|line| line.trim() == format!("Id={unit}")));
+    let Some(block) = block else {
+        return ServiceState::Unknown;
+    };
+    let value = |key: &str| {
+        block
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+            .unwrap_or_default()
+    };
+    let is_enabled = matches!(value("UnitFileState"), "enabled" | "enabled-runtime" | "static");
+
+    match (value("ActiveState"), value("SubState")) {
+        ("active", "running" | "exited") => ServiceState::Running,
+        ("active", _) | ("activating" | "reloading", _) => ServiceState::Restarting,
+        ("failed", _) => ServiceState::Failed,
+        ("inactive" | "deactivating", _) if is_enabled => ServiceState::Stopped,
+        ("inactive" | "deactivating", _) => ServiceState::Off,
+        _ => ServiceState::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = "cwh3-site-demo.service";
+    const WORKER: &str = "cwh3-site-demo-worker.service";
+
+    fn show(app: &str, worker: &str) -> String {
+        format!("Id={APP}\n{app}\n\nId={WORKER}\n{worker}\n")
+    }
+
+    #[test]
+    fn reads_each_units_state_from_its_own_block() {
+        let output = show(
+            "ActiveState=active\nSubState=running\nUnitFileState=enabled\nResult=success",
+            "ActiveState=inactive\nSubState=dead\nUnitFileState=disabled\nResult=success",
+        );
+
+        assert_eq!(state_of(&output, APP), ServiceState::Running);
+        assert_eq!(state_of(&output, WORKER), ServiceState::Off);
+    }
+
+    #[test]
+    fn a_unit_systemd_gave_up_on_is_failed() {
+        let output = show(
+            "ActiveState=failed\nSubState=failed\nUnitFileState=enabled\nResult=start-limit-hit",
+            "ActiveState=activating\nSubState=auto-restart\nUnitFileState=enabled\nResult=exit-code",
+        );
+
+        assert_eq!(state_of(&output, APP), ServiceState::Failed);
+        assert_eq!(state_of(&output, WORKER), ServiceState::Restarting);
+    }
+
+    #[test]
+    fn an_enabled_unit_that_isnt_running_is_stopped() {
+        let output = show(
+            "ActiveState=inactive\nSubState=dead\nUnitFileState=enabled\nResult=success",
+            "",
+        );
+
+        assert_eq!(state_of(&output, APP), ServiceState::Stopped);
+        assert!(ServiceState::Stopped.is_down());
+        assert_eq!(state_of("", WORKER), ServiceState::Unknown);
+    }
+}

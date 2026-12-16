@@ -5,6 +5,7 @@ use crate::models::{SetupStatus, Site};
 use crate::support::console_update;
 use crate::support::domain_check::{self, DomainStatus};
 use crate::support::shared_server;
+use crate::support::site_services::{self, Services};
 
 #[derive(Serialize)]
 struct SiteSummary {
@@ -17,6 +18,8 @@ struct SiteSummary {
     live_commit: Option<String>,
     deployed_at: Option<laravel::time::Timestamp>,
     auto_deploy: bool,
+    /// Whether its app and queue worker are running, or `None` while nothing is deployed.
+    services: Option<Services>,
 }
 
 #[laravel::auth::page(home)]
@@ -34,8 +37,10 @@ pub async fn show() -> laravel::Result<Page> {
             .iter()
             .filter_map(|domain| statuses.iter().find(|status| &status.domain == domain).cloned())
             .collect();
+        let services = site_services::of(&site).await;
         sites.push(SiteSummary {
             domains,
+            services,
             setup_status: site.setup_status,
             name: site.name,
             repository: site.repository,
