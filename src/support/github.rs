@@ -302,6 +302,95 @@ pub async fn app() -> laravel::Result<App> {
     Ok(as_app().await?.get("/app").await?.ensure_successful()?.json()?)
 }
 
+/// The most pages of 100 the Console reads from one list, so a huge account can't stall the page.
+const MAX_PAGES: u32 = 10;
+
+/// An account the App is installed on, and the repositories it can read there.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Installation {
+    pub account: String,
+    /// Where the account's owner chooses the App's repositories on GitHub.
+    pub manage_url: String,
+    /// Full names such as `example/demo`, sorted.
+    pub repositories: Vec<String>,
+}
+
+/// Every account the App is installed on, with the repositories it can read there. Each list is
+/// read with a token that can only read repository names.
+pub async fn installations() -> laravel::Result<Vec<Installation>> {
+    #[derive(Deserialize)]
+    struct Found {
+        id: u64,
+        account: Option<Owner>,
+        html_url: String,
+    }
+    #[derive(Deserialize)]
+    struct AccessToken {
+        token: String,
+    }
+    #[derive(Deserialize)]
+    struct Listed {
+        repositories: Vec<Named>,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        full_name: String,
+    }
+
+    let mut found: Vec<Found> = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let batch: Vec<Found> = as_app()
+            .await?
+            .get("/app/installations")
+            .query([("per_page", 100), ("page", page)])
+            .await?
+            .ensure_successful()?
+            .json()?;
+        let is_last = batch.len() < 100;
+        found.extend(batch);
+        if is_last {
+            break;
+        }
+    }
+
+    let mut installations = Vec::new();
+    for installation in found {
+        let access: AccessToken = as_app()
+            .await?
+            .post(format!("/app/installations/{}/access_tokens", installation.id))
+            .json(json!({ "permissions": { "metadata": "read" } }))
+            .await?
+            .ensure_successful()?
+            .json()?;
+
+        let mut repositories = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let listed: Listed = api()
+                .token(&access.token)
+                .get("/installation/repositories")
+                .query([("per_page", 100), ("page", page)])
+                .await?
+                .ensure_successful()?
+                .json()?;
+            let is_last = listed.repositories.len() < 100;
+            repositories.extend(listed.repositories.into_iter().map(|repository| repository.full_name));
+            if is_last {
+                break;
+            }
+        }
+        repositories.sort_by_key(|name| name.to_lowercase());
+
+        installations.push(Installation {
+            account: installation.account.map(|owner| owner.login).unwrap_or_default(),
+            manage_url: installation.html_url,
+            repositories,
+        });
+    }
+    installations.sort_by_key(|installation| installation.account.to_lowercase());
+
+    Ok(installations)
+}
+
 /// What GitHub says about an account name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

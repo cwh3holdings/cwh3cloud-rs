@@ -2,6 +2,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::models::Site;
 use crate::support::github;
 use crate::support::github_app_setup::{self, STATE_KEY};
 
@@ -10,6 +11,20 @@ struct Connected {
     name: String,
     owner: Option<String>,
     install_url: String,
+}
+
+/// An account the App is installed on: each repository it can read, with the Sites that use it.
+#[derive(Serialize)]
+struct Installation {
+    account: String,
+    manage_url: String,
+    repositories: Vec<Repository>,
+}
+
+#[derive(Serialize)]
+struct Repository {
+    name: String,
+    sites: Vec<String>,
 }
 
 /// The Console's GitHub App: the one it's connected to, and a button that has GitHub create one
@@ -50,6 +65,23 @@ pub async fn show(session: Session) -> laravel::Result<Page> {
         (None, None)
     };
 
+    // Only an App GitHub accepted can list where it's installed.
+    let (installations, unreachable) = if connected.is_some() {
+        match github::installations().await {
+            Ok(found) => {
+                let sites = Site::query().order_by(Site::name).get().await?;
+                let (installations, unreachable) = with_sites(found, &sites);
+                (Some(installations), unreachable)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "couldn't list the GitHub App's repositories");
+                (None, Vec::new())
+            }
+        }
+    } else {
+        (None, Vec::new())
+    };
+
     Ok(inertia::render(
         "server/GitHub",
         props! {
@@ -58,8 +90,53 @@ pub async fn show(session: Session) -> laravel::Result<Page> {
             is_configured,
             connected,
             problem,
+            installations,
+            unreachable,
         },
     ))
+}
+
+/// Pairs each repository with the Sites that deploy from it, and names the Sites whose repository
+/// the App can't read. The Console itself is left out: it reads its own public repository without
+/// the App.
+fn with_sites(found: Vec<github::Installation>, sites: &[Site]) -> (Vec<Installation>, Vec<String>) {
+    let users = |repository: &str| -> Vec<String> {
+        sites
+            .iter()
+            .filter(|site| !site.is_console() && site.repository.eq_ignore_ascii_case(repository))
+            .map(|site| site.name.clone())
+            .collect()
+    };
+    let unreachable = sites
+        .iter()
+        .filter(|site| !site.is_console())
+        .filter(|site| {
+            !found.iter().any(|installation| {
+                installation
+                    .repositories
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&site.repository))
+            })
+        })
+        .map(|site| site.name.clone())
+        .collect();
+    let installations = found
+        .into_iter()
+        .map(|installation| Installation {
+            account: installation.account,
+            manage_url: installation.manage_url,
+            repositories: installation
+                .repositories
+                .into_iter()
+                .map(|name| Repository {
+                    sites: users(&name),
+                    name,
+                })
+                .collect(),
+        })
+        .collect();
+
+    (installations, unreachable)
 }
 
 #[derive(Deserialize)]
