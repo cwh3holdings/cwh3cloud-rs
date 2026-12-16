@@ -100,7 +100,8 @@ async fn an_added_domain_gets_an_a_record_in_the_closest_zone(app: Application) 
         site.setup_output
             .contains("Route 53 now points www.shop.example.com here, and all of its DNS servers have the record.")
     );
-    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo serve www.shop.example.com");
+    processes
+        .assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo main demo.example.com serve www.shop.example.com");
     http.assert_sent(|request| {
         request.method() == "GET" && request.url() == "https://route53.amazonaws.com/2013-04-01/change/C1"
     });
@@ -199,7 +200,8 @@ async fn a_refusal_from_aws_still_adds_the_domain(app: Application) -> laravel::
         site.setup_output
             .contains("Route 53 refused the request: Not allowed Add shop.example.com's A record yourself.")
     );
-    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo redirect shop.example.com");
+    processes
+        .assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo main demo.example.com redirect shop.example.com");
 
     Ok(())
 }
@@ -234,7 +236,8 @@ async fn a_record_that_cannot_be_confirmed_live_is_still_added(app: Application)
          (Route 53 refused the request: No GetChange). So the first HTTPS certificate request may fail; \
          Caddy tries again by itself, waiting longer each time."
     ));
-    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo redirect shop.example.com");
+    processes
+        .assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo main demo.example.com redirect shop.example.com");
 
     Ok(())
 }
@@ -269,7 +272,8 @@ async fn caddy_waits_until_every_route53_server_has_the_record(app: Application)
             .setup_output
             .contains("all of its DNS servers have the record")
     );
-    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo redirect shop.example.com");
+    processes
+        .assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-domains demo main demo.example.com redirect shop.example.com");
 
     Ok(())
 }

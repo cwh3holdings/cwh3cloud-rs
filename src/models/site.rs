@@ -29,6 +29,9 @@ pub struct Site {
     /// Domains that redirect to the main Domain, keeping the path.
     #[default]
     pub redirect_domains: Json<Vec<String>>,
+    /// The main Domain before it was changed, until the Site's setup has moved `APP_URL` in its
+    /// `.env` from it to the new one.
+    pub replaced_domain: Option<String>,
     pub port: i32,
     #[default]
     pub auto_deploy: bool,

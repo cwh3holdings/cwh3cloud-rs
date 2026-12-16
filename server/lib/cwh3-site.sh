@@ -58,6 +58,15 @@ load_site() {
 	[[ -n "$SITE_PORT" && -n "$SITE_DOMAIN" ]] || die "$conf is incomplete." 1
 }
 
+# write_site_conf NAME PORT DOMAIN
+# Writes /etc/cwh3/sites/NAME.conf, which load_site reads, in one rename.
+write_site_conf() {
+	local conf="$SITES_CONF_DIR/$1.conf"
+	install -d -m 755 "$SITES_CONF_DIR"
+	printf 'SITE_PORT=%s\nSITE_DOMAIN=%s\n' "$2" "$3" >"$conf.new"
+	mv "$conf.new" "$conf"
+}
+
 # Waits up to 30 seconds for the Site to answer /up on its port.
 wait_until_up() {
 	local port="$1"

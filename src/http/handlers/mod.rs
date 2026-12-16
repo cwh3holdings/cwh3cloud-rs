@@ -13,6 +13,7 @@ pub mod environment;
 pub mod github_app;
 pub mod github_webhook;
 pub mod logs;
+pub mod main_domain;
 pub mod mcp;
 pub mod oauth;
 pub mod queue;

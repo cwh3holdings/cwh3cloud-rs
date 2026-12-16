@@ -1,5 +1,5 @@
 import { router, useForm } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
 import { SectionHeader, Text, TextLink } from '@/components/typography';
@@ -56,7 +56,7 @@ function Remove({
     return (
         <AlertDialog>
             <AlertDialogTrigger asChild>
-                <Button variant="ghost" size="sm" className="ms-auto" disabled={disabled}>
+                <Button variant="ghost" size="sm" disabled={disabled}>
                     Remove
                 </Button>
             </AlertDialogTrigger>
@@ -87,7 +87,67 @@ function Remove({
     );
 }
 
+function MakeMain({
+    site,
+    domain,
+    disabled,
+    onError,
+}: {
+    site: Props['site'];
+    domain: string;
+    disabled: boolean;
+    onError: (message: string | null) => void;
+}) {
+    return (
+        <AlertDialog>
+            <AlertDialogTrigger asChild>
+                <Button variant="outline" size="sm" className="ms-auto" disabled={disabled}>
+                    Make main
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Make {domain} the main Domain?</AlertDialogTitle>
+                    <AlertDialogDescription asChild>
+                        <div className="space-y-2">
+                            <p>
+                                {site.domain} keeps serving the Site until you remove it, and the Domains that redirect
+                                go to {domain} instead.
+                            </p>
+                            <p>
+                                If APP_URL in the Site's .env is https://{site.domain}, it changes to https://{domain}
+                                and the Site restarts to read it. Other settings that name {site.domain} stay as they
+                                are; the Site page lists how many there are.
+                            </p>
+                        </div>
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                        onClick={() =>
+                            router.put(
+                                `/sites/${site.name}/main-domain`,
+                                { domain },
+                                {
+                                    preserveScroll: true,
+                                    onStart: () => onError(null),
+                                    onError: (errors) => onError(errors.domain ?? null),
+                                },
+                            )
+                        }
+                    >
+                        Make main
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
 export default function Domains({ site, server_ip, is_busy }: Props) {
+    const [mainError, setMainError] = useState<string | null>(null);
+
     useEffect(() => {
         if (!is_busy) {
             return;
@@ -131,6 +191,12 @@ export default function Domains({ site, server_ip, is_busy }: Props) {
                 </Alert>
             )}
 
+            {mainError && (
+                <Alert variant="destructive">
+                    <AlertTitle>{mainError}</AlertTitle>
+                </Alert>
+            )}
+
             <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
                 <div className="flex flex-wrap items-center gap-3 px-4 py-3">
                     <DomainLink domain={site.domain} />
@@ -140,6 +206,7 @@ export default function Domains({ site, server_ip, is_busy }: Props) {
                     <div key={`serve-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
                         <DomainLink domain={domain} />
                         <Text>Serves this Site</Text>
+                        <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
                         <Remove site={site} domain={domain} what="answering for this Site" disabled={is_busy} />
                     </div>
                 ))}
@@ -147,6 +214,7 @@ export default function Domains({ site, server_ip, is_busy }: Props) {
                     <div key={`redirect-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
                         <DomainLink domain={domain} />
                         <Text>Redirects to {site.domain}</Text>
+                        <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
                         <Remove site={site} domain={domain} what="redirecting to this Site" disabled={is_busy} />
                     </div>
                 ))}

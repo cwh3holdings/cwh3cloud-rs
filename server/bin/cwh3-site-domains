@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Sets which extra Domains a Site answers on, for the Console's Domains page.
-# The main Domain (the one cwh3-site-create was given) always serves the Site;
-# each extra Domain either serves it too or redirects to the main Domain,
-# keeping the path. The list given replaces the one before, so an empty list
-# leaves only the main Domain.
+# Sets which Domains a Site answers on, for the Console's Domains page. The
+# main Domain always serves the Site; each extra Domain either serves it too
+# or redirects to the main Domain, keeping the path. The list given replaces
+# the one before, so an empty list leaves only the main Domain.
 #
-#   cwh3-site-domains NAME [serve DOMAIN | redirect DOMAIN]...
+#   cwh3-site-domains NAME [main DOMAIN] [serve DOMAIN | redirect DOMAIN]...
+#
+# "main DOMAIN" makes DOMAIN the Site's main Domain. It has to be the main
+# Domain already or one the Site answers on now, so its DNS and certificate
+# are already in place. Without it the main Domain stays as it is.
 #
 # Caddy gets each Domain's HTTPS certificate once its DNS points here. If
-# Caddy rejects the new config, the old one is put back.
+# Caddy rejects the new config, the old one is put back and the main Domain
+# stays as it was.
 #
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
-# safe with any arguments: it only rewrites the Caddy file of a Site
-# cwh3-site-create made, and never takes a Domain another Site (or the
+# safe with any arguments: it only rewrites the Caddy file and Site file of a
+# Site cwh3-site-create made, and never takes a Domain another Site (or the
 # Console) answers on.
 #
 # Exit codes: 64 usage, 65 bad input, 1 Caddy rejected the config.
@@ -23,15 +27,25 @@ set -euo pipefail
 MAX_EXTRA=9
 
 require_root
-[[ $# -ge 1 && $(($# % 2)) -eq 1 ]] || die "Usage: $0 NAME [serve DOMAIN | redirect DOMAIN]..." 64
+[[ $# -ge 1 && $(($# % 2)) -eq 1 ]] || die "Usage: $0 NAME [main DOMAIN] [serve DOMAIN | redirect DOMAIN]..." 64
 NAME="$1"
 shift
 check_site_name "$NAME"
 load_site "$NAME"
 
-served="$SITE_DOMAIN"
+main="$SITE_DOMAIN"
+if [[ $# -ge 2 && "$1" == main ]]; then
+	main="$2"
+	shift 2
+	check_domain "$main"
+	if [[ "$main" != "$SITE_DOMAIN" ]] && [[ "$(domain_owner "$main" || true)" != "$NAME" ]]; then
+		die "$main isn't one of this Site's Domains yet. Add it first, then make it the main Domain." 65
+	fi
+fi
+
+served="$main"
 redirected=""
-seen=" $SITE_DOMAIN "
+seen=" $main "
 count=0
 while [[ $# -gt 0 ]]; do
 	role="$1" domain="$2"
@@ -45,7 +59,7 @@ while [[ $# -gt 0 ]]; do
 	case "$role" in
 	serve) served+=" $domain" ;;
 	redirect) redirected+="${redirected:+ }$domain" ;;
-	*) die "Each Domain is 'serve DOMAIN' or 'redirect DOMAIN'." 64 ;;
+	*) die "Each Domain is 'serve DOMAIN' or 'redirect DOMAIN', after an optional 'main DOMAIN'." 64 ;;
 	esac
 	count=$((count + 1))
 	[[ $count -le $MAX_EXTRA ]] || die "A Site can have at most $((MAX_EXTRA + 1)) Domains." 65
@@ -66,7 +80,13 @@ if ! validate_caddy; then
 	cp -p "$backup" "$caddy_file"
 	die "Caddy rejected the new config, so the Domains are unchanged."
 fi
+# Only once Caddy has taken the new config, so the Site file and the Caddy
+# file never disagree about the main Domain.
+if [[ "$main" != "$SITE_DOMAIN" ]]; then
+	write_site_conf "$NAME" "$SITE_PORT" "$main"
+	echo "The main Domain is now $main (it was $SITE_DOMAIN)."
+fi
 systemctl reload caddy
 
 echo "The Site answers on: ${served// /, }"
-[[ -z "$redirected" ]] || echo "Redirecting to $SITE_DOMAIN: ${redirected// /, }"
+[[ -z "$redirected" ]] || echo "Redirecting to $main: ${redirected// /, }"
