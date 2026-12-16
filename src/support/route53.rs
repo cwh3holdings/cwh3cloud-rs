@@ -43,7 +43,8 @@ impl Outcome {
         match self {
             Self::NotConfigured => None,
             Self::NoZone => Some(format!(
-                "No Route 53 hosted zone holds {domain}, so add its A record where its DNS is kept."
+                "No Route 53 hosted zone holds {domain}, so add its A record where its DNS is kept. \
+                 Its HTTPS certificate waits until it points here."
             )),
             Self::AlreadyPointed => Some(format!("Route 53 already points {domain} here.")),
             Self::Created(None) => Some(format!(

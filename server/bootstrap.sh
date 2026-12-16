@@ -507,9 +507,15 @@ done
 
 log "Configuring Caddy"
 mkdir -p /etc/caddy/sites
+# Before Caddy gets a Site's Domain a certificate, it asks the Console, which
+# says yes only once the Domain's DNS points here (on_demand_tls_block in
+# lib/cwh3-site.sh writes the same block).
 cat >/etc/caddy/Caddyfile <<EOF
 {
 	email $ACME_EMAIL
+	on_demand_tls {
+		ask http://127.0.0.1:$CONSOLE_PORT/api/caddy/ask
+	}
 }
 
 import /etc/caddy/sites/*.caddy

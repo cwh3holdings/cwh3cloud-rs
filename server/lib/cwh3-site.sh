@@ -4,6 +4,7 @@
 # caller passes in is checked here before it is used.
 
 SITES_CONF_DIR=/etc/cwh3/sites
+CADDYFILE=/etc/caddy/Caddyfile
 CADDY_SITES_DIR=/etc/caddy/sites
 SITE_PORT_MIN=8101
 SITE_PORT_MAX=8999
@@ -147,19 +148,53 @@ domain_owner() {
 	return 1
 }
 
+# The Caddyfile's global on_demand_tls block. Before Caddy gets a Site's Domain
+# a certificate, it asks the Console, which says yes only once the Domain's DNS
+# points at this server. Keep in step with bootstrap.sh.
+on_demand_tls_block() {
+	printf '\ton_demand_tls {\n\t\task http://127.0.0.1:%s/api/caddy/ask\n\t}\n' "$CONSOLE_PORT"
+}
+
+# Adds the on_demand_tls block to a Caddyfile written before Sites waited for
+# their DNS, keeping the old file if Caddy rejects the new one.
+ensure_on_demand_ask() {
+	grep -q '^[[:space:]]*on_demand_tls' "$CADDYFILE" && return 0
+	[[ "$(head -n 1 "$CADDYFILE")" == "{" ]] ||
+		die "$CADDYFILE doesn't start with Caddy's global options, so the certificate check can't be added. Run bootstrap.sh again."
+	cp -p "$CADDYFILE" "$CADDYFILE.before-on-demand"
+	{
+		echo "{"
+		on_demand_tls_block
+		tail -n +2 "$CADDYFILE"
+	} >"$CADDYFILE.new"
+	chmod --reference="$CADDYFILE" "$CADDYFILE.new"
+	mv "$CADDYFILE.new" "$CADDYFILE"
+	if ! validate_caddy; then
+		mv "$CADDYFILE.before-on-demand" "$CADDYFILE"
+		die "Caddy rejected the certificate check in $CADDYFILE, so it's unchanged."
+	fi
+	rm -f "$CADDYFILE.before-on-demand"
+}
+
 # write_site_caddy NAME PORT SERVED REDIRECTED
 # Writes the Site's Caddy file: SERVED (space-separated, the main Domain
 # first) proxy to the Site, and REDIRECTED (maybe empty) redirect to the main
 # Domain, keeping the path. Caddy shows a short note until the Site runs, and
 # logs each request to /var/log/caddy/NAME.log (JSON, one per line), which
-# cwh3-site-inspect reads for the Console's MCP server.
+# cwh3-site-inspect reads for the Console's MCP server. Each Domain gets its
+# certificate on demand, at the first HTTPS visit the Console allows (see
+# on_demand_tls_block), rather than when Caddy reloads.
 write_site_caddy() {
 	local name="$1" port="$2" served="$3" redirected="$4" main
 	main="${served%% *}"
+	ensure_on_demand_ask
 	install -d -m 755 "$CADDY_SITES_DIR"
 	{
 		cat <<CADDY
 ${served// /, } {
+	tls {
+		on_demand
+	}
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:$port
 	log {
@@ -179,6 +214,9 @@ CADDY
 			cat <<CADDY
 
 ${redirected// /, } {
+	tls {
+		on_demand
+	}
 	redir https://$main{uri} permanent
 }
 CADDY
@@ -193,7 +231,7 @@ CADDY
 validate_caddy() {
 	install -d -o caddy -g caddy -m 755 /var/log/caddy
 	find /var/log/caddy -maxdepth 1 -name '*.log' ! -user caddy -exec chown caddy:caddy {} +
-	runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+	runuser -u caddy -- caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1
 }
 
 # The hardening every unit that runs a Site's code gets, as in its main service.
