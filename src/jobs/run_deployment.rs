@@ -5,7 +5,7 @@ use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::Timestamp;
 
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site, console_release_commit};
-use crate::support::github;
+use crate::support::{console_update, github};
 
 /// Runs a Deploy or a Revert through the Shared Server's root scripts, and records its log.
 ///
@@ -120,6 +120,9 @@ impl RunDeployment {
                     deployed_at: Some(laravel::now()),
                 })
                 .await?;
+                if site.is_console() {
+                    console_update::forget().await;
+                }
                 update!(deployment {
                     release: Some(live.release)
                 })

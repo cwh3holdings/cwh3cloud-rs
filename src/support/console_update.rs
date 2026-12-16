@@ -12,7 +12,7 @@ use laravel::time::Timestamp;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site};
 use crate::support::github;
 
-/// Where the newest Build's tag is cached.
+/// Where the Console's branch's Builds are cached, oldest first.
 pub const CACHE_KEY: &str = "console:newest-build";
 
 /// How long one answer from GitHub is reused. GitHub allows 60 requests an hour without a sign-in.
@@ -22,10 +22,18 @@ pub const CHECK_EVERY_MINUTES: i64 = 15;
 #[derive(Debug, Serialize, PartialEq)]
 pub struct ConsoleUpdate {
     pub build: String,
+    /// Whether the Console installs each new Build from its branch by itself after a push, so the
+    /// Dashboard can say so beside **Update now**.
+    pub auto_deploy: bool,
+    pub branch: String,
 }
 
 /// The newer Console Build, if one is published on the Console's branch. `None` when the Console
 /// is up to date, isn't registered, or GitHub can't be asked just now.
+///
+/// Only a Build published after the live one is offered. A Build that merely differs could be an
+/// older one, and **Update now** would then move the Console back. When the live Build isn't among
+/// the Builds GitHub listed, whether it is older can't be told, so nothing is offered.
 pub async fn available() -> laravel::Result<Option<ConsoleUpdate>> {
     let Some(console) = Site::first_where(Site::name.eq(Site::CONSOLE)).await? else {
         return Ok(None);
@@ -33,31 +41,71 @@ pub async fn available() -> laravel::Result<Option<ConsoleUpdate>> {
     let Some(live) = console.live_release.clone() else {
         return Ok(None);
     };
-    let Some(newest) = newest_build(&console.repository, &console.branch).await else {
+    let Some(builds) = builds(&console.repository, &console.branch).await else {
         return Ok(None);
     };
 
-    Ok((newest != live).then_some(ConsoleUpdate { build: newest }))
+    Ok(newer_than(&builds, &live).map(|build| ConsoleUpdate {
+        build,
+        auto_deploy: console.auto_deploy,
+        branch: console.branch.clone(),
+    }))
 }
 
-/// The newest published Console Build on `branch`, read at most once every
+/// The newest of `builds` (oldest first), when `live` is among them and was published before it.
+fn newer_than(builds: &[String], live: &str) -> Option<String> {
+    let live_at = builds.iter().position(|tag| tag == live)?;
+    let newest = builds.len().checked_sub(1)?;
+    (live_at < newest).then(|| builds[newest].clone())
+}
+
+/// Forgets the cached Builds, so the next Dashboard view asks GitHub again. Called whenever the
+/// Console's live Build changes, so a cached answer never outlives the Build it was compared with.
+pub async fn forget() {
+    if let Err(error) = cache::forget(CACHE_KEY).await {
+        tracing::warn!(%error, "couldn't forget the cached Console Builds");
+    }
+}
+
+/// The tags of the published Console Builds on `branch`, oldest first, read at most once every
 /// [`CHECK_EVERY_MINUTES`]. A failed read isn't cached, so the next page load asks again.
-async fn newest_build(repository: &str, branch: &str) -> Option<String> {
+async fn builds(repository: &str, branch: &str) -> Option<Vec<String>> {
     let repository = repository.to_owned();
     let branch = branch.to_owned();
-    let newest: laravel::Result<Option<String>> =
+    let builds: laravel::Result<Vec<String>> =
         cache::remember(CACHE_KEY, CHECK_EVERY_MINUTES.minutes(), async move || {
-            let build = github::Repository::public(&repository)
-                .latest_build(github::CONSOLE_BUILD_ASSET, &branch)
+            let builds = github::Repository::public(&repository)
+                .builds(github::CONSOLE_BUILD_ASSET, &branch)
                 .await?;
-            Ok(build.map(|build| build.tag))
+            Ok(builds.into_iter().map(|build| build.tag).collect())
         })
         .await;
 
-    newest
-        .inspect_err(|error| tracing::warn!(%error, "couldn't read the newest Console Build from GitHub"))
+    builds
+        .inspect_err(|error| tracing::warn!(%error, "couldn't read the Console Builds from GitHub"))
         .ok()
-        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newer_than;
+
+    fn tags(tags: &[&str]) -> Vec<String> {
+        tags.iter().map(|tag| (*tag).to_owned()).collect()
+    }
+
+    #[test]
+    fn only_a_build_published_after_the_live_one_is_offered() {
+        let builds = tags(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb", "build-cccccccccccc"]);
+
+        assert_eq!(
+            newer_than(&builds, "build-aaaaaaaaaaaa").as_deref(),
+            Some("build-cccccccccccc")
+        );
+        assert_eq!(newer_than(&builds, "build-cccccccccccc"), None);
+        assert_eq!(newer_than(&builds, "build-dddddddddddd"), None);
+        assert_eq!(newer_than(&[], "build-aaaaaaaaaaaa"), None);
+    }
 }
 
 /// How long the Dashboard keeps showing how a finished update went.

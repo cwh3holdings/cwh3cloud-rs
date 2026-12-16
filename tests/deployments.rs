@@ -182,6 +182,13 @@ async fn deploying_the_console_installs_its_own_build(app: Application) -> larav
         "The Console restarts in a few seconds.\nrelease=build-cccccccccccc\n",
     );
 
+    laravel::cache::put(
+        app::support::console_update::CACHE_KEY,
+        vec!["build-aaaaaaaaaaaa"],
+        15.minutes(),
+    )
+    .await?;
+
     app.post("/sites/console/deployments")
         .acting_as(&user)
         .await
@@ -189,6 +196,8 @@ async fn deploying_the_console_installs_its_own_build(app: Application) -> larav
 
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc");
     processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-deploy *");
+    // The Dashboard asks GitHub again, rather than compare an old answer with the new Build.
+    assert!(!laravel::cache::has(app::support::console_update::CACHE_KEY).await?);
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.live_release.as_deref(), Some("build-cccccccccccc"));
     assert_eq!(site.live_commit.as_deref(), Some("cccccccccccc"));

@@ -156,15 +156,21 @@ async fn console_on(release: &str) -> laravel::Result<Site> {
     Ok(console)
 }
 
-fn console_releases(tag: &str) -> serde_json::Value {
-    json!([{
-        "tag_name": tag,
-        "published_at": "2026-12-15T09:00:00Z",
-        "assets": [
-            { "name": "console-build.tar.gz", "url": "https://api.github.com/repos/example/console/releases/assets/1" },
-            { "name": "console-build.tar.gz.sha256", "url": "https://api.github.com/repos/example/console/releases/assets/2" },
-        ],
-    }])
+/// The Console's releases on GitHub, published an hour apart in the order given.
+fn console_releases(tags: &[&str]) -> serde_json::Value {
+    tags.iter()
+        .enumerate()
+        .map(|(hour, tag)| {
+            json!({
+                "tag_name": tag,
+                "published_at": format!("2026-12-15T{:02}:00:00Z", 9 + hour),
+                "assets": [
+                    { "name": "console-build.tar.gz", "url": "https://api.github.com/repos/example/console/releases/assets/1" },
+                    { "name": "console-build.tar.gz.sha256", "url": "https://api.github.com/repos/example/console/releases/assets/2" },
+                ],
+            })
+        })
+        .collect()
 }
 
 #[laravel::test]
@@ -174,17 +180,15 @@ async fn a_newer_console_build_is_offered(app: Application) -> laravel::Result<(
     let http = client::fake()
         .with(
             "api.github.com/repos/example/console/releases*",
-            console_releases("build-bbbbbbbbbbbb"),
+            console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
         )
         .with("*", 200);
 
     for _ in 0..2 {
-        app.get("/")
-            .acting_as(&user)
-            .await
-            .assert_ok()
-            .assert_inertia()
-            .equals("console_update", json!({ "build": "build-bbbbbbbbbbbb" }));
+        app.get("/").acting_as(&user).await.assert_ok().assert_inertia().equals(
+            "console_update",
+            json!({ "build": "build-bbbbbbbbbbbb", "auto_deploy": false, "branch": "main" }),
+        );
     }
 
     // Asked GitHub once, with no sign-in, and reused the answer for the second page load.
@@ -206,7 +210,49 @@ async fn nothing_is_offered_when_the_console_is_current(app: Application) -> lar
     let _http = client::fake()
         .with(
             "api.github.com/repos/example/console/releases*",
-            console_releases("build-bbbbbbbbbbbb"),
+            console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
+        )
+        .with("*", 200);
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("console_update", json!(null));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_offer_says_when_the_console_deploys_by_itself(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let mut console = console_on("build-aaaaaaaaaaaa").await?;
+    laravel::model::update!(console { auto_deploy: true }).await?;
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
+        )
+        .with("*", 200);
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("console_update.auto_deploy", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_older_build_is_never_offered(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    // A newer Build went live after GitHub's list was read, so the live one isn't in it.
+    console_on("build-cccccccccccc").await?;
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/example/console/releases*",
+            console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
         )
         .with("*", 200);
 
@@ -248,7 +294,7 @@ async fn the_minutely_refresh_doesnt_ask_github(app: Application) -> laravel::Re
     let http = client::fake()
         .with(
             "api.github.com/repos/example/console/releases*",
-            console_releases("build-bbbbbbbbbbbb"),
+            console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
         )
         .with("*", 200);
 
