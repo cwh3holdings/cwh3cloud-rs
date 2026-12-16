@@ -7,7 +7,9 @@ use laravel::cache;
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::Site;
+use laravel::time::Timestamp;
+
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, Site};
 use crate::support::github;
 
 /// Where the newest Build's tag is cached.
@@ -56,4 +58,47 @@ async fn newest_build(repository: &str, branch: &str) -> Option<String> {
         .inspect_err(|error| tracing::warn!(%error, "couldn't read the newest Console Build from GitHub"))
         .ok()
         .flatten()
+}
+
+/// How long the Dashboard keeps showing how a finished update went.
+pub const SHOW_FINISHED_MINUTES: i64 = 10;
+
+/// The Console's newest update, while it runs and for a few minutes after it finishes, so the
+/// Dashboard can show how it's going where **Update now** was pressed.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UpdateProgress {
+    pub status: DeploymentStatus,
+    pub build: Option<String>,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+}
+
+/// The Console's newest Deploy, if it's queued, running or finished in the last
+/// [`SHOW_FINISHED_MINUTES`].
+pub async fn progress() -> laravel::Result<Option<UpdateProgress>> {
+    let Some(console) = Site::first_where(Site::name.eq(Site::CONSOLE)).await? else {
+        return Ok(None);
+    };
+    let newest = Deployment::query()
+        .filter(Deployment::site_id.eq(console.id))
+        .filter(Deployment::kind.eq(DeploymentKind::Deploy))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    let Some(deployment) = newest else {
+        return Ok(None);
+    };
+    let is_recent = match deployment.status {
+        DeploymentStatus::Queued | DeploymentStatus::Running => true,
+        DeploymentStatus::Succeeded | DeploymentStatus::Failed => deployment.finished_at.is_some_and(|finished_at| {
+            finished_at.as_second() >= Timestamp::now().as_second() - SHOW_FINISHED_MINUTES * 60
+        }),
+    };
+
+    Ok(is_recent.then_some(UpdateProgress {
+        status: deployment.status,
+        build: deployment.build_tag,
+        started_at: deployment.started_at,
+        finished_at: deployment.finished_at,
+    }))
 }

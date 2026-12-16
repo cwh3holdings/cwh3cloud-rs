@@ -1,8 +1,11 @@
-use app::models::{Site, User};
+use app::jobs::RunDeployment;
+use app::models::{Deployment, DeploymentKind, DeploymentStatus, Site, User};
 use laravel::db::Json;
 use laravel::http::client;
 use laravel::model::create;
+use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::time::{Dates, Timestamp};
 use serde_json::json;
 
 const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
@@ -264,6 +267,79 @@ async fn the_minutely_refresh_doesnt_ask_github(app: Application) -> laravel::Re
         .filter(|request| request.url().contains("/releases"))
         .count();
     assert_eq!(asked, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn update_now_starts_the_update_and_stays_on_the_dashboard(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let console = console_on("build-aaaaaaaaaaaa").await?;
+    let queue = queue::fake();
+    let _http = client::fake().with("*", 200);
+
+    app.post("/console/update")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/");
+
+    queue.assert_pushed_times::<RunDeployment>(1);
+    let deployment = Deployment::query().first_or_fail().await?;
+    assert_eq!(deployment.site_id, console.id);
+    assert_eq!(deployment.kind, DeploymentKind::Deploy);
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("console_progress.status", "queued");
+    app.get("/console/update")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "status": "queued" }));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_finished_update_shows_on_the_dashboard_for_a_few_minutes(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let console = console_on("build-bbbbbbbbbbbb").await?;
+    let _http = client::fake().with("*", 200);
+    let mut finished = create!(Deployment {
+        site_id: console.id,
+        kind: DeploymentKind::Deploy,
+        status: DeploymentStatus::Succeeded,
+        build_tag: Some("build-bbbbbbbbbbbb".to_owned()),
+        finished_at: Some(Timestamp::now().minus(2.minutes()))
+    })
+    .await?;
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("console_progress.status", "succeeded")
+        .equals("console_progress.build", "build-bbbbbbbbbbbb");
+
+    laravel::model::update!(finished {
+        finished_at: Some(Timestamp::now().minus(11.minutes()))
+    })
+    .await?;
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("console_progress", json!(null));
+    app.get("/console/update")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "status": null }));
 
     Ok(())
 }
