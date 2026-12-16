@@ -68,6 +68,9 @@ type ConsoleProgress = {
     finished_at: string | null;
 };
 
+/** Where this browser remembers the finished Console update it has already shown. */
+const SEEN_UPDATE_KEY = 'console-update-seen';
+
 const isActive = (status: UpdateStatus | undefined) => status === 'queued' || status === 'running';
 
 /** A newer Console Build than the live one, and whether the Console would install it by itself. */
@@ -81,6 +84,20 @@ type ConsoleUpdate = { build: string; auto_deploy: boolean; branch: string };
 function ConsoleUpdateCard({ update, progress }: { update: ConsoleUpdate | null; progress: ConsoleProgress | null }) {
     const [isStarting, setIsStarting] = useState(false);
     const active = isStarting || isActive(progress?.status);
+
+    // A finished update is shown on the first Dashboard load after it and while you watch it
+    // finish, not again on later loads, and it can be dismissed. Remembered in this browser.
+    const finishedKey =
+        progress?.status === 'succeeded' ? `${progress.build ?? ''}@${progress.finished_at ?? ''}` : null;
+    const [seenBeforeThisLoad] = useState(() =>
+        typeof window === 'undefined' ? null : window.localStorage.getItem(SEEN_UPDATE_KEY),
+    );
+    const [dismissed, setDismissed] = useState<string | null>(null);
+    useEffect(() => {
+        if (finishedKey) {
+            window.localStorage.setItem(SEEN_UPDATE_KEY, finishedKey);
+        }
+    }, [finishedKey]);
 
     useEffect(() => {
         if (!isActive(progress?.status)) {
@@ -166,12 +183,13 @@ function ConsoleUpdateCard({ update, progress }: { update: ConsoleUpdate | null;
         );
     }
 
-    if (progress?.status === 'succeeded') {
+    if (progress?.status === 'succeeded' && finishedKey !== seenBeforeThisLoad && finishedKey !== dismissed) {
         return (
             <Callout
                 variant="success"
                 icon={<CheckCircle2 />}
                 heading={`The Console is updated${progress.build ? ` to ${progress.build}` : ''}.`}
+                onDismiss={() => setDismissed(finishedKey)}
             >
                 {progress.finished_at && `Finished ${timeAgo(progress.finished_at)}.`}
             </Callout>

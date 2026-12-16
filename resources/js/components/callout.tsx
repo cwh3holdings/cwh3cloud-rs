@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
@@ -14,11 +15,14 @@ export function Callout({
     icon,
     heading,
     children,
+    onDismiss,
 }: {
     variant?: keyof typeof VARIANTS;
     icon?: ReactNode;
     heading: string;
     children?: ReactNode;
+    /** Adds a button that hides the callout. */
+    onDismiss?: () => void;
 }) {
     return (
         <div
@@ -28,10 +32,20 @@ export function Callout({
             )}
         >
             {icon}
-            <div className="space-y-1">
+            <div className="flex-1 space-y-1">
                 <p className="font-medium">{heading}</p>
                 {children && <div className="opacity-90">{children}</div>}
             </div>
+            {onDismiss && (
+                <button
+                    type="button"
+                    onClick={onDismiss}
+                    aria-label="Dismiss"
+                    className="-m-1 h-fit rounded p-1 opacity-70 hover:opacity-100"
+                >
+                    <X />
+                </button>
+            )}
         </div>
     );
 }
