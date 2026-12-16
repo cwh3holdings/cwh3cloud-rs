@@ -70,18 +70,15 @@ type ConsoleProgress = {
 
 const isActive = (status: UpdateStatus | undefined) => status === 'queued' || status === 'running';
 
+/** A newer Console Build than the live one, and whether the Console would install it by itself. */
+type ConsoleUpdate = { build: string; auto_deploy: boolean; branch: string };
+
 /**
  * Update now, and how the update goes, in one card on the Dashboard. While the update runs it asks
  * the Console every few seconds with a plain request, which can fail quietly while the Console
  * restarts, then reloads the card once the update has finished.
  */
-function ConsoleUpdateCard({
-    update,
-    progress,
-}: {
-    update: { build: string } | null;
-    progress: ConsoleProgress | null;
-}) {
+function ConsoleUpdateCard({ update, progress }: { update: ConsoleUpdate | null; progress: ConsoleProgress | null }) {
     const [isStarting, setIsStarting] = useState(false);
     const active = isStarting || isActive(progress?.status);
 
@@ -117,6 +114,13 @@ function ConsoleUpdateCard({
             </Callout>
         );
     }
+
+    const autoDeployNote = update?.auto_deploy && (
+        <p>
+            Auto-deploy is on, so the Console installs each new Build from {update.branch} by itself after a push.
+            Update now installs this one right away.
+        </p>
+    );
 
     const updateButton = update && (
         <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -156,6 +160,7 @@ function ConsoleUpdateCard({
     if (update) {
         return (
             <Callout icon={<ArrowUpCircle />} heading={`A newer Console Build is ready: ${update.build}`}>
+                {autoDeployNote}
                 {updateButton}
             </Callout>
         );
@@ -387,7 +392,7 @@ export default function Dashboard({
     login_command: string | null;
     github_is_configured: boolean;
     /** A newer Console Build than the live one, if GitHub has one. */
-    console_update: { build: string } | null;
+    console_update: ConsoleUpdate | null;
     /** The Console's newest update, while it runs and for a few minutes after. */
     console_progress: ConsoleProgress | null;
 }) {

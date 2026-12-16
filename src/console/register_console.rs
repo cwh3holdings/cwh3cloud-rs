@@ -2,6 +2,7 @@ use laravel::console::{Console, command};
 use laravel::model::{create, update};
 
 use crate::models::{Site, console_release_commit, running_console_release};
+use crate::support::console_update;
 
 /// List the Console as a Site, so it is deployed and reverted like the others. bootstrap.sh runs
 /// this from the Release it just installed.
@@ -27,6 +28,7 @@ pub async fn register_console(
                     deployed_at: Some(laravel::now()),
                 })
                 .await?;
+                console_update::forget().await;
             }
             update!(site {
                 domain: &domain,

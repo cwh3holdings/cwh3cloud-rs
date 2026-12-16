@@ -37,6 +37,8 @@ pub struct Build {
     /// The API addresses of the Build's two assets, read with the installation token.
     pub archive_url: String,
     pub checksum_url: String,
+    /// When GitHub published it, as GitHub writes it (RFC 3339 in UTC, so it sorts as text).
+    pub published_at: String,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +146,11 @@ impl Repository {
     /// The most recently published Build from `branch`. GitHub doesn't list releases by date, so
     /// sort them.
     pub async fn latest_build(&self, asset: &str, branch: &str) -> laravel::Result<Option<Build>> {
+        Ok(self.builds(asset, branch).await?.pop())
+    }
+
+    /// The Builds from `branch` among the 100 newest releases, oldest first.
+    pub async fn builds(&self, asset: &str, branch: &str) -> laravel::Result<Vec<Build>> {
         let releases: Vec<Release> = self
             .client()
             .get(format!("/repos/{}/releases", self.name))
@@ -152,7 +159,7 @@ impl Repository {
             .ensure_successful()?
             .json()?;
 
-        Ok(newest(releases, asset, branch))
+        Ok(builds(releases, asset, branch))
     }
 
     /// The Build of `commit` from `branch`, once GitHub Actions has published it.
@@ -169,7 +176,7 @@ impl Repository {
         }
         let release: Release = response.ensure_successful()?.json()?;
 
-        Ok(newest(vec![release], asset, branch))
+        Ok(builds(vec![release], asset, branch).pop())
     }
 
     /// Downloads one of a Build's assets. GitHub answers with a redirect to a short-lived download
@@ -480,8 +487,9 @@ fn branches(body: Option<&str>) -> Vec<&str> {
     if branches.is_empty() { vec!["main"] } else { branches }
 }
 
-fn newest(releases: Vec<Release>, asset_name: &str, branch: &str) -> Option<Build> {
-    releases
+/// The Builds among `releases` from `branch` with both assets, oldest first.
+fn builds(releases: Vec<Release>, asset_name: &str, branch: &str) -> Vec<Build> {
+    let mut builds: Vec<Build> = releases
         .into_iter()
         .filter(|release| branches(release.body.as_deref()).contains(&branch))
         .filter_map(|release| {
@@ -500,11 +508,13 @@ fn newest(releases: Vec<Release>, asset_name: &str, branch: &str) -> Option<Buil
                 archive_url: asset(asset_name)?,
                 checksum_url: asset(&format!("{asset_name}.sha256"))?,
                 tag: release.tag_name.clone(),
+                published_at,
             };
-            is_build_tag.then_some((published_at, build))
+            is_build_tag.then_some(build)
         })
-        .max_by(|(a, _), (b, _)| a.cmp(b))
-        .map(|(_, build)| build)
+        .collect();
+    builds.sort_by(|a, b| a.published_at.cmp(&b.published_at));
+    builds
 }
 
 /// Reads the hex digest from a `sha256sum` line like `abc123…  site-build.tar.gz`.
@@ -530,6 +540,10 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    fn newest(releases: Vec<Release>, asset_name: &str, branch: &str) -> Option<Build> {
+        builds(releases, asset_name, branch).pop()
     }
 
     #[test]
