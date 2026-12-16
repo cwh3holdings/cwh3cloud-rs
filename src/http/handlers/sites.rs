@@ -1,5 +1,5 @@
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
@@ -56,10 +56,29 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
     }
 
     // Checks that the GitHub App can read the repository, so the first Deployment won't fail on it.
+    check_repository(&form.repository).await?;
+
+    // The port comes from cwh3-site-create, which SetUpSite runs.
+    let mut site = create!(Site {
+        name: form.name,
+        repository: form.repository,
+        branch: form.branch,
+        domain: form.domain,
+        port: 0,
+    })
+    .await?;
+    SetUpSite::queue(&mut site).await?;
+
+    Ok(redirect!(show, &site))
+}
+
+/// Stops the form unless the Console's GitHub App can read the repository, since Deployments read
+/// its Builds through the App.
+async fn check_repository(repository: &str) -> laravel::Result<()> {
     if !github::is_configured() {
         invalid!(repository => "The GitHub App is not set up yet, so the Console can't deploy from GitHub.");
     }
-    match github::can_read(&form.repository).await {
+    match github::can_read(repository).await {
         Ok(true) => {}
         Ok(false) => match github::install_url().await {
             Ok(url) => invalid!(repository => format!(
@@ -72,16 +91,48 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
         Err(_) => invalid!(repository => "GitHub couldn't be reached. Try again in a minute."),
     }
 
-    // The port comes from cwh3-site-create, which SetUpSite runs.
-    let mut site = create!(Site {
-        name: form.name,
-        repository: form.repository,
-        branch: form.branch,
-        domain: form.domain,
-        port: 0,
+    Ok(())
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ChangeRepository {
+    #[validate(
+        required,
+        regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Use owner/name, like example/my-app.")
+    )]
+    repository: String,
+}
+
+/// Points the Site at another repository, such as after the repository was renamed or moved on
+/// GitHub. The next Deployment uses that repository's Builds; nothing already live changes.
+pub async fn update_repository(
+    mut site: Site,
+    session: Session,
+    Valid(form): Valid<ChangeRepository>,
+) -> laravel::Result<Redirect> {
+    if site.is_console() {
+        return Err(laravel::abort(404));
+    }
+    if form.repository == site.repository {
+        invalid!(repository => format!("This Site already deploys from {}.", site.repository));
+    }
+    if site.is_busy().await? {
+        invalid!(repository => "Wait for the current setup, Deployment or Revert to finish.");
+    }
+    check_repository(&form.repository).await?;
+
+    update!(site {
+        repository: form.repository
     })
     .await?;
-    SetUpSite::queue(&mut site).await?;
+    session.flash(
+        "status",
+        format!(
+            "This Site now deploys from {}. The next Deployment uses its Builds.",
+            site.repository
+        ),
+    );
 
     Ok(redirect!(show, &site))
 }

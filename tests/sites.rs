@@ -220,3 +220,46 @@ async fn a_finished_setup_is_not_run_again(app: Application) -> laravel::Result<
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_renamed_repository_can_be_entered_on_the_site_page(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = Site::factory().create().await?;
+    let _http = app::testing::fake_github();
+
+    app.put(format!("/sites/{}/repository", site.name))
+        .acting_as(&user)
+        .from(&format!("/sites/{}", site.name))
+        .form([("repository", "example/renamed")])
+        .await
+        .assert_redirect_to(format!("/sites/{}", site.name));
+
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.repository, "example/renamed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_the_github_app_cannot_read_is_not_switched_to(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = Site::factory().create().await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/example/elsewhere/installation", 404)
+        .with(
+            "api.github.com/app",
+            json!({ "html_url": "https://github.com/apps/test-console" }),
+        );
+
+    app.put(format!("/sites/{}/repository", site.name))
+        .acting_as(&user)
+        .from(&format!("/sites/{}", site.name))
+        .form([("repository", "example/elsewhere")])
+        .await
+        .assert_redirect_back_with_errors(&["repository"]);
+
+    let unchanged = Site::find_or_fail(site.id).await?;
+    assert_eq!(unchanged.repository, site.repository);
+
+    Ok(())
+}
