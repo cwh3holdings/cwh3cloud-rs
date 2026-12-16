@@ -1,6 +1,7 @@
-use app::models::User;
+use app::models::{Site, User};
 use app::support::github_app_setup::STATE_KEY;
 use laravel::http::client;
+use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -228,5 +229,96 @@ async fn an_answer_without_a_usable_key_saves_nothing(app: Application) -> larav
 
     processes.assert_nothing_ran();
     assert!(!key_beside_test_key(id).exists());
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_lists_the_repositories_the_app_can_read_and_the_sites_that_use_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    for (name, repository, port) in [
+        ("demo", "example/demo", 8101),
+        ("lost", "example/lost", 8102),
+        (Site::CONSOLE, "example/console", 8001),
+    ] {
+        create!(Site {
+            name,
+            repository,
+            domain: format!("{name}.example.com"),
+            port
+        })
+        .await?;
+    }
+    let http = client::fake()
+        .with(
+            "api.github.com/app/installations/*/access_tokens",
+            json!({ "token": "ghs_test" }),
+        )
+        .with(
+            "api.github.com/app/installations*",
+            client::response().json(json!([{
+                "id": 7,
+                "account": { "login": "example" },
+                "html_url": "https://github.com/organizations/example/settings/installations/7",
+            }])),
+        )
+        .with(
+            "api.github.com/installation/repositories*",
+            json!({ "total_count": 2, "repositories": [
+                { "full_name": "example/zeta" },
+                { "full_name": "Example/Demo" },
+            ] }),
+        )
+        .with(
+            "api.github.com/app",
+            json!({ "name": "CWH3 Cloud console", "slug": SLUG, "owner": { "login": "example" } }),
+        );
+
+    app.get("/server/github")
+        .acting_as(&user)
+        .with_session(session(Some(STATE)))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("installations.0.account", "example")
+        .equals(
+            "installations.0.manage_url",
+            "https://github.com/organizations/example/settings/installations/7",
+        )
+        .equals("installations.0.repositories.0.name", "Example/Demo")
+        .equals("installations.0.repositories.0.sites", json!(["demo"]))
+        .equals("installations.0.repositories.1.name", "example/zeta")
+        .equals("installations.0.repositories.1.sites", json!([]))
+        .equals("unreachable", json!(["lost"]));
+
+    http.assert_sent(|request| {
+        request.url().ends_with("/app/installations/7/access_tokens")
+            && request.data()["permissions"] == json!({ "metadata": "read" })
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_says_so_when_github_wont_list_the_repositories(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake()
+        .with("api.github.com/app/installations*", client::response().status(502))
+        .with(
+            "api.github.com/app",
+            json!({ "name": "CWH3 Cloud console", "slug": SLUG, "owner": { "login": "example" } }),
+        );
+
+    app.get("/server/github")
+        .acting_as(&user)
+        .with_session(session(Some(STATE)))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("connected.owner", "example")
+        .equals("installations", Value::Null)
+        .equals("unreachable", json!([]));
+
     Ok(())
 }
