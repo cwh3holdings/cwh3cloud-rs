@@ -23,5 +23,6 @@ pub mod site_email;
 pub mod site_environment;
 pub mod site_inspect;
 pub mod site_logs;
+pub mod site_services;
 pub mod site_storage;
 pub mod two_factor;

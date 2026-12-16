@@ -22,6 +22,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
+import { type Services, ServicesProblem, isDown } from '@/components/site-services';
 import { cn } from '@/lib/utils';
 
 type Site = {
@@ -200,6 +201,7 @@ export default function Show({
     server_ip,
     is_console,
     domain_statuses,
+    services,
     github_is_configured,
 }: {
     site: Site;
@@ -208,6 +210,7 @@ export default function Show({
     server_ip: string | null;
     is_console: boolean;
     domain_statuses: DomainStatus[];
+    services: Services;
     github_is_configured: boolean;
 }) {
     useEffect(() => {
@@ -215,11 +218,20 @@ export default function Show({
             return;
         }
         const timer = window.setInterval(
-            () => router.reload({ only: ['site', 'deployments', 'is_busy', 'domain_statuses'] }),
+            () => router.reload({ only: ['site', 'deployments', 'is_busy', 'domain_statuses', 'services'] }),
             3000,
         );
         return () => window.clearInterval(timer);
     }, [is_busy]);
+
+    // Checks once a minute that the app and its worker are still running.
+    useEffect(() => {
+        const timer = window.setInterval(() => router.reload({ only: ['services', 'domain_statuses'] }), 60_000);
+        return () => window.clearInterval(timer);
+    }, []);
+
+    const appIsDown = services !== null && isDown(services.app);
+    const workerIsDown = services !== null && isDown(services.worker);
 
     return (
         <AppLayout
@@ -250,6 +262,19 @@ export default function Show({
                     <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
                     <AlertDescription>
                         <TextLink href="/server/github">Set up the GitHub App</TextLink>
+                    </AlertDescription>
+                </Alert>
+            )}
+
+            {(appIsDown || workerIsDown) && (
+                <Alert variant="destructive">
+                    <AlertTitle>
+                        {appIsDown ? 'The app is not running.' : 'The queue worker is not running.'}
+                    </AlertTitle>
+                    <AlertDescription>
+                        <p>
+                            <ServicesProblem siteName={site.name} services={services} />
+                        </p>
                     </AlertDescription>
                 </Alert>
             )}
