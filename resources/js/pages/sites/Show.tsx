@@ -1,4 +1,4 @@
-import { Link, router } from '@inertiajs/react';
+import { Link, router, useForm } from '@inertiajs/react';
 import { ChevronRight, RadioTower, Undo2 } from 'lucide-react';
 import { useEffect } from 'react';
 
@@ -18,6 +18,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
@@ -191,6 +192,47 @@ function RevertEntry({ revert, deployments }: { revert: Deployment; deployments:
             </Text>
             <Text className="ms-auto">{timeAgo(revert.created_at)}</Text>
         </div>
+    );
+}
+
+/** Points the Site at another repository, such as after it was renamed on GitHub. */
+function RepositoryForm({ site, isBusy }: { site: Site; isBusy: boolean }) {
+    const form = useForm<{ repository: string }>({ repository: site.repository });
+
+    return (
+        <form
+            className="max-w-lg space-y-2"
+            onSubmit={(event) => {
+                event.preventDefault();
+                form.put(`/sites/${site.name}/repository`, { preserveScroll: true });
+            }}
+        >
+            <Label htmlFor="repository" className="font-medium">
+                Repository
+            </Label>
+            <div className="flex gap-2">
+                <Input
+                    id="repository"
+                    value={form.data.repository}
+                    onChange={(event) => form.setData('repository', event.target.value)}
+                    autoComplete="off"
+                    aria-invalid={form.errors.repository ? true : undefined}
+                    required
+                />
+                <Button
+                    type="submit"
+                    variant="outline"
+                    disabled={form.processing || isBusy || form.data.repository.trim() === site.repository}
+                >
+                    Change
+                </Button>
+            </div>
+            {form.errors.repository && <p className="text-sm text-destructive">{form.errors.repository}</p>}
+            <Text className="text-xs">
+                If you rename or move the repository on GitHub, enter its new owner/name here. The next Deployment uses
+                its Builds, and the GitHub App must be able to read it.
+            </Text>
+        </form>
     );
 }
 
@@ -467,6 +509,8 @@ export default function Show({
                     <Text className="ms-auto">Edit the .env →</Text>
                 </Link>
             </div>
+
+            {!is_console && <RepositoryForm key={site.repository} site={site} isBusy={is_busy} />}
 
             <div className="flex items-center gap-3">
                 <Switch
