@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { formatBytes } from '@/lib/bytes';
 import { timeAgo } from '@/lib/time';
 
 /** The most entries the page shows at once. */
@@ -29,9 +30,12 @@ type Props = {
     site: { name: string };
     entries: Entry[] | null;
     is_whole: boolean;
-    lines: number;
-    max_lines: number;
-};
+} & (
+    | { log: 'journal'; lines: number; max_lines: number }
+    | { log: 'requests'; bytes: number; max_bytes: number; log_size: number | null }
+);
+
+type Log = Props['log'];
 
 type Shown = 'all' | 'warning' | 'error';
 
@@ -63,7 +67,8 @@ function plural(count: number, word: string): string {
     return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-export default function Logs({ site, entries, is_whole, lines, max_lines }: Props) {
+export default function Logs(props: Props) {
+    const { site, entries, is_whole } = props;
     const [shown, setShown] = useState<Shown>('all');
     const [search, setSearch] = useState('');
 
@@ -74,15 +79,20 @@ export default function Logs({ site, entries, is_whole, lines, max_lines }: Prop
         );
     }, [entries, shown, search]);
 
-    const read = (more: number) =>
+    const read = (query: { log?: Log; lines?: number; bytes?: number }) =>
         router.get(
             `/sites/${site.name}/logs`,
-            { lines: more },
+            { ...(props.log === 'requests' ? { log: 'requests' } : {}), ...query },
             {
                 preserveScroll: true,
                 preserveState: true,
             },
         );
+
+    const pick = (log: Log) =>
+        router.get(`/sites/${site.name}/logs`, log === 'requests' ? { log } : {}, { preserveScroll: true });
+
+    const isRequests = props.log === 'requests';
 
     return (
         <AppLayout
@@ -91,12 +101,24 @@ export default function Logs({ site, entries, is_whole, lines, max_lines }: Prop
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
                     {
-                        " · What the Site's app wrote while it ran, and what systemd did to start and stop it, newest first. Each request the Site answers is a line too."
+                        " · What the Site's app wrote while it ran and what systemd did to start and stop it, or every request its web server (Caddy) answered, newest first."
                     }
                 </>
             }
         >
             <div className="flex flex-wrap items-end gap-3">
+                <div className="w-full space-y-2 sm:w-56">
+                    <Label htmlFor="log">Log</Label>
+                    <select
+                        id="log"
+                        value={props.log}
+                        onChange={(event) => pick(event.target.value as Log)}
+                        className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-base shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm dark:border-white/10 dark:bg-white/10"
+                    >
+                        <option value="journal">App and service</option>
+                        <option value="requests">Web requests (Caddy)</option>
+                    </select>
+                </div>
                 <div className="w-full space-y-2 sm:w-48">
                     <Label htmlFor="shown">Show</Label>
                     <select
@@ -130,21 +152,38 @@ export default function Logs({ site, entries, is_whole, lines, max_lines }: Prop
             </div>
 
             {entries === null ? (
-                <Callout variant="warning" icon={<TriangleAlert />} heading="The logs couldn't be read">
-                    The server didn't hand them over. If logs have never shown here, run a Server Update (sudo
-                    cwh3-update) so the Console is allowed to read them.
+                <Callout
+                    variant="warning"
+                    icon={<TriangleAlert />}
+                    heading={isRequests ? "The access log couldn't be read" : "The logs couldn't be read"}
+                >
+                    The server didn't hand {isRequests ? 'it' : 'them'} over. If{' '}
+                    {isRequests ? 'requests have' : 'logs have'} never shown here, run a Server Update (sudo
+                    cwh3-update) so the Console is allowed to read {isRequests ? 'it' : 'them'}.
                 </Callout>
             ) : (
                 <>
                     <Text>
-                        {is_whole ? 'Everything the journal still has' : `The last ${lines.toLocaleString()} lines`}:{' '}
-                        {plural(entries.length, 'entry')}
+                        {props.log === 'requests'
+                            ? is_whole
+                                ? 'The whole access log'
+                                : `The last ${formatBytes(props.bytes)} of the access log (${formatBytes(props.log_size ?? 0)})`
+                            : is_whole
+                              ? 'Everything the journal still has'
+                              : `The last ${props.lines.toLocaleString()} lines`}
+                        : {plural(entries.length, 'entry')}
                         {matching.length !== entries.length && `, ${matching.length.toLocaleString()} shown`}.
                     </Text>
 
                     <div className="space-y-2">
                         {matching.length === 0 ? (
-                            <Text>{entries.length === 0 ? 'Nothing in the journal yet.' : 'No entries match.'}</Text>
+                            <Text>
+                                {entries.length > 0
+                                    ? 'No entries match.'
+                                    : isRequests
+                                      ? "Caddy hasn't logged a request for this Site yet."
+                                      : 'Nothing in the journal yet.'}
+                            </Text>
                         ) : (
                             matching.slice(0, MAX_ENTRIES).map((entry, index) => (
                                 <details
@@ -185,15 +224,33 @@ export default function Logs({ site, entries, is_whole, lines, max_lines }: Prop
                     </div>
 
                     {!is_whole &&
-                        (lines < max_lines ? (
-                            <Button variant="outline" onClick={() => read(Math.min(lines * 2, max_lines))}>
+                        (props.log === 'requests' ? (
+                            props.bytes < props.max_bytes ? (
+                                <Button
+                                    variant="outline"
+                                    onClick={() => read({ bytes: Math.min(props.bytes * 2, props.max_bytes) })}
+                                >
+                                    <ChevronsDown />
+                                    Show earlier entries
+                                </Button>
+                            ) : (
+                                <Text>
+                                    This is as far back as the page reads ({formatBytes(props.max_bytes)}). Earlier
+                                    requests are still in the access log on the server.
+                                </Text>
+                            )
+                        ) : props.lines < props.max_lines ? (
+                            <Button
+                                variant="outline"
+                                onClick={() => read({ lines: Math.min(props.lines * 2, props.max_lines) })}
+                            >
                                 <ChevronsDown />
                                 Show earlier entries
                             </Button>
                         ) : (
                             <Text>
-                                This is as far back as the page reads ({max_lines.toLocaleString()} lines). Earlier
-                                entries are still in the journal on the server.
+                                This is as far back as the page reads ({props.max_lines.toLocaleString()} lines).
+                                Earlier entries are still in the journal on the server.
                             </Text>
                         ))}
                 </>
