@@ -55,6 +55,7 @@ pub async fn show() -> laravel::Result<Page> {
             github_is_configured => crate::support::github::is_configured(),
             // Lazy, so the once-a-minute refresh of the Sites and Server doesn't evaluate it.
             console_update => inertia::lazy(async || console_update::available().await),
+            console_progress => console_update::progress().await?,
         },
     ))
 }

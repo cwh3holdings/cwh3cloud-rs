@@ -1,6 +1,6 @@
 import { Link, router } from '@inertiajs/react';
-import { ArrowUpCircle, FolderGit2, RotateCw } from 'lucide-react';
-import { useEffect } from 'react';
+import { ArrowUpCircle, CheckCircle2, FolderGit2, Loader2, RotateCw, XCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
 
 import { Callout } from '@/components/callout';
 import { CopyBlock } from '@/components/copy-block';
@@ -53,6 +53,126 @@ const BACKUP_BADGES: Record<Backup['state'], [variant: 'green' | 'red' | 'amber'
 };
 
 const REFRESH_MS = 60_000;
+
+/** How often the Dashboard asks how a Console update is going while it runs. */
+const UPDATE_CHECK_MS = 3_000;
+
+type UpdateStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+type ConsoleProgress = {
+    status: UpdateStatus;
+    build: string | null;
+    started_at: string | null;
+    finished_at: string | null;
+};
+
+const isActive = (status: UpdateStatus | undefined) => status === 'queued' || status === 'running';
+
+/**
+ * Update now, and how the update goes, in one card on the Dashboard. While the update runs it asks
+ * the Console every few seconds with a plain request, which can fail quietly while the Console
+ * restarts, then reloads the card once the update has finished.
+ */
+function ConsoleUpdateCard({
+    update,
+    progress,
+}: {
+    update: { build: string } | null;
+    progress: ConsoleProgress | null;
+}) {
+    const [isStarting, setIsStarting] = useState(false);
+    const active = isStarting || isActive(progress?.status);
+
+    useEffect(() => {
+        if (!isActive(progress?.status)) {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            fetch('/console/update', { headers: { accept: 'application/json' } })
+                .then((response) => (response.ok ? response.json() : null))
+                .then((answer: { status: UpdateStatus | null } | null) => {
+                    if (answer && !isActive(answer.status ?? undefined)) {
+                        router.reload({ only: ['console_progress', 'console_update', 'sites'] });
+                    }
+                })
+                .catch(() => undefined);
+        }, UPDATE_CHECK_MS);
+        return () => window.clearInterval(timer);
+    }, [progress?.status]);
+
+    if (active) {
+        const build = progress?.build ?? update?.build;
+        return (
+            <Callout
+                icon={<Loader2 className="animate-spin" />}
+                heading={build ? `Updating the Console to ${build}…` : 'Updating the Console…'}
+            >
+                {progress?.status === 'running' && progress.started_at
+                    ? `Started ${timeAgo(progress.started_at)}. `
+                    : 'Waiting for the Console’s worker to start it. '}
+                The Console restarts on the new Build, so this page may stop answering for a few seconds. It switches
+                back by itself if the new Build doesn’t come up.
+            </Callout>
+        );
+    }
+
+    const updateButton = update && (
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+            <Button
+                size="sm"
+                onClick={() =>
+                    router.post(
+                        '/console/update',
+                        {},
+                        {
+                            preserveScroll: true,
+                            onStart: () => setIsStarting(true),
+                            onFinish: () => setIsStarting(false),
+                        },
+                    )
+                }
+            >
+                Update now
+            </Button>
+            <span>The Console restarts on the new Build, and switches back by itself if it doesn’t come up.</span>
+        </div>
+    );
+
+    if (progress?.status === 'failed') {
+        return (
+            <Callout
+                variant="destructive"
+                icon={<XCircle />}
+                heading={`The Console update${progress.build ? ` to ${progress.build}` : ''} failed, so it stayed on its current Build.`}
+            >
+                <TextLink href="/sites/console">See the Deployment log</TextLink>
+                {updateButton}
+            </Callout>
+        );
+    }
+
+    if (update) {
+        return (
+            <Callout icon={<ArrowUpCircle />} heading={`A newer Console Build is ready: ${update.build}`}>
+                {updateButton}
+            </Callout>
+        );
+    }
+
+    if (progress?.status === 'succeeded') {
+        return (
+            <Callout
+                variant="success"
+                icon={<CheckCircle2 />}
+                heading={`The Console is updated${progress.build ? ` to ${progress.build}` : ''}.`}
+            >
+                {progress.finished_at && `Finished ${timeAgo(progress.finished_at)}.`}
+            </Callout>
+        );
+    }
+
+    return null;
+}
 
 /** The services that have a page of their own. */
 const SERVICE_PAGES: Record<string, string> = {
@@ -251,6 +371,7 @@ export default function Dashboard({
     login_command,
     github_is_configured,
     console_update,
+    console_progress,
 }: {
     sites: Site[];
     server: Server;
@@ -258,6 +379,8 @@ export default function Dashboard({
     github_is_configured: boolean;
     /** A newer Console Build than the live one, if GitHub has one. */
     console_update: { build: string } | null;
+    /** The Console's newest update, while it runs and for a few minutes after. */
+    console_progress: ConsoleProgress | null;
 }) {
     useEffect(() => {
         const timer = window.setInterval(() => router.reload({ only: ['sites', 'server'] }), REFRESH_MS);
@@ -272,22 +395,7 @@ export default function Dashboard({
             description="How CWH3 Cloud's Sites and the Shared Server are doing. Refreshes every minute."
         >
             <div className="flex flex-col gap-10">
-                {console_update && (
-                    <Callout
-                        icon={<ArrowUpCircle />}
-                        heading={`A newer Console Build is ready: ${console_update.build}`}
-                    >
-                        <div className="flex flex-wrap items-center gap-3 pt-1">
-                            <Button size="sm" onClick={() => router.post('/sites/console/deployments')}>
-                                Update now
-                            </Button>
-                            <span>
-                                The Console restarts on the new Build, and switches back by itself if it doesn’t come
-                                up.
-                            </span>
-                        </div>
-                    </Callout>
-                )}
+                <ConsoleUpdateCard update={console_update} progress={console_progress} />
 
                 {!github_is_configured && (
                     <Callout
