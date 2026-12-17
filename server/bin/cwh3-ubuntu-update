@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Installs every pending Ubuntu package update, security or not, from the Console's Updates page.
+# Ubuntu installs security updates by itself each day (bootstrap.sh sets that up); this installs
+# the rest, or the security ones sooner. It never reboots; the Updates page says when a reboot is
+# needed.
+#
+#   cwh3-ubuntu-update                 starts the cwh3-ubuntu-update unit and returns
+#   cwh3-ubuntu-update automatic-log   prints the end of Ubuntu's own automatic-update log
+#
+# Run by the Console through sudo (docs/adr/0006) with exactly those arguments, so the Console
+# can't choose what runs as root. The unit runs this script again with --run, as its own unit so
+# that restarting the Console's services during the update doesn't cut it off. The run's state
+# is written to /var/lib/cwh3/ubuntu-update/status as state=running|succeeded|failed, started=,
+# finished= (Unix seconds) and exit_code=, and its output to output.log beside it, readable by
+# the Console's user only.
+#
+# Exit codes: 64 usage, 75 an update is already running.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+UNIT=cwh3-ubuntu-update.service
+STATE_DIR=/var/lib/cwh3/ubuntu-update
+STATUS_FILE="$STATE_DIR/status"
+LOG_FILE="$STATE_DIR/output.log"
+AUTOMATIC_LOG=/var/log/unattended-upgrades/unattended-upgrades.log
+
+# write_status STATE STARTED [FINISHED EXIT_CODE]
+write_status() {
+	install -d -m 755 /var/lib/cwh3 "$STATE_DIR"
+	printf 'state=%s\nstarted=%s\nfinished=%s\nexit_code=%s\n' \
+		"$1" "$2" "${3:-}" "${4:-}" >"$STATUS_FILE.tmp"
+	chmod 644 "$STATUS_FILE.tmp"
+	mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+
+start() {
+	if systemctl is-active --quiet "$UNIT"; then
+		die "Ubuntu's updates are already installing." 75
+	fi
+	if systemctl is-active --quiet cwh3-server-update.service; then
+		die "A server update is running. Install Ubuntu's updates once it has finished." 75
+	fi
+	systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+	systemd-run --quiet --unit "${UNIT%.service}" --description "Install Ubuntu updates" \
+		/opt/cwh3/bin/cwh3-ubuntu-update --run
+	echo "Ubuntu's updates have started installing."
+}
+
+# Refreshes the package lists and installs every pending update, saying whether a reboot is
+# needed. No questions: the server keeps its own config files when a package ships new ones, and
+# services still using old libraries are restarted. Nothing is removed; --with-new-pkgs lets a new
+# kernel install.
+install_updates() {
+	export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+	local options=(-q -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+	echo "==> Refreshing Ubuntu's package lists"
+	apt-get "${options[@]}" update || return
+	echo
+	echo "==> Installing updates"
+	apt-get "${options[@]}" -y upgrade --with-new-pkgs || return
+	echo
+	if [[ -f /var/run/reboot-required ]]; then
+		echo "Ubuntu's updates are installed. Restart the Shared Server to finish installing them."
+	else
+		echo "Ubuntu's updates are installed."
+	fi
+}
+
+run() {
+	local started code=0 state=succeeded
+	started=$(date +%s)
+	write_status running "$started"
+	install -m 640 -o root -g "$CONSOLE_USER" /dev/null "$LOG_FILE"
+	install_updates </dev/null >"$LOG_FILE" 2>&1 || code=$?
+	((code == 0)) || state=failed
+	write_status "$state" "$started" "$(date +%s)" "$code"
+	return "$code"
+}
+
+automatic_log() {
+	if [[ -r "$AUTOMATIC_LOG" ]]; then
+		tail -n 40 "$AUTOMATIC_LOG"
+	fi
+}
+
+# A server update reinstalls this very file, so it runs from a function that bash has read in full.
+main() {
+	require_root
+	case "${1:-}" in
+	--run) [[ $# -eq 1 ]] || die "Usage: cwh3-ubuntu-update [automatic-log]" 64; run ;;
+	automatic-log) [[ $# -eq 1 ]] || die "Usage: cwh3-ubuntu-update [automatic-log]" 64; automatic_log ;;
+	"") [[ $# -eq 0 ]] || die "Usage: cwh3-ubuntu-update [automatic-log]" 64; start ;;
+	*) die "Usage: cwh3-ubuntu-update [automatic-log]" 64 ;;
+	esac
+}
+main "$@"; exit $?

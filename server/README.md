@@ -8,7 +8,9 @@ The script is safe to run again. Each run installs the newest Console Build, run
 sudo cwh3-update
 ```
 
-It takes the same `--no-reboot` and `--build TAG` options. The last 5 Builds are kept in `/home/console/releases`.
+It takes the same `--no-reboot`, `--build TAG` and `--no-package-upgrades` options. The last 5 Builds are kept in `/home/console/releases`.
+
+Once the Console is running you rarely need this: its Updates page brings the server's setup up to date (and the Console does that by itself after it deploys a Build that changes the setup), and its Install Ubuntu updates button installs the waiting Ubuntu updates. Pass `--no-package-upgrades` to `cwh3-update` to reapply the setup without installing Ubuntu's updates.
 
 ## Setting up a new Shared Server
 

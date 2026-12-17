@@ -4,6 +4,7 @@ use laravel::process::{self, Process};
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::Timestamp;
 
+use crate::jobs::UpdateServerIfChanged;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site, console_release_commit};
 use crate::support::{console_update, github};
 
@@ -122,6 +123,8 @@ impl RunDeployment {
                 .await?;
                 if site.is_console() {
                     console_update::forget().await;
+                    // The new Build checks, once it is running, whether its server setup differs.
+                    UpdateServerIfChanged.dispatch().delay(2.minutes()).await?;
                 }
                 update!(deployment {
                     release: Some(live.release)

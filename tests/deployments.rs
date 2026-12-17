@@ -195,6 +195,8 @@ async fn deploying_the_console_installs_its_own_build(app: Application) -> larav
         .assert_redirect_to("/sites/console");
 
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-console-deploy build-cccccccccccc");
+    // The test machine records no server setup, so nothing differs and no server update starts.
+    processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-server-update");
     processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-deploy *");
     // The Dashboard asks GitHub again, rather than compare an old answer with the new Build.
     assert!(!laravel::cache::has(app::support::console_update::CACHE_KEY).await?);

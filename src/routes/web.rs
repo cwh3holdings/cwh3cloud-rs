@@ -62,6 +62,7 @@ pub fn routes(route: &mut Router) {
             route.get("/server/postgres", server_postgres::show);
             route.get("/server/updates", server_updates::show);
             route.post("/server/updates", server_updates::store);
+            route.post("/server/updates/ubuntu", server_updates::install_ubuntu);
             route.get("/sites/create", sites::create);
             route.post("/sites", sites::store);
             route.post("/sites/connect", sites::connect);
