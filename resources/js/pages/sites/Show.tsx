@@ -343,11 +343,20 @@ export default function Show({
             )}
 
             <div className="grid gap-4 md:grid-cols-2">
-                <div className={cn(panel, 'space-y-3')}>
-                    <Heading>Domains</Heading>
+                <div className={cn(is_console ? panel : linkedPanel, 'relative space-y-3')}>
+                    <Heading>
+                        {is_console ? (
+                            'Domains'
+                        ) : (
+                            /* The link covers the whole card, so clicking anywhere on it opens the Domains page. */
+                            <Link href={`/sites/${site.name}/domains`} className="after:absolute after:inset-0">
+                                Domains
+                            </Link>
+                        )}
+                    </Heading>
                     <ul className="space-y-1">
                         {domain_statuses.map((status) => (
-                            <DomainStatusRow key={status.domain} status={status} />
+                            <DomainStatusRow key={status.domain} status={status} linkClassName="relative z-10" />
                         ))}
                         {site.redirect_domains.map((domain) => (
                             <li key={domain} className="flex items-center gap-2 text-sm">
@@ -356,7 +365,7 @@ export default function Show({
                                     href={`https://${domain}`}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="truncate"
+                                    className="relative z-10 truncate"
                                 >
                                     {domain}
                                 </TextLink>
@@ -367,11 +376,6 @@ export default function Show({
                     <Text className="text-xs">
                         Checked with a request to /up on each Domain over HTTPS, each time this page loads.
                     </Text>
-                    {!is_console && (
-                        <TextLink href={`/sites/${site.name}/domains`} className="block text-sm">
-                            Add or remove Domains →
-                        </TextLink>
-                    )}
                 </div>
 
                 <div className={cn(panel, 'space-y-3')}>
