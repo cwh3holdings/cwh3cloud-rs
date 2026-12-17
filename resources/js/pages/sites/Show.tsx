@@ -343,7 +343,7 @@ export default function Show({
             )}
 
             <div className="grid gap-4 md:grid-cols-2">
-                <div className={cn(is_console ? panel : linkedPanel, 'relative space-y-3')}>
+                <div className={cn(is_console ? panel : [linkedPanel, 'md:col-span-2'], 'relative space-y-3')}>
                     <Heading>
                         {is_console ? (
                             'Domains'
@@ -379,22 +379,24 @@ export default function Show({
                     {!is_console && <Text className="text-sm">Add or remove Domains →</Text>}
                 </div>
 
-                <div className={cn(panel, 'space-y-3')}>
-                    <Heading>DNS</Heading>
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                        <dt className="text-zinc-500 dark:text-zinc-400">Type</dt>
-                        <dd>A</dd>
-                        <dt className="text-zinc-500 dark:text-zinc-400">Name</dt>
-                        <dd className="font-mono text-xs leading-5">{site.domain}</dd>
-                        <dt className="text-zinc-500 dark:text-zinc-400">Value</dt>
-                        <dd className={server_ip ? 'font-mono text-xs leading-5' : undefined}>
-                            {server_ip ?? "The same IP address as the Console's Domain"}
-                        </dd>
-                    </dl>
-                    <Text className="text-xs">
-                        Add this record at your DNS provider. Caddy gets the HTTPS certificate once it resolves.
-                    </Text>
-                </div>
+                {is_console && (
+                    <div className={cn(panel, 'space-y-3')}>
+                        <Heading>DNS</Heading>
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                            <dt className="text-zinc-500 dark:text-zinc-400">Type</dt>
+                            <dd>A</dd>
+                            <dt className="text-zinc-500 dark:text-zinc-400">Name</dt>
+                            <dd className="font-mono text-xs leading-5">{site.domain}</dd>
+                            <dt className="text-zinc-500 dark:text-zinc-400">Value</dt>
+                            <dd className={server_ip ? 'font-mono text-xs leading-5' : undefined}>
+                                {server_ip ?? "The same IP address as the Console's Domain"}
+                            </dd>
+                        </dl>
+                        <Text className="text-xs">
+                            Add this record at your DNS provider. Caddy gets the HTTPS certificate once it resolves.
+                        </Text>
+                    </div>
+                )}
 
                 {!is_console && (
                     <Link
