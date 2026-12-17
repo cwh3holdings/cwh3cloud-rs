@@ -80,7 +80,9 @@ pub async fn health() -> ServerHealth {
 /// How the nightly backup went, from systemd's record of its service and timer and the
 /// result the backup script wrote.
 pub async fn backup() -> Backup {
-    let output = process::run([
+    // systemd prints the timer's times as dates whatever --timestamp says, in the server's
+    // time zone, so TZ=UTC makes them dates in UTC.
+    let output = process::Process::new([
         "systemctl",
         "show",
         BACKUP_SERVICE,
@@ -88,6 +90,8 @@ pub async fn backup() -> Backup {
         "--property=LoadState,ActiveState,Result,ExecMainExitTimestamp,LastTriggerUSec,NextElapseUSecRealtime",
         "--timestamp=unix",
     ])
+    .env("TZ", "UTC")
+    .run()
     .await
     .ok()
     .filter(|result| result.successful())
@@ -113,11 +117,7 @@ fn parse_backup(systemctl: Option<&str>, last_backup: Option<&str>) -> Backup {
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
             .map(str::trim)
     };
-    let time = |block: &'static str, key: &str| {
-        value(block, key)
-            .and_then(|stamp| stamp.strip_prefix('@')?.parse().ok())
-            .and_then(|seconds: i64| Timestamp::from_second(seconds).ok())
-    };
+    let time = |block: &'static str, key: &str| value(block, key).and_then(parse_systemd_time);
     if value("timer", "LoadState") != Some("loaded") {
         return unknown;
     }
@@ -149,6 +149,19 @@ fn parse_backup(systemctl: Option<&str>, last_backup: Option<&str>) -> Backup {
         last_run: last_run.or(recorded.and_then(|(_, at)| at)).or(finished),
         next_run: time("timer", "NextElapseUSecRealtime"),
     }
+}
+
+/// A time as systemctl shows it: `@1797186942`, or `Thu 2026-12-17 03:12:58 UTC`.
+fn parse_systemd_time(stamp: &str) -> Option<Timestamp> {
+    if let Some(seconds) = stamp.strip_prefix('@') {
+        return Timestamp::from_second(seconds.parse().ok()?).ok();
+    }
+    let mut parts = stamp.split_whitespace();
+    let (_weekday, date, time, zone) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if zone != "UTC" || parts.next().is_some() {
+        return None;
+    }
+    format!("{date}T{time}Z").parse().ok()
 }
 
 /// `result=` and `finished=` from the file the backup script writes.
@@ -387,6 +400,20 @@ mod tests {
         );
         assert_eq!(recorded.state, "skipped");
         assert_eq!(recorded.last_run, "2026-12-15T03:00:00Z".parse().ok());
+    }
+
+    #[test]
+    fn the_timer_times_are_read_as_systemctl_prints_them() {
+        let timer = "LoadState=loaded\nActiveState=active\nNextElapseUSecRealtime=Thu 2026-12-17 03:12:58 UTC\nLastTriggerUSec=Wed 2026-12-16 03:05:00 UTC\n";
+        let ran = format!(
+            "LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainExitTimestamp=@1797187000\n\n{timer}"
+        );
+        let backup = parse_backup(Some(&ran), Some("finished=2026-12-16T03:05:02Z\nresult=succeeded\n"));
+        assert_eq!(backup.state, "succeeded");
+        assert_eq!(backup.last_run, "2026-12-16T03:05:00Z".parse().ok());
+        assert_eq!(backup.next_run, "2026-12-17T03:12:58Z".parse().ok());
+        assert_eq!(parse_systemd_time("Thu 2026-12-17 03:12:58 PST"), None);
+        assert_eq!(parse_systemd_time(""), None);
     }
 
     #[test]
