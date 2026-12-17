@@ -1,10 +1,14 @@
-//! Reads what `cwh3-site-database` reports about a Site's database.
+//! A Site's database as `cwh3-site-database` reports it, and the Console's own.
 
+use laravel::db;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+/// The root script the Console runs through sudo for a Site's database (docs/adr/0006).
+pub const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-database";
+
 /// The database's size and open connections, and where its new backups are kept, from
-/// `cwh3-site-database NAME info`.
+/// `cwh3-site-database NAME info`. The Backups page reads only where they are kept.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct DatabaseInfo {
     pub size: Option<u64>,
@@ -69,6 +73,43 @@ pub fn info(output: &str) -> DatabaseInfo {
 /// The tables, or `None` when the output isn't the JSON the script prints.
 pub fn tables(output: &str) -> Option<Vec<Table>> {
     serde_json::from_str(output.trim()).ok()
+}
+
+/// The Console's own tables, read over its own connection, in the same shape as the script's
+/// `schema` prints (keep the two queries alike). `None` when the query fails.
+pub async fn console_tables() -> Option<Vec<Table>> {
+    let row = db::query!(
+        "SELECT coalesce(json_agg(t ORDER BY t.name), '[]')::text AS tables FROM (
+           SELECT c.relname AS name,
+             (SELECT json_agg(json_build_object(
+                 'name', a.attname,
+                 'type', format_type(a.atttypid, a.atttypmod),
+                 'nullable', NOT a.attnotnull,
+                 'primary', coalesce(a.attnum = ANY (p.indkey), false)) ORDER BY a.attnum)
+              FROM pg_attribute a
+              LEFT JOIN pg_index p ON p.indrelid = c.oid AND p.indisprimary
+              WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns,
+             (SELECT coalesce(json_agg(json_build_object(
+                 'columns', (SELECT json_agg(f.attname ORDER BY k.ord)
+                             FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                             JOIN pg_attribute f ON f.attrelid = con.conrelid AND f.attnum = k.attnum),
+                 'foreign_table', ft.relname,
+                 'foreign_columns', (SELECT json_agg(f.attname ORDER BY k.ord)
+                             FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+                             JOIN pg_attribute f ON f.attrelid = con.confrelid AND f.attnum = k.attnum))
+                 ORDER BY con.conname), '[]')
+              FROM pg_constraint con JOIN pg_class ft ON ft.oid = con.confrelid
+              WHERE con.conrelid = c.oid AND con.contype = 'f') AS foreign_keys
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.relkind IN ('r', 'p') AND n.nspname = 'public' AND NOT c.relispartition
+         ) t"
+    )
+    .select_one()
+    .await
+    .ok()??;
+    let json: String = row.try_get("tables").ok()?;
+
+    tables(&json)
 }
 
 /// The backups, newest first. Lines that don't read as one are left out.

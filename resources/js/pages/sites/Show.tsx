@@ -409,14 +409,23 @@ export default function Show({
                     </Link>
                 )}
 
+                <Link
+                    href={`/sites/${site.name}/database`}
+                    className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                >
+                    <Heading>Database</Heading>
+                    <Text>Its size, tables and schema.</Text>
+                    <Text className="ms-auto">See the database →</Text>
+                </Link>
+
                 {!is_console && (
                     <Link
-                        href={`/sites/${site.name}/database`}
+                        href={`/sites/${site.name}/backups`}
                         className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
                     >
-                        <Heading>Database</Heading>
-                        <Text>Its tables and nightly backups.</Text>
-                        <Text className="ms-auto">See the database →</Text>
+                        <Heading>Backups</Heading>
+                        <Text>Nightly copies of the database. Back up now or restore one.</Text>
+                        <Text className="ms-auto">See the Backups →</Text>
                     </Link>
                 )}
 

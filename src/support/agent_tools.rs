@@ -527,7 +527,7 @@ async fn database_schema(site: &Site) -> laravel::Result<Result<Value, String>> 
     if site.is_console() {
         return Ok(Err("The Console's database isn't shown.".to_owned()));
     }
-    let result = Process::new(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-database", &site.name, "schema"])
+    let result = Process::new(["sudo", "-n", site_database::SCRIPT, &site.name, "schema"])
         .run()
         .await?;
 

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Reads a Site's database for the Console's Database page, and backs it up.
+# Reads a Site's tables for the Console's Database page, and backs the
+# database up and restores it for its Backups page.
 # It never prints the data in the tables.
 #
 #   cwh3-site-database NAME info      prints key=value lines:
 #                                       size=<bytes>
 #                                       connections=<open connections>
 #                                       backups_in=s3|server, where new
-#                                       backups are kept
+#                                       backups are kept (the Backups page
+#                                       reads this one)
 #   cwh3-site-database NAME schema    prints the tables in its public schema as
 #                                     one JSON array of {name, columns: [{name,
 #                                     type, nullable, primary}], foreign_keys:
@@ -34,7 +36,10 @@
 # each. Rows and tables made since BACKUP are gone. It won't run while the
 # Site deploys, or for the Console's own database, which it runs on.
 #
-# The Console runs this through sudo (docs/adr/0006).
+# The Console reads a database's size, connections and owner for the Database
+# page over its own connection, and its own tables too. It runs this through
+# sudo (docs/adr/0006). Keep the schema query alike with console_tables in
+# src/support/site_database.rs.
 #
 # Exit codes: 64 usage, 65 bad input, 75 a backup, restore or Deployment is
 # already running.
