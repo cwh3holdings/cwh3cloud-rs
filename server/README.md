@@ -70,6 +70,7 @@ sudo /opt/cwh3/bin/cwh3-site-domains demo redirect www.demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-domains demo main www.demo.example.com serve demo.example.com
 sudo /opt/cwh3/bin/cwh3-site-env demo show
 sudo /opt/cwh3/bin/cwh3-site-inspect demo migrations
+sudo /opt/cwh3/bin/cwh3-site-inspect demo site
 sudo /opt/cwh3/bin/cwh3-site-logs demo 50
 sudo /opt/cwh3/bin/cwh3-site-queue demo status
 sudo /opt/cwh3/bin/cwh3-site-schedule demo on

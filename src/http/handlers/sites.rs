@@ -1,6 +1,7 @@
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::process::Process;
 use laravel::validation::invalid;
 
 use serde::Serialize;
@@ -70,6 +71,142 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
     SetUpSite::queue(&mut site).await?;
 
     Ok(redirect!(show, &site))
+}
+
+#[laravel::input]
+#[validate(authenticated, form = "connect")]
+pub struct ConnectSite {
+    #[transform(lowercase)]
+    #[validate(
+        required,
+        regex(r"\A[a-z][a-z0-9_]{1,30}\z")
+            .message("Use 2 to 31 lowercase letters, numbers or underscores, starting with a letter."),
+        unique(Site::name).message("The Console already has a Site with that name.")
+    )]
+    name: String,
+    #[validate(
+        required,
+        regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Use owner/name, like example/my-app.")
+    )]
+    repository: String,
+    #[validate(required, regex(r"\A[A-Za-z0-9._/-]{1,100}\z"))]
+    branch: String,
+}
+
+/// Adds a Site that was created on the Shared Server by hand, with the Domains, port and live
+/// Release the server has for it, then runs the same setup as a new Site, which keeps what is
+/// already there and doesn't deploy a Site that is already running.
+pub async fn connect(Valid(form): Valid<ConnectSite>) -> laravel::Result<Redirect> {
+    if RESERVED_NAMES.contains(&form.name.as_str()) {
+        invalid!(name => "That name is used by the Shared Server. Pick another one.");
+    }
+
+    let result = Process::new(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-inspect", &form.name, "site"])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+    if result.exit_code() == Some(65) {
+        invalid!(name => format!("The Shared Server has no Site called {}.", form.name));
+    }
+    let Some(found) = result
+        .successful()
+        .then(|| ServerSite::parse(&result.output()))
+        .flatten()
+    else {
+        invalid!(name => "The Shared Server couldn't say what it has for this Site. Try again in a minute.");
+    };
+
+    for domain in found.domains() {
+        if let Some(owner) = super::domains::owner(domain).await? {
+            invalid!(name => format!("{domain} already belongs to {owner} in the Console."));
+        }
+    }
+
+    check_repository(&form.repository).await?;
+
+    let mut site = create!(Site {
+        name: form.name,
+        repository: form.repository,
+        branch: form.branch,
+        domain: found.domain,
+        aliases: laravel::db::Json(found.serve),
+        redirect_domains: laravel::db::Json(found.redirect),
+        port: found.port,
+        live_release: found.release,
+    })
+    .await?;
+    SetUpSite::queue(&mut site).await?;
+
+    Ok(redirect!(show, &site))
+}
+
+/// What `cwh3-site-inspect NAME site` prints about a Site on the Shared Server.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ServerSite {
+    port: i32,
+    domain: String,
+    serve: Vec<String>,
+    redirect: Vec<String>,
+    release: Option<String>,
+}
+
+impl ServerSite {
+    /// `None` unless the output has a port and a main Domain.
+    pub(crate) fn parse(output: &str) -> Option<Self> {
+        let (mut port, mut domain, mut serve, mut redirect, mut release) = (None, None, vec![], vec![], None);
+        for line in output.lines() {
+            match line.trim().split_once('=') {
+                Some(("port", value)) => port = value.parse().ok(),
+                Some(("domain", value)) => domain = Some(value.to_owned()),
+                Some(("serve", value)) => serve.push(value.to_owned()),
+                Some(("redirect", value)) => redirect.push(value.to_owned()),
+                Some(("release", value)) => release = Some(value.to_owned()),
+                _ => {}
+            }
+        }
+        Some(Self {
+            port: port?,
+            domain: domain?,
+            serve,
+            redirect,
+            release,
+        })
+    }
+
+    fn domains(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.domain).chain(&self.serve).chain(&self.redirect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ServerSite;
+
+    #[test]
+    fn reads_what_the_server_has_for_a_site() {
+        let site = ServerSite::parse(
+            "port=8104\ndomain=demo.example.com\nserve=www.demo.example.com\nredirect=old.example.com\nrelease=20261217T010000Z-abc\n",
+        )
+        .unwrap();
+
+        assert_eq!(site.port, 8104);
+        assert_eq!(site.domain, "demo.example.com");
+        assert_eq!(site.serve, ["www.demo.example.com"]);
+        assert_eq!(site.redirect, ["old.example.com"]);
+        assert_eq!(site.release.as_deref(), Some("20261217T010000Z-abc"));
+    }
+
+    #[test]
+    fn needs_a_port_and_a_main_domain() {
+        assert_eq!(ServerSite::parse("domain=demo.example.com\n"), None);
+        assert_eq!(ServerSite::parse("port=8104\n"), None);
+        assert!(
+            ServerSite::parse("port=8104\ndomain=demo.example.com\n")
+                .unwrap()
+                .release
+                .is_none()
+        );
+    }
 }
 
 /// Stops the form unless the Console's GitHub App can read the repository, since Deployments read

@@ -134,6 +134,16 @@ impl SetUpSite {
             .await;
         }
 
+        // A Site connected from the server already runs a Release someone put there by hand.
+        if let Some(release) = site.live_release.clone() {
+            return finish(
+                &mut site,
+                SetupStatus::Succeeded,
+                &format!("Done. The Site is already running {release}, so it wasn't deployed again."),
+            )
+            .await;
+        }
+
         let line = format!("Deploying {} from {}.", site.branch, site.repository);
         finish(&mut site, SetupStatus::Succeeded, &line).await?;
         RunDeployment::queue(&site, DeploymentKind::Deploy, DeploymentTrigger::Manual, None).await?;

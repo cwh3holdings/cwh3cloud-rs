@@ -64,6 +64,7 @@ pub fn routes(route: &mut Router) {
             route.post("/server/updates", server_updates::store);
             route.get("/sites/create", sites::create);
             route.post("/sites", sites::store);
+            route.post("/sites/connect", sites::connect);
             route.get("/sites/{site}", sites::show);
             route.put("/sites/{site}/auto-deploy", auto_deploy::update);
             route.put("/sites/{site}/repository", sites::update_repository);
