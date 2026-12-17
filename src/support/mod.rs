@@ -7,6 +7,7 @@ pub mod console_queue;
 pub mod console_update;
 pub mod cpu_history;
 pub mod domain_check;
+pub mod domain_dns;
 pub mod github;
 pub mod github_app_setup;
 pub mod postgres;

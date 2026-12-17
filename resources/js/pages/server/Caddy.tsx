@@ -42,6 +42,7 @@ type DomainRow = {
     redirect_to: string | null;
     certificate: Certificate | null;
     last_attempt: CertificateAttempt | null;
+    waiting_for_dns: boolean;
 };
 
 type Props = {
@@ -77,6 +78,9 @@ function stateBadge(state: string | undefined): [BadgeVariant, string] {
 function certificateBadge(row: DomainRow, running: boolean): [BadgeVariant, string] {
     const { certificate } = row;
     if (certificate === null) {
+        if (row.waiting_for_dns) {
+            return ['amber', 'Waiting for DNS'];
+        }
         if (!running) {
             return ['zinc', 'Unknown'];
         }
@@ -229,6 +233,12 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
                                     {row.certificate &&
                                         ` · ${expiry(row.certificate)}${row.certificate.issuer ? ` · ${row.certificate.issuer}` : ''}`}
                                 </Text>
+                                {row.waiting_for_dns && (
+                                    <Text className="text-amber-600 dark:text-amber-400">
+                                        Its DNS doesn't point at this server yet, so Caddy hasn't asked for a
+                                        certificate. It asks at the first HTTPS visit after the DNS points here.
+                                    </Text>
+                                )}
                                 {row.last_attempt?.error && (
                                     <Text className="text-red-500 dark:text-red-400">
                                         Last try {timeAgo(row.last_attempt.at)}: {row.last_attempt.error}

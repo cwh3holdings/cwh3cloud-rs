@@ -50,11 +50,13 @@ The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu`
 /etc/systemd/system/cwh3-console.service, cwh3-console-worker.service
 /opt/cwh3/bin/cwh3-site-*         root scripts the Console may run through sudo
 /etc/sudoers.d/cwh3-console       allows only those scripts
-/etc/caddy/Caddyfile, /etc/caddy/sites/console.caddy
+/etc/caddy/Caddyfile, /etc/caddy/sites/console.caddy   the Caddyfile's on_demand_tls block asks the Console before a Site's Domain gets a certificate
 /var/log/caddy/<site>.log         each Site's requests as Caddy logs them, one JSON line each
 ```
 
 The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console` and `journalctl -u cwh3-console-worker` for background jobs such as Deployments.
+
+A Site's Domains get their HTTPS certificates on demand, at the first visit, and only once the Console confirms the Domain's DNS points at this server, so a Site can be created before its DNS is set. On a server set up before this, the Caddyfile gets its `on_demand_tls` block the next time a Site is created or its Domains change.
 
 Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and its own Caddy file. You can run the scripts by hand as root:
 
