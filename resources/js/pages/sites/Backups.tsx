@@ -19,11 +19,12 @@ import { Button } from '@/components/ui/button';
 import { formatBytes } from '@/lib/bytes';
 import { timeAgo } from '@/lib/time';
 
-type Backup = { name: string; taken_at: string; size: number; before_restore: boolean };
+type Backup = { name: string; taken_at: string; size: number; before_restore: boolean; in_s3: boolean };
 
 type Props = {
     site: { name: string };
     backups: Backup[] | null;
+    backups_in_s3: boolean | null;
 };
 
 function RestoreButton({
@@ -76,7 +77,7 @@ function RestoreButton({
     );
 }
 
-export default function Backups({ site, backups }: Props) {
+export default function Backups({ site, backups, backups_in_s3 }: Props) {
     const [running, setRunning] = useState(false);
     const [restoring, setRestoring] = useState<string | null>(null);
     const error = usePage().props.errors?.backup as string | undefined;
@@ -122,6 +123,9 @@ export default function Backups({ site, backups }: Props) {
                             <li key={backup.name} className="flex items-center gap-3 px-4 py-2 text-sm">
                                 <span title={backup.taken_at}>{timeAgo(backup.taken_at)}</span>
                                 {backup.before_restore && <Badge variant="zinc">Taken before a restore</Badge>}
+                                {backups_in_s3 && !backup.in_s3 && (
+                                    <Badge variant="amber">Only on the Shared Server</Badge>
+                                )}
                                 <span className="ms-auto text-zinc-500 tabular-nums dark:text-zinc-400">
                                     {formatBytes(backup.size)}
                                 </span>
@@ -141,9 +145,11 @@ export default function Backups({ site, backups }: Props) {
                     </ul>
                 )}
                 <Text className="text-xs">
-                    Every night at 03:00 UTC, the newest 7 kept, on the Shared Server itself, so they don't protect
-                    against losing the server. A restore loads the backup into a new database while the Site keeps
-                    running, then swaps them in a moment and closes open connections.
+                    {backups_in_s3
+                        ? 'Every night at 03:00 UTC, to S3, where each is kept 30 days, so they survive losing the server. '
+                        : "Every night at 03:00 UTC, the newest 7 kept, on the Shared Server itself, so they don't protect against losing the server. Run sudo cwh3-update on the server to send them to S3. "}
+                    A restore loads the backup into a new database while the Site keeps running, then swaps them in a
+                    moment and closes open connections.
                 </Text>
             </div>
         </AppLayout>

@@ -17,11 +17,21 @@ pub async fn index(site: Site) -> laravel::Result<Page> {
         .run()
         .await?;
     let backups = result.successful().then(|| site_database::backups(&result.output()));
+    let info = Process::new(["sudo", "-n", SCRIPT, &site.name, "info"])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+    // Where new backups are kept: in S3, or only on the Shared Server. None when it couldn't tell.
+    let backups_in_s3 = info
+        .successful()
+        .then(|| site_database::info(&info.output()).backups_in_s3)
+        .flatten();
 
     Ok(inertia::render(
         "sites/Backups",
         props! {
             backups,
+            backups_in_s3,
             site,
         },
     ))

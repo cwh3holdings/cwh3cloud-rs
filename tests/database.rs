@@ -113,10 +113,15 @@ async fn the_consoles_database_page_reads_its_own_tables(app: Application) -> la
 async fn the_backups_page_lists_the_backups(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     site("demo").await?;
-    let _processes = process::fake().with(
-        "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
-        "20261213T030412Z 52311\n20261212T030400Z-before-restore 51007\n",
-    );
+    let _processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
+            "20261213T030412Z 52311 s3\n20261212T030400Z-before-restore 51007 server\n",
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-database demo info",
+            "size=8540963\nconnections=2\nbackups_in=s3\n",
+        );
 
     app.get("/sites/demo/backups")
         .acting_as(&user)
@@ -124,10 +129,13 @@ async fn the_backups_page_lists_the_backups(app: Application) -> laravel::Result
         .assert_ok()
         .assert_inertia()
         .component("sites/Backups")
+        .equals("backups_in_s3", true)
         .equals("backups.0.name", "20261213T030412Z")
         .equals("backups.0.taken_at", "2026-12-13T03:04:12Z")
         .equals("backups.0.before_restore", false)
-        .equals("backups.1.before_restore", true);
+        .equals("backups.0.in_s3", true)
+        .equals("backups.1.before_restore", true)
+        .equals("backups.1.in_s3", false);
 
     Ok(())
 }
@@ -136,17 +144,23 @@ async fn the_backups_page_lists_the_backups(app: Application) -> laravel::Result
 async fn the_backups_page_says_when_it_could_not_list_them(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     site("demo").await?;
-    let _processes = process::fake().with(
-        "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
-        process::result().exit_code(1),
-    );
+    let _processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
+            process::result().exit_code(1),
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-database demo info",
+            process::result().exit_code(1),
+        );
 
     app.get("/sites/demo/backups")
         .acting_as(&user)
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("backups", Value::Null);
+        .equals("backups", Value::Null)
+        .equals("backups_in_s3", Value::Null);
 
     Ok(())
 }

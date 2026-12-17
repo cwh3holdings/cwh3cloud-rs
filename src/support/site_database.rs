@@ -7,6 +7,16 @@ use serde::{Deserialize, Serialize};
 /// The root script the Console runs through sudo for a Site's database (docs/adr/0006).
 pub const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-database";
 
+/// The database's size and open connections, and where its new backups are kept, from
+/// `cwh3-site-database NAME info`. The Backups page reads only where they are kept.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct DatabaseInfo {
+    pub size: Option<u64>,
+    pub connections: Option<u64>,
+    /// Whether new backups go to the backups bucket in S3 (`Some(false)`: they stay on the server).
+    pub backups_in_s3: Option<bool>,
+}
+
 /// A table in the Site's public schema, from `cwh3-site-database NAME schema`.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 pub struct Table {
@@ -42,6 +52,22 @@ pub struct Backup {
     pub size: u64,
     /// Taken by a restore just before it replaced the database, so restoring this undoes it.
     pub before_restore: bool,
+    /// In the backups bucket in S3, rather than on the Shared Server.
+    pub in_s3: bool,
+}
+
+pub fn info(output: &str) -> DatabaseInfo {
+    let mut info = DatabaseInfo::default();
+    for (key, value) in output.lines().filter_map(|line| line.split_once('=')) {
+        match key.trim() {
+            "size" => info.size = value.trim().parse().ok(),
+            "connections" => info.connections = value.trim().parse().ok(),
+            "backups_in" => info.backups_in_s3 = Some(value.trim() == "s3"),
+            _ => {}
+        }
+    }
+
+    info
 }
 
 /// The tables, or `None` when the output isn't the JSON the script prints.
@@ -91,7 +117,14 @@ pub fn backups(output: &str) -> Vec<Backup> {
     output
         .lines()
         .filter_map(|line| {
-            let (name, size) = line.trim().split_once(' ')?;
+            let mut words = line.split_whitespace();
+            let (name, size) = (words.next()?, words.next()?);
+            // Older scripts list no place: those backups are on the server.
+            let in_s3 = match words.next() {
+                None | Some("server") => false,
+                Some("s3") => true,
+                Some(_) => return None,
+            };
             let (stamp, before_restore) = match name.strip_suffix(BEFORE_RESTORE) {
                 Some(stamp) => (stamp, true),
                 None => (name, false),
@@ -99,8 +132,9 @@ pub fn backups(output: &str) -> Vec<Backup> {
             Some(Backup {
                 name: name.to_owned(),
                 taken_at: backup_time(stamp)?,
-                size: size.trim().parse().ok()?,
+                size: size.parse().ok()?,
                 before_restore,
+                in_s3,
             })
         })
         .collect()
@@ -144,6 +178,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn info_reads_the_size_and_connections() {
+        assert_eq!(
+            info("size=8540963\nconnections=2\n"),
+            DatabaseInfo {
+                size: Some(8_540_963),
+                connections: Some(2),
+                backups_in_s3: None,
+            }
+        );
+        assert_eq!(info("backups_in=s3\n").backups_in_s3, Some(true));
+        assert_eq!(info("backups_in=server\n").backups_in_s3, Some(false));
+        assert_eq!(info(""), DatabaseInfo::default());
+    }
+
+    #[test]
     fn tables_read_the_schema_json() {
         let tables = tables(
             r#"[{"name":"posts","columns":[{"name":"id","type":"bigint","nullable":false,"primary":true},{"name":"user_id","type":"bigint","nullable":false,"primary":false}],"foreign_keys":[{"columns":["user_id"],"foreign_table":"users","foreign_columns":["id"]}]}]"#,
@@ -167,6 +216,16 @@ mod tests {
         assert_eq!(backups[0].size, 52_311);
         assert_eq!(backups[0].name, "20261213T030412Z");
         assert!(!backups[0].before_restore);
+        assert!(!backups[0].in_s3);
+    }
+
+    #[test]
+    fn backups_say_whether_they_are_in_s3() {
+        let backups = backups("20261215T030000Z 70 s3\n20261214T030000Z 60 server\n20261213T030000Z 50 elsewhere\n");
+
+        assert_eq!(backups.len(), 2);
+        assert!(backups[0].in_s3);
+        assert!(!backups[1].in_s3);
     }
 
     #[test]

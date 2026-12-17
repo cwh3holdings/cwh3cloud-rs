@@ -1,0 +1,18 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ListDatabaseBackups",
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::BUCKET",
+            "Condition": { "StringLike": { "s3:prefix": "databases/*" } }
+        },
+        {
+            "Sid": "AddAndReadDatabaseBackups",
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:GetObject"],
+            "Resource": "arn:aws:s3:::BUCKET/databases/*"
+        }
+    ]
+}
