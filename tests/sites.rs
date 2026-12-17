@@ -263,3 +263,91 @@ async fn a_repository_the_github_app_cannot_read_is_not_switched_to(app: Applica
 
     Ok(())
 }
+
+const CONNECT: [(&str, &str); 3] = [("name", "demo"), ("repository", "example/demo"), ("branch", "main")];
+
+#[laravel::test]
+async fn a_site_made_on_the_server_by_hand_can_be_connected(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake().with("api.github.com/*", 200);
+    let processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo site",
+            "port=8104\ndomain=demo.example.com\nserve=www.demo.example.com\nredirect=old.example.com\nrelease=20261217T010000Z-abc\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8104\n")
+        .with("sudo *", "");
+
+    app.post("/sites/connect")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(CONNECT)
+        .await
+        .assert_redirect_to("/sites/demo");
+
+    let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
+    assert_eq!(site.port, 8104);
+    assert_eq!(site.domain, "demo.example.com");
+    assert_eq!(site.aliases.0, ["www.demo.example.com"]);
+    assert_eq!(site.redirect_domains.0, ["old.example.com"]);
+    assert_eq!(site.live_release.as_deref(), Some("20261217T010000Z-abc"));
+    assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
+    assert!(site.setup_output.contains("already running 20261217T010000Z-abc"));
+    processes.assert_ran(
+        "sudo -n /opt/cwh3/bin/cwh3-site-domains demo main demo.example.com serve www.demo.example.com redirect old.example.com",
+    );
+    processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-deploy *");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_site_the_server_has_can_be_connected(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake().with("api.github.com/*", 200);
+    let _processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo site",
+        process::result()
+            .error_output("There is no Site called 'demo'.\n")
+            .exit_code(65),
+    );
+
+    app.post("/sites/connect")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(CONNECT)
+        .await
+        .assert_invalid_in("connect", &["name"]);
+
+    assert!(Site::query().filter(Site::name.eq("demo")).first().await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_is_not_connected_with_a_domain_another_site_has(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake().with("api.github.com/*", 200);
+    laravel::model::create!(Site {
+        name: "other",
+        repository: "example/other",
+        domain: "www.demo.example.com",
+        port: 8105
+    })
+    .await?;
+    let _processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo site",
+        "port=8104\ndomain=demo.example.com\nserve=www.demo.example.com\n",
+    );
+
+    app.post("/sites/connect")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(CONNECT)
+        .await
+        .assert_invalid_in("connect", &["name"]);
+
+    assert!(Site::query().filter(Site::name.eq("demo")).first().await?.is_none());
+
+    Ok(())
+}

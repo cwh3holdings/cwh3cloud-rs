@@ -23,6 +23,14 @@
 #       after a first line "size=<the file's size in bytes> modified=<its
 #       mtime, in seconds since 1970>". Prints only "size=0 modified=0" when
 #       Caddy hasn't written the file yet.
+#   cwh3-site-inspect NAME site
+#       What the Shared Server knows about a Site, for connecting one that was
+#       created on the server by hand to the Console, one per line:
+#         port=PORT             its port on 127.0.0.1
+#         domain=DOMAIN         its main Domain
+#         serve=DOMAIN          each extra Domain that serves it
+#         redirect=DOMAIN       each extra Domain that redirects to the main one
+#         release=RELEASE       its live Release, when it has one
 #
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
 # safe with any arguments. Database reads and the binary run as the Site's own
@@ -34,7 +42,7 @@ set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
 usage() {
-	die "Usage: $0 NAME failed-jobs [LIMIT] | NAME migrations | NAME access-log BYTES" 64
+	die "Usage: $0 NAME failed-jobs [LIMIT] | NAME migrations | NAME access-log BYTES | NAME site" 64
 }
 
 require_root
@@ -56,6 +64,35 @@ has_table() {
 }
 
 case "$ACTION" in
+site)
+	[[ $# -eq 2 ]] || usage
+	echo "port=$SITE_PORT"
+	echo "domain=$SITE_DOMAIN"
+	# The Site's Caddy file, as write_site_caddy writes it: the first block's
+	# address line lists the Domains that serve the Site, main Domain first,
+	# and a second block's, the Domains that redirect.
+	caddy_file="$CADDY_SITES_DIR/$NAME.caddy"
+	if [[ -f "$caddy_file" ]]; then
+		block=0
+		while IFS= read -r line; do
+			[[ "$line" =~ ^([a-z0-9.,\ -]+)\ \{$ ]] || continue
+			block=$((block + 1))
+			for domain in ${BASH_REMATCH[1]//,/ }; do
+				if [[ "$block" -eq 1 ]]; then
+					[[ "$domain" == "$SITE_DOMAIN" ]] || echo "serve=$domain"
+				elif [[ "$block" -eq 2 ]]; then
+					echo "redirect=$domain"
+				fi
+			done
+		done <"$caddy_file"
+	fi
+	if [[ -L "$SITE_HOME/current" ]]; then
+		release=$(basename "$(readlink "$SITE_HOME/current")")
+		if [[ "$release" =~ ^[A-Za-z0-9._-]+$ ]]; then
+			echo "release=$release"
+		fi
+	fi
+	;;
 failed-jobs)
 	[[ $# -le 3 ]] || usage
 	LIMIT="${3:-20}"

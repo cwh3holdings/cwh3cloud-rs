@@ -53,6 +53,46 @@ export default function Create() {
                     </>
                 )}
             </Form>
+
+            <details className="mt-10 max-w-lg">
+                <summary className="cursor-pointer text-sm text-muted-foreground">
+                    Connect a Site that was created on the server by hand
+                </summary>
+                <Form action="/sites/connect" method="post" errorBag="connect" className="mt-4 space-y-6">
+                    {({ errors, processing }) => (
+                        <>
+                            <FormField
+                                label="Site name on the server"
+                                name="name"
+                                placeholder="myapp"
+                                autoComplete="off"
+                                required
+                                error={errors.name}
+                                description="The Console reads the Site's Domains, port and live Release from the server. A Site that is already running isn't deployed again."
+                            />
+                            <FormField
+                                label="GitHub repo"
+                                name="repository"
+                                placeholder="example/myapp"
+                                autoComplete="off"
+                                required
+                                error={errors.repository}
+                            />
+                            <FormField
+                                label="Branch"
+                                name="branch"
+                                defaultValue="main"
+                                autoComplete="off"
+                                required
+                                error={errors.branch}
+                            />
+                            <Button type="submit" variant="outline" disabled={processing}>
+                                Connect
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            </details>
         </AppLayout>
     );
 }
