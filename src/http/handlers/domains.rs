@@ -128,13 +128,21 @@ pub async fn owner(domain: &str) -> laravel::Result<Option<String>> {
         .map(|site| site.name))
 }
 
-/// Sets the Site's extra Domains on the Shared Server. `Err` holds the script's reason.
+/// Sets the Site's main Domain and its extra Domains on the Shared Server. `Err` holds the
+/// script's reason.
 pub(crate) async fn apply(
     site: &Site,
     aliases: &[String],
     redirect_domains: &[String],
 ) -> laravel::Result<Result<(), String>> {
-    let mut command = vec!["sudo".to_owned(), "-n".to_owned(), SCRIPT.to_owned(), site.name.clone()];
+    let mut command = vec![
+        "sudo".to_owned(),
+        "-n".to_owned(),
+        SCRIPT.to_owned(),
+        site.name.clone(),
+        "main".to_owned(),
+        site.domain.clone(),
+    ];
     for domain in aliases {
         command.extend(["serve".to_owned(), domain.clone()]);
     }

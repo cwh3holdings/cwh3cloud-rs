@@ -1,11 +1,15 @@
 use laravel::model::update;
-use laravel::process;
+use laravel::prelude::*;
+use laravel::process::{self, Process};
 use laravel::queue::{Queueable, job};
 
 use crate::http::handlers::domains;
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentTrigger, SetupStatus, Site};
 use crate::support::route53::{self, Outcome, Problem};
+use crate::support::{site_email, site_environment, site_main_domain};
+
+const ENV_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-env";
 
 /// Sets up a new Site: points its Domains at the Shared Server in Route 53, creates it on the
 /// server with `cwh3-site-create` and gives it its other Domains, then deploys its branch. It runs
@@ -104,6 +108,17 @@ impl SetUpSite {
             log(&mut site, &line).await?;
         }
 
+        // A new main Domain is the Site's own address now, so APP_URL follows it.
+        if let Some(replaced) = site.replaced_domain.clone() {
+            if replaced != site.domain {
+                if let Err(reason) = move_app_url(&mut site, &replaced).await? {
+                    return finish(&mut site, SetupStatus::Failed, &reason).await;
+                }
+                note_email(&mut site).await?;
+            }
+            update!(site { replaced_domain: None }).await?;
+        }
+
         let has_deployments = Deployment::query()
             .filter(Deployment::site_id.eq(site.id))
             .exists()
@@ -137,6 +152,99 @@ impl SetUpSite {
 
         Ok(())
     }
+}
+
+/// Moves `APP_URL` in the Site's `.env` from the old main Domain to the new one. Saving restarts a
+/// running Site so it reads it. An `APP_URL` someone set to anything else is left alone. `Err`
+/// holds why the setup has to be tried again.
+async fn move_app_url(site: &mut Site, replaced: &str) -> laravel::Result<Result<(), String>> {
+    let read = process::run(["sudo", "-n", ENV_SCRIPT, &site.name, "show"]).await?;
+    if read.failed() {
+        return Ok(Err(format!(
+            "{} is the main Domain now, but the Site's .env couldn't be read, so APP_URL wasn't changed. Press Try again.",
+            site.domain
+        )));
+    }
+    let current = read.output().into_owned();
+    let old_url = format!("https://{replaced}");
+    let new_url = format!("https://{}", site.domain);
+
+    match site_main_domain::app_url(&current) {
+        Some(url) if url == old_url => {
+            let result = Process::new([
+                "sudo",
+                "-n",
+                ENV_SCRIPT,
+                &site.name,
+                "save",
+                &site_environment::sha256(&current),
+            ])
+            .input(site_environment::set_value(&current, "APP_URL", &new_url))
+            .timeout(2.minutes())
+            .run()
+            .await?;
+            log(site, format!("{}{}", result.output(), result.error_output()).trim()).await?;
+            if result.failed() {
+                tracing::error!(site = %site.name, "cwh3-site-env save failed while moving APP_URL");
+                return Ok(Err(format!(
+                    "{} is the main Domain now, but APP_URL in the Site's .env couldn't be changed. Press Try again.",
+                    site.domain
+                )));
+            }
+            log(site, &format!("Set APP_URL={new_url} in the Site's .env.")).await?;
+        }
+        Some(url) if url == new_url => {
+            log(site, &format!("APP_URL in the Site's .env is already {new_url}.")).await?;
+        }
+        Some(url) => {
+            log(
+                site,
+                &format!("APP_URL in the Site's .env is {url}, not {old_url}, so it was left as it is."),
+            )
+            .await?;
+        }
+        None => log(site, "The Site's .env has no APP_URL, so none was set.").await?,
+    }
+
+    let others = site_main_domain::other_lines_naming(&current, replaced);
+    if others > 0 {
+        let line = if others == 1 {
+            format!(
+                "1 other line in the Site's .env still names {replaced}. It wasn't changed; check it on the Environment page."
+            )
+        } else {
+            format!(
+                "{others} other lines in the Site's .env still name {replaced}. They weren't changed; check them on the Environment page."
+            )
+        };
+        log(site, &line).await?;
+    }
+
+    Ok(Ok(()))
+}
+
+/// The Email Service keeps sending from the domain it was set up with until it is set up again.
+async fn note_email(site: &mut Site) -> laravel::Result<()> {
+    if site.email_status != Some(SetupStatus::Succeeded) {
+        return Ok(());
+    }
+    let Some(sending) = site.email_domains.0.first().cloned() else {
+        return Ok(());
+    };
+    let wanted = site_email::sending_domain(&site.domain).await;
+    if wanted != sending {
+        log(
+            site,
+            &format!(
+                "Email still sends from {} by default. Set up Email again on its page to send from {}.",
+                site_email::from_address(&sending),
+                site_email::from_address(&wanted)
+            ),
+        )
+        .await?;
+    }
+
+    Ok(())
 }
 
 async fn log(site: &mut Site, line: &str) -> laravel::Result<()> {

@@ -6,7 +6,7 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     agents, auto_deploy, cdn, commands, console_queue, dashboard, database, deployments, domains, email, environment,
-    github_app, github_webhook, logs, oauth, queue, scheduler, server_caddy, server_cpu, server_memory,
+    github_app, github_webhook, logs, main_domain, oauth, queue, scheduler, server_caddy, server_cpu, server_memory,
     server_postgres, server_restart, server_updates, sites, skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
@@ -82,6 +82,7 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}/domains", domains::show);
             route.post("/sites/{site}/domains", domains::store);
             route.delete("/sites/{site}/domains/{domain}", domains::destroy);
+            route.put("/sites/{site}/main-domain", main_domain::update);
             route.get("/sites/{site}/commands", commands::show);
             route.post("/sites/{site}/commands", commands::store);
             route.get("/sites/{site}/database", database::show);
