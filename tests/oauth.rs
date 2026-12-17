@@ -207,6 +207,9 @@ async fn an_approved_app_reads_every_site_and_can_be_revoked(app: Application) -
         .unwrap()
         .to_owned();
     assert!(text.contains("\"demo\""), "{text}");
+    // The /up check runs in the request's own task, so the faked 200 counts.
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed["sites"][0]["answers_up"], true, "{text}");
 
     // A tool about one Site needs the Site's name.
     let missing = app

@@ -2,11 +2,13 @@
 //! tools answer about that Site only. An app the owner approved in the browser (OAuth) reads every
 //! Site, and names the Site in each call. None of the tools changes anything.
 
+use std::convert::Infallible;
+
 use laravel::prelude::*;
 use laravel::process::Process;
+use laravel::task;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
 
 use crate::models::{Deployment, Site};
 use crate::support::{
@@ -252,16 +254,13 @@ async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::R
 async fn list_sites() -> laravel::Result<Vec<Value>> {
     let sites = Site::query().order_by(Site::name).get().await?;
 
-    // Each /up check can take up to two seconds, so they run side by side.
-    let mut checks = JoinSet::new();
-    for (index, site) in sites.iter().enumerate() {
-        let port = site.port;
-        checks.spawn(async move { (index, shared_server::site_response_ms(port).await) });
-    }
-    let mut answers = vec![None; sites.len()];
-    while let Some(Ok((index, response_ms))) = checks.join_next().await {
-        answers[index] = response_ms;
-    }
+    // Each /up check can take up to two seconds, so they run side by side. They stay in this
+    // task because the HTTP client needs the application context, which a Tokio task loses.
+    let answers = task::map(&sites, sites.len().max(1), async |site| {
+        Ok::<_, Infallible>(shared_server::site_response_ms(site.port).await)
+    })
+    .await
+    .unwrap_or_else(|never| match never {});
 
     let mut rows = Vec::with_capacity(sites.len());
     for (site, response_ms) in sites.iter().zip(answers) {
