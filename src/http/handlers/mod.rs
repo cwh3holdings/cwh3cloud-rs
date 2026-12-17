@@ -17,6 +17,7 @@ pub mod logs;
 pub mod main_domain;
 pub mod mcp;
 pub mod oauth;
+pub mod passkeys;
 pub mod queue;
 pub mod scheduler;
 pub mod server_caddy;

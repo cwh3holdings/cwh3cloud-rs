@@ -6,8 +6,8 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     agents, auto_deploy, cdn, commands, console_queue, dashboard, database, deployments, domains, email, environment,
-    github_app, github_webhook, logs, main_domain, oauth, queue, scheduler, server_caddy, server_cpu, server_memory,
-    server_postgres, server_restart, server_updates, sites, skills, storage,
+    github_app, github_webhook, logs, main_domain, oauth, passkeys, queue, scheduler, server_caddy, server_cpu,
+    server_memory, server_postgres, server_restart, server_updates, sites, skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -21,18 +21,24 @@ pub fn routes(route: &mut Router) {
     route.get("/skills", skills::index);
     route.get("/skills/install.sh", skills::install);
     route.get("/skills/{skill}/SKILL.md", skills::show);
+    // Tells password managers where passkeys are added and managed.
+    route.get("/.well-known/passkey-endpoints", passkeys::well_known);
 
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", session::create);
         route.post("/login", session::store);
         route.get("/two-factor-challenge", two_factor_challenge::create);
         route.post("/two-factor-challenge", two_factor_challenge::store);
+        route.post("/passkeys/login/options", passkeys::login_options);
+        route.post("/passkeys/login", passkeys::login);
     });
 
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", session::destroy);
         route.get("/confirm-password", confirm_password::show);
         route.post("/confirm-password", confirm_password::store);
+        route.post("/passkeys/confirm/options", passkeys::confirm_options);
+        route.post("/passkeys/confirm", passkeys::confirm);
 
         // Reachable before two-factor sign-in is set up, so that it can be set up...
         route.middleware(require_password_confirmation).group(|route| {
@@ -42,6 +48,9 @@ pub fn routes(route: &mut Router) {
             route.put("/settings/two-factor", two_factor::update);
             route.delete("/settings/two-factor", two_factor::destroy);
             route.post("/settings/recovery-codes", recovery_codes::store);
+            route.post("/settings/passkeys/options", passkeys::registration_options);
+            route.post("/settings/passkeys", passkeys::store);
+            route.delete("/settings/passkeys/{passkey}", passkeys::destroy);
         });
 
         route.middleware(require_two_factor).group(|route| {

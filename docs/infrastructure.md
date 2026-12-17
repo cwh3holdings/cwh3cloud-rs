@@ -21,6 +21,7 @@ The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../
 ## Console
 - A Laravel Rust app in this repo, with an Inertia + React frontend (Laravel Rust's default; Livewire has no Rust version).
 - Single-user login with two-factor sign-in (TOTP and recovery codes), on its own Domain. Pages that show secrets ask for the password again.
+- Passkeys: Settings → Security adds and removes them (after the password is confirmed). A passkey signs in on its own, without the password or the two-factor code, and can stand in for the password where a page asks for it again. They're tied to the Console's domain from `APP_URL`, so they need `APP_URL` to be its https address (or `http://localhost`); `/.well-known/passkey-endpoints` tells password managers where they're managed. Sign-in with a passkey is limited to 10 tries a minute per address.
 - Runs unprivileged and gets root only through whitelisted scripts in `server/bin` via `sudo`. ([ADR-0006](adr/0006-console-gets-root-through-whitelisted-scripts.md))
 - A one-time `bootstrap` script, run by hand, sets up a fresh server and installs the Console as the first Site. It is also how the server gets rebuilt.
 
@@ -72,6 +73,5 @@ A Site that was created on the server by hand (with `cwh3-site-create`) can be c
 - Updates: the Console's Updates page lists the Ubuntu updates waiting and whether the server's setup matches the bootstrap.sh in the live Console Build (bootstrap.sh records a hash of itself in `/var/lib/cwh3/server-setup`). Its Update server button runs `cwh3-server-update`, which runs `cwh3-update --build <live Build> --no-reboot --no-package-upgrades` in the background as the `cwh3-server-update` unit and records how it went in `/var/lib/cwh3/server-update/`; it reapplies the setup and leaves Ubuntu's updates alone. Its Install Ubuntu updates button runs `cwh3-ubuntu-update`, which runs `apt-get upgrade --with-new-pkgs` without questions (the server keeps its own config files) in the background as the `cwh3-ubuntu-update` unit and records how it went in `/var/lib/cwh3/ubuntu-update/`. The two never run at once. The page also shows the end of Ubuntu's own automatic-update log (`cwh3-ubuntu-update automatic-log`). After the Console deploys a Build of itself, the new Build checks two minutes later whether its bootstrap.sh differs from the one the server last applied, and if so starts `cwh3-server-update` by itself unless an update is running. Neither ever reboots; the page says when a reboot is needed. Running `sudo cwh3-update` by hand still installs Ubuntu's updates too.
 
 ## Deferred
-- Passkeys for the Console login.
 - Deleting a Site (final database dump to S3, then removing everything it created).
 - How a Site is Split Off.

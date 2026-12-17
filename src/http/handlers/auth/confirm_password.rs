@@ -4,6 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::dashboard;
 use crate::http::middleware::PASSWORD_CONFIRMED_AT;
+use crate::models::{Passkey, User};
+use crate::support::passkeys;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -12,8 +14,17 @@ pub struct ConfirmPassword {
     password: Password,
 }
 
-pub async fn show() -> Page {
-    inertia::render("auth/ConfirmPassword", props! {})
+pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
+    let has_passkey = Passkey::query()
+        .filter(Passkey::user_id.eq(user.id))
+        .first()
+        .await?
+        .is_some();
+
+    Ok(inertia::render(
+        "auth/ConfirmPassword",
+        props! { hasPasskey => has_passkey && passkeys::webauthn().is_some() },
+    ))
 }
 
 pub async fn store(session: Session, Valid(_form): Valid<ConfirmPassword>) -> Redirect {
