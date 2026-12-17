@@ -271,16 +271,32 @@ export default function Domains({ site, server_ip, is_busy }: Props) {
             <div className="space-y-3">
                 <SectionHeader title="DNS" />
                 <Text>
-                    Each Domain needs an A record at your DNS provider pointing to{' '}
-                    {server_ip ? (
-                        <span className="font-mono text-xs">{server_ip}</span>
-                    ) : (
-                        "the same IP address as the Console's Domain"
-                    )}
-                    . When the Console has an AWS key and a Route 53 hosted zone holds the Domain, the Console adds that
-                    record itself; it never changes a record that points somewhere else. Caddy gets the HTTPS
-                    certificate once it resolves.
+                    Each Domain needs this A record at your DNS provider. When the Console has an AWS key and a Route 53
+                    hosted zone holds the Domain, the Console adds that record itself; it never changes a record that
+                    points somewhere else. Caddy gets the HTTPS certificate once it resolves.
                 </Text>
+                <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                        <thead className="text-zinc-500 dark:text-zinc-400">
+                            <tr>
+                                <th className="py-1 pe-4 font-normal">Type</th>
+                                <th className="py-1 pe-4 font-normal">Name</th>
+                                <th className="py-1 font-normal">Value</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {[site.domain, ...site.aliases, ...site.redirect_domains].map((domain) => (
+                                <tr key={domain}>
+                                    <td className="py-1 pe-4">A</td>
+                                    <td className="py-1 pe-4 font-mono text-xs">{domain}</td>
+                                    <td className={server_ip ? 'py-1 font-mono text-xs' : 'py-1'}>
+                                        {server_ip ?? "The same IP address as the Console's Domain"}
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </AppLayout>
     );
