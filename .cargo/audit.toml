@@ -1,0 +1,9 @@
+# Read by `cargo audit` in the Build workflow.
+[advisories]
+ignore = [
+    # chrono is unmaintained. It is in Cargo.lock only because serde_with (used by webauthn-rs)
+    # lists it as an optional dependency; no feature turns it on, so it is never compiled into
+    # the Console. `cargo tree -i chrono -e all --target all` prints nothing while that holds;
+    # once it prints a tree, remove this line.
+    "RUSTSEC-2026-0543",
+]
