@@ -17,7 +17,8 @@ pub struct DatabaseInfo {
     pub backups_in_s3: Option<bool>,
 }
 
-/// A table in the Site's public schema, from `cwh3-site-database NAME schema`.
+/// A table in the Site's database, from `cwh3-site-database NAME schema`: named `schema.table`
+/// outside the public schema, like `audit.entries`.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 pub struct Table {
     pub name: String,
@@ -79,29 +80,35 @@ pub fn tables(output: &str) -> Option<Vec<Table>> {
 /// `schema` prints (keep the two queries alike). `None` when the query fails.
 pub async fn console_tables() -> Option<Vec<Table>> {
     let row = db::query!(
-        "SELECT coalesce(json_agg(t ORDER BY t.name), '[]')::text AS tables FROM (
-           SELECT c.relname AS name,
-             (SELECT json_agg(json_build_object(
+        "SELECT coalesce(json_agg(t.tbl ORDER BY t.schema, t.relname), '[]')::text AS tables FROM (
+           SELECT n.nspname AS schema, c.relname, json_build_object(
+             'name', CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END,
+             'columns', (SELECT coalesce(json_agg(json_build_object(
                  'name', a.attname,
-                 'type', format_type(a.atttypid, a.atttypmod),
+                 'type', ty.typname,
                  'nullable', NOT a.attnotnull,
-                 'primary', coalesce(a.attnum = ANY (p.indkey), false)) ORDER BY a.attnum)
-              FROM pg_attribute a
-              LEFT JOIN pg_index p ON p.indrelid = c.oid AND p.indisprimary
-              WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns,
-             (SELECT coalesce(json_agg(json_build_object(
+                 'primary', coalesce(a.attnum = ANY (p.indkey), false)) ORDER BY a.attnum), '[]')
+               FROM pg_attribute a
+               JOIN pg_type ty ON ty.oid = a.atttypid
+               LEFT JOIN pg_index p ON p.indrelid = c.oid AND p.indisprimary
+               WHERE a.attrelid = c.oid AND a.attnum > 0),
+             'foreign_keys', (SELECT coalesce(json_agg(json_build_object(
                  'columns', (SELECT json_agg(f.attname ORDER BY k.ord)
                              FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                              JOIN pg_attribute f ON f.attrelid = con.conrelid AND f.attnum = k.attnum),
-                 'foreign_table', ft.relname,
+                 'foreign_table', CASE WHEN fn.nspname = 'public' THEN ft.relname ELSE fn.nspname || '.' || ft.relname END,
                  'foreign_columns', (SELECT json_agg(f.attname ORDER BY k.ord)
                              FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
                              JOIN pg_attribute f ON f.attrelid = con.confrelid AND f.attnum = k.attnum))
                  ORDER BY con.conname), '[]')
-              FROM pg_constraint con JOIN pg_class ft ON ft.oid = con.confrelid
-              WHERE con.conrelid = c.oid AND con.contype = 'f') AS foreign_keys
+               FROM pg_constraint con
+               JOIN pg_class ft ON ft.oid = con.confrelid
+               JOIN pg_namespace fn ON fn.oid = ft.relnamespace
+               WHERE con.conrelid = c.oid AND con.contype = 'f')) AS tbl
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE c.relkind IN ('r', 'p') AND n.nspname = 'public' AND NOT c.relispartition
+           WHERE c.relkind IN ('r', 'p')
+             AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%'
+             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
          ) t"
     )
     .select_one()

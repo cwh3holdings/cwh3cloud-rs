@@ -7,9 +7,7 @@ use crate::support::{postgres, site_database};
 
 /// The Site's database: its size, connections and owner, and its tables (never their rows).
 pub async fn show(site: Site) -> laravel::Result<Page> {
-    let database = postgres::status()
-        .await
-        .and_then(|status| status.databases.into_iter().find(|database| database.name == site.name));
+    let database = postgres::database(&site.name).await;
     let tables = if site.is_console() {
         site_database::console_tables().await
     } else {

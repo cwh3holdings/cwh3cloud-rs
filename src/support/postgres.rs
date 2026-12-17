@@ -23,6 +23,16 @@ pub struct Database {
     pub connections: i64,
 }
 
+/// The database called `name`, as `status` lists it: a Site's is named after the Site. `None`
+/// when there is none, or the Console can't reach Postgres.
+pub async fn database(name: &str) -> Option<Database> {
+    status()
+        .await?
+        .databases
+        .into_iter()
+        .find(|database| database.name == name)
+}
+
 /// Postgres' version, uptime, connections and databases, or `None` when the
 /// Console can't reach it.
 pub async fn status() -> Option<PostgresStatus> {
