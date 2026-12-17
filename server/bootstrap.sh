@@ -375,6 +375,10 @@ else
 	esac
 	aws_work=$(mktemp -d)
 	key="$release/server/awscli-team.asc"
+	# cwh3-update runs the newest copy of this script, so a Build published before the key was
+	# added (or the newest Build when a newer one failed to publish) doesn't have it.
+	[[ -f "$key" ]] ||
+		{ echo "Build $BUILD_TAG is older than this setup script and has no AWS CLI key. Run sudo cwh3-update again once a newer Build is published on GitHub." >&2; exit 1; }
 	[[ "$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')" == "$AWS_CLI_SIGNER_FINGERPRINT" ]] ||
 		{ echo "The AWS CLI key in this Build isn't the AWS CLI Team's." >&2; exit 1; }
 	gpg --dearmor <"$key" >"$aws_work/awscli.gpg"
