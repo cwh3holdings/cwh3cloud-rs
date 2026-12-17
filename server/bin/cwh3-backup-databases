@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Backs up every Site's database and the Console's, run nightly by
-# cwh3-backup-databases.timer (installed by bootstrap.sh). Each dump goes to
-# /var/backups/cwh3/databases/<database>/<UTC time>.dump, and the newest 7 of
-# each are kept (see backup_database in lib/cwh3-site.sh).
+# cwh3-backup-databases.timer (installed by bootstrap.sh). Each dump is taken
+# to /var/backups/cwh3/databases/<database>/<UTC time>.dump, then copied to the
+# backups bucket in S3 and removed here, once bootstrap.sh has set that up.
+# Until then, or when a copy fails, the newest 7 of each stay on this server
+# (see backup_database and copy_backup_offsite in lib/cwh3-site.sh).
 #
 # How the run ended is written to /var/lib/cwh3/last-backup as
 # finished=<UTC time> and result=succeeded|failed, for the Console.
@@ -30,12 +32,19 @@ for conf in "$SITES_CONF_DIR"/*.conf; do
 	[[ "$name" =~ ^[a-z][a-z0-9_]{1,30}$ ]] && databases+=("$name")
 done
 
+bucket=$(backup_bucket)
 failed=0
 for db in "${databases[@]}"; do
 	exec 9>"/run/lock/cwh3-backup-$db.lock"
 	flock 9
 	if dump=$( (backup_database "$db") 2>&1); then
-		echo "Backed up $db to $dump"
+		if error=$(copy_backup_offsite "$dump" 2>&1); then
+			[[ -z "$bucket" ]] || dump="s3://$bucket/databases/${dump#"$BACKUPS_DIR"/}"
+			echo "Backed up $db to $dump"
+		else
+			echo "FAILED to copy $db's backup to S3: $error" >&2
+			failed=1
+		fi
 	else
 		echo "FAILED to back up $db: $dump" >&2
 		failed=1

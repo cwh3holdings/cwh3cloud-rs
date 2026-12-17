@@ -114,7 +114,7 @@ if [[ -f /etc/apt/sources.list.d/caddy-stable.list ]] && ! gpg --show-keys "$cad
 	rm -f /etc/apt/sources.list.d/caddy-stable.list "$caddy_keyring"
 fi
 apt-get update -q
-apt-get install -y -q ca-certificates curl file gnupg iproute2 jq sudo openssl ufw unattended-upgrades postgresql
+apt-get install -y -q ca-certificates curl file gnupg iproute2 jq sudo openssl ufw unattended-upgrades unzip postgresql
 
 if ((UPGRADE_PACKAGES)); then
 	log "Installing all pending updates"
@@ -361,6 +361,33 @@ install -m 440 "$release/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-consol
 visudo -cqf /etc/sudoers.d/cwh3-console.new || { echo "The sudoers rules in the Build are invalid." >&2; exit 1; }
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
 
+log "Installing the AWS CLI"
+# The nightly backups go to S3 with it. Its download is checked against the AWS CLI Team's key
+# (server/awscli-team.asc, from keyserver.ubuntu.com, which expires 2027-07-01 and is then
+# replaced by AWS), as AWS's install guide says: https://docs.aws.amazon.com/cli/latest/userguide/
+AWS_CLI_SIGNER_FINGERPRINT=FB5DB77FD5C118B80511ADA8A6310ACC4672475C
+if [[ -x /usr/local/bin/aws ]]; then
+	/usr/local/bin/aws --version
+else
+	case "$(uname -m)" in
+	x86_64 | aarch64) aws_zip="awscli-exe-linux-$(uname -m).zip" ;;
+	*) echo "No AWS CLI for $(uname -m)." >&2; exit 1 ;;
+	esac
+	aws_work=$(mktemp -d)
+	key="$release/server/awscli-team.asc"
+	[[ "$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')" == "$AWS_CLI_SIGNER_FINGERPRINT" ]] ||
+		{ echo "The AWS CLI key in this Build isn't the AWS CLI Team's." >&2; exit 1; }
+	gpg --dearmor <"$key" >"$aws_work/awscli.gpg"
+	curl -fsSL -o "$aws_work/awscliv2.zip" "https://awscli.amazonaws.com/$aws_zip"
+	curl -fsSL -o "$aws_work/awscliv2.sig" "https://awscli.amazonaws.com/$aws_zip.sig"
+	gpgv --keyring "$aws_work/awscli.gpg" "$aws_work/awscliv2.sig" "$aws_work/awscliv2.zip" ||
+		{ echo "The AWS CLI download failed its signature check, so it wasn't installed." >&2; exit 1; }
+	unzip -q "$aws_work/awscliv2.zip" -d "$aws_work"
+	"$aws_work/aws/install" --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+	rm -rf "$aws_work"
+	/usr/local/bin/aws --version
+fi
+
 log "Installing cwh3-update"
 # Updating the server is one command: it runs the newest copy of this script with the saved answers.
 cat >/usr/local/sbin/cwh3-update <<EOF
@@ -447,7 +474,8 @@ AccuracySec=1s
 [Install]
 WantedBy=timers.target
 EOF
-# Every night, each database is dumped to /var/backups/cwh3 on this server.
+# Every night, each database is dumped to /var/backups/cwh3 on this server, then copied to S3 and
+# removed here once the backups bucket is set up (guide_backups, below).
 cat >/etc/systemd/system/cwh3-backup-databases.service <<EOF
 [Unit]
 Description=Back up the CWH3 Cloud databases
@@ -606,6 +634,36 @@ STEPS
 
 console_changed=0
 
+# Where the nightly database backups go once they're set up (see copy_backup_offsite in
+# lib/cwh3-site.sh): the bucket's name, readable by the Console, and the backup key, root's only.
+BACKUPS_CONF=/etc/cwh3/backups.conf
+BACKUP_AWS_DIR=/etc/cwh3/backup-aws
+backups_ready() {
+	[[ -s "$BACKUP_AWS_DIR/credentials" ]] && grep -q '^BACKUP_BUCKET=.' "$BACKUPS_CONF" 2>/dev/null
+}
+# The backups bucket's name in AWS account $1. server/iam/backups-setup.sh names it the same way.
+backups_bucket_name() {
+	local slug
+	slug=$(printf '%s' "$CONSOLE_DOMAIN" | tr 'A-Z.' 'a-z-' | tr -cd 'a-z0-9-' | cut -c 1-32 | sed 's/-*$//')
+	echo "cwh3cloud-backups-$1-$slug"
+}
+# The CloudShell lines that make the backups bucket and the backup key (server/iam/backups-setup.sh).
+backup_cloudshell_lines() {
+	cat <<STEPS
+cat > backups-setup.sh <<'SCRIPT'
+$(cat "$release/server/iam/backups-setup.sh" 2>/dev/null || echo "echo 'backups-setup.sh is missing from this Build'; exit 1")
+SCRIPT
+cat > backup-user.json <<'JSON'
+$(cat "$release/server/iam/backup-user.json" 2>/dev/null || echo "(policy file missing from this Build)")
+JSON
+cat > backups-bucket.json <<'JSON'
+$(cat "$release/server/iam/backups-bucket.json" 2>/dev/null || echo "(policy file missing from this Build)")
+JSON
+bash backups-setup.sh $CONSOLE_DOMAIN
+STEPS
+}
+backup_steps_shown=0
+
 # Asks for the Console's own AWS access key, used to add Route 53 records for Sites' Domains.
 # Optional: without it the Console skips AWS and asks you to add DNS records yourself.
 guide_aws_key() {
@@ -622,7 +680,13 @@ in front of its bucket) when you ask on the Site's pages. It can only add A reco
 and certificate records SES and ACM ask for and the CDN's alias records, never change or remove
 a CloudFront distribution, and only makes
 buckets, IAM users and CloudFront distributions for Sites, which it labels as its own and
-refuses to touch if another Console made them. To make the key, open AWS CloudShell and paste:
+refuses to touch if another Console made them.$(backups_ready || printf '%s' "
+
+The same paste also sets up the nightly database backups in S3: a private bucket of their own
+that deletes each backup after 30 days, and a second key, for this server only, that can add
+and read backups but never delete or replace one.")
+
+To make the key, open AWS CloudShell and paste:
 
 USER=$aws_user
 ACCOUNT=\$(aws sts get-caller-identity --query Account --output text)
@@ -659,10 +723,13 @@ for name in route53 storage email cdn; do
   aws iam delete-user-policy --user-name "\$USER" --policy-name "cwh3-console-\$name" 2>/dev/null
 done
 aws iam create-access-key --user-name "\$USER"
+$(backups_ready || backup_cloudshell_lines)
 
-The last command prints AccessKeyId and SecretAccessKey. You can also add them later on the
-Console's own Environment page.
+It prints the Console's AccessKeyId and SecretAccessKey. You can also add them later on the
+Console's own Environment page.$(backups_ready || printf '%s' "
+At the end it prints the Backup key, which this script asks for after the Console's.")
 STEPS
+	backups_ready || backup_steps_shown=1
 	local key_id="" secret=""
 	while :; do
 		read -rp "AccessKeyId (Enter to skip): " key_id || key_id=""
@@ -685,8 +752,101 @@ STEPS
 	echo "Saved."
 }
 
+# Runs the AWS CLI with the backup key being checked, never with root's own AWS settings.
+backup_key_aws() {
+	env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+		AWS_SHARED_CREDENTIALS_FILE="$1/credentials" AWS_CONFIG_FILE="$1/config" AWS_PROFILE=default \
+		AWS_PAGER="" aws "${@:2}"
+}
+
+# Checks the backup key can add a backup to this Console's backups bucket, and that the bucket
+# refuses to let it replace one, then saves the key for root and the bucket's name. $1 and $2 are
+# the key, already checked to look like one.
+save_backup_key() {
+	local dir account="" bucket check out
+	dir=$(mktemp -d)
+	printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n' "$1" "$2" >"$dir/credentials"
+	printf '[default]\nregion = us-east-1\n' >"$dir/config"
+	chmod 600 "$dir/credentials" "$dir/config"
+	# A new key can take a few seconds to work.
+	for _ in $(seq 1 12); do
+		account=$(backup_key_aws "$dir" sts get-caller-identity --query Account --output text 2>/dev/null) && break
+		sleep 5
+	done
+	if [[ -z "$account" ]]; then
+		echo "AWS didn't accept that key. Check you copied the Backup key, not the Console's."
+		rm -rf "$dir"
+		return 1
+	fi
+	bucket=$(backups_bucket_name "$account")
+	check="databases/_setup-check/$(date -u +%Y%m%dT%H%M%SZ).txt"
+	echo "CWH3 Cloud checked this server's backup key with this file. S3 deletes it after 30 days." >"$dir/check.txt"
+	if ! out=$(backup_key_aws "$dir" s3api put-object --if-none-match '*' --bucket "$bucket" --key "$check" --body "$dir/check.txt" 2>&1); then
+		echo "That key couldn't add a file to $bucket, so it wasn't saved: $out"
+		rm -rf "$dir"
+		return 1
+	fi
+	if out=$(backup_key_aws "$dir" s3api put-object --bucket "$bucket" --key "$check" --body "$dir/check.txt" 2>&1); then
+		echo "WARNING: $bucket let this key replace a file, which its policy (server/iam/backups-bucket.json)"
+		echo "should refuse. The key is saved and backups go to S3, but check the bucket's policy in AWS."
+	elif [[ "$out" == *AccessDenied* ]]; then
+		echo "Checked: this key can add backups to $bucket and can't replace them."
+	else
+		echo "WARNING: couldn't check that $bucket refuses to replace a backup: $out"
+	fi
+	install -d -m 700 -o root -g root "$BACKUP_AWS_DIR"
+	install -m 600 -o root -g root "$dir/credentials" "$dir/config" "$BACKUP_AWS_DIR/"
+	printf 'BACKUP_BUCKET=%s\n' "$bucket" >"$BACKUPS_CONF.tmp"
+	chmod 644 "$BACKUPS_CONF.tmp"
+	mv "$BACKUPS_CONF.tmp" "$BACKUPS_CONF"
+	rm -rf "$dir"
+	echo "Saved. Tonight's backups go to S3."
+}
+
+# Asks for the backup key, after showing how to make it if the Console's AWS step didn't.
+# Optional: without it the nightly backups stay on this server, newest 7 of each database.
+guide_backups() {
+	backups_ready && return 0
+	log "Sending the nightly database backups to S3 (optional)"
+	if ((backup_steps_shown)); then
+		echo "Now the Backup key from the end of that CloudShell paste."
+	else
+		cat <<STEPS
+Every night each database is backed up on this server, and only the newest 7 of each are kept
+here, so they're lost with the server. To keep them in S3 instead, this sets up a private bucket
+of their own, which deletes each backup after 30 days, and a key, for this server only, that can
+add and read backups but never delete or replace one. S3 charges a little each month for what
+is stored. Open AWS CloudShell and paste:
+
+$(backup_cloudshell_lines)
+
+At the end it prints the Backup AccessKeyId and SecretAccessKey.
+STEPS
+	fi
+	local key_id secret
+	for _ in 1 2 3; do
+		while :; do
+			read -rp "Backup AccessKeyId (Enter to skip): " key_id || key_id=""
+			key_id="${key_id//[[:space:]]/}"
+			[[ -z "$key_id" ]] && { echo "Skipped: backups stay on this server."; return 0; }
+			[[ "$key_id" =~ ^AKIA[A-Z0-9]{16}$ ]] && break
+			echo "An AccessKeyId is AKIA followed by 16 capital letters and digits. Try again."
+		done
+		while :; do
+			read -rsp "Backup SecretAccessKey (not shown as you paste): " secret || secret=""
+			echo
+			secret="${secret//[[:space:]]/}"
+			[[ "$secret" =~ ^[A-Za-z0-9/+]{40}$ ]] && break
+			echo "A SecretAccessKey is 40 characters. Try again."
+		done
+		save_backup_key "$key_id" "$secret" && return 0
+	done
+	echo "Skipped: backups stay on this server. Run sudo cwh3-update to try again."
+}
+
 if [[ -t 0 ]]; then
 	guide_aws_key
+	guide_backups
 	if [[ "$console_changed" == "1" ]]; then
 		log "Restarting the Console with its new settings"
 		systemctl restart cwh3-console cwh3-console-worker
@@ -706,6 +866,12 @@ log "Done. The Console ($BUILD_TAG) is at https://$CONSOLE_DOMAIN"
 if [[ "$(user_count)" == "0" ]]; then
 	echo "Create your login with:"
 	echo "  sudo -u $CONSOLE_USER sh -c 'cd $CONSOLE_HOME/current && exec ./app users:create \"Your Name\" you@example.com'"
+fi
+
+if ! backups_ready; then
+	echo
+	echo "The nightly database backups stay on this server until they're set up to go to S3."
+	echo "Run sudo cwh3-update and follow its backup step to do that."
 fi
 
 if ! github_app_ready; then

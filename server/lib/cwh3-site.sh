@@ -317,10 +317,17 @@ restart_site_worker() {
 	systemctl try-restart "$SITE_WORKER_UNIT" 2>/dev/null || true
 }
 
-# Nightly dumps of every Site's database, and the Console's, stay on this
-# server. They don't survive losing the server; copy them off it for that.
+# Nightly dumps of every Site's database, and the Console's, are taken on this
+# server. Once bootstrap.sh has set up the backups bucket, each is copied to
+# S3 and removed here; until then the newest $BACKUPS_KEPT stay on this server.
 BACKUPS_DIR=/var/backups/cwh3/databases
 BACKUPS_KEPT=7
+# Written by bootstrap.sh: BACKUP_BUCKET=<name> in BACKUPS_CONF, readable by the
+# Console, and the backup IAM user's key in BACKUP_AWS_DIR, readable by root only.
+# That user can add and read backups but never delete or replace one, and the
+# bucket deletes each one after 30 days.
+BACKUPS_CONF=/etc/cwh3/backups.conf
+BACKUP_AWS_DIR=/etc/cwh3/backup-aws
 
 # A backup's name: the UTC time it was taken, with -before-restore on the end
 # for the one a restore takes first.
@@ -346,4 +353,57 @@ backup_database() {
 	find "$dir" -maxdepth 1 -name '*.dump' -printf '%f\n' | sort -r | tail -n +$((BACKUPS_KEPT + 1)) |
 		while read -r old; do rm -f "$dir/$old"; done
 	echo "$dir/$stamp.dump"
+}
+
+# The backups bucket's name, or nothing when backups stay on this server.
+backup_bucket() {
+	[[ -r "$BACKUPS_CONF" && -r "$BACKUP_AWS_DIR/credentials" ]] || return 0
+	sed -n 's/^BACKUP_BUCKET=//p' "$BACKUPS_CONF" | tail -n 1
+}
+
+# Runs the AWS CLI as the backup IAM user, never with root's own AWS settings.
+backup_aws() {
+	env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+		AWS_SHARED_CREDENTIALS_FILE="$BACKUP_AWS_DIR/credentials" AWS_CONFIG_FILE="$BACKUP_AWS_DIR/config" \
+		AWS_PROFILE=default AWS_PAGER="" aws "$@"
+}
+
+# copy_backup_offsite DUMP
+# Copies DUMP, a path backup_database printed, to
+# s3://<bucket>/databases/<database>/<name>.dump and removes it here. Does
+# nothing when there is no backups bucket. If the copy fails, DUMP stays on
+# this server, it says why, and returns 1.
+copy_backup_offsite() {
+	local dump="$1" bucket db name error
+	bucket=$(backup_bucket)
+	[[ -n "$bucket" ]] || return 0
+	db=$(basename "$(dirname "$dump")")
+	name=$(basename "$dump")
+	# --if-none-match: S3 refuses to replace a backup of the same name, and the
+	# bucket refuses any upload from the backup user without it. One upload
+	# takes up to 5 GB.
+	if ! error=$(backup_aws s3api put-object --if-none-match '*' --bucket "$bucket" \
+		--key "databases/$db/$name" --body "$dump" 2>&1 >/dev/null); then
+		echo "Couldn't copy $db's backup ${name%.dump} to S3, so it is kept on this server: ${error//$'\n'/ }" >&2
+		return 1
+	fi
+	rm -f "$dump"
+}
+
+# list_backups DATABASE
+# Prints DATABASE's backups, newest first: <name> <bytes> <s3|server>.
+list_backups() {
+	local db="$1" bucket in_s3=""
+	bucket=$(backup_bucket)
+	if [[ -n "$bucket" ]]; then
+		in_s3=$(backup_aws s3api list-objects-v2 --bucket "$bucket" --prefix "databases/$db/" \
+			--query 'Contents[].[Key,Size]' --output text) || die "Couldn't list $db's backups in S3."
+	fi
+	{
+		printf '%s\n' "$in_s3" | awk -v prefix="databases/$db/" 'index($1, prefix) == 1 && $1 ~ /\.dump$/ {
+			name = substr($1, length(prefix) + 1); sub(/\.dump$/, "", name); print name, $2, "s3" }'
+		if [[ -d "$BACKUPS_DIR/$db" ]]; then
+			find "$BACKUPS_DIR/$db" -maxdepth 1 -name '*.dump' -printf '%f %s server\n' | sed 's/\.dump / /'
+		fi
+	} | sort -r | awk '!seen[$1]++' | { grep -E "${BACKUP_NAME_PATTERN%\$} [0-9]+ (s3|server)\$" || true; }
 }
