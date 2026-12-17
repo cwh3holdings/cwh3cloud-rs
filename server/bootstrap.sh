@@ -9,6 +9,8 @@
 #   ./bootstrap.sh ... --build build-0123456789ab      install a specific Console Build
 #   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
 #   ./bootstrap.sh ... --no-reboot     don't reboot when a security update needs it
+#   ./bootstrap.sh ... --no-package-upgrades   only install missing packages; leave pending
+#                                      Ubuntu updates to the Console's Install Ubuntu updates
 set -euo pipefail
 trap 'echo >&2; echo "==> bootstrap.sh stopped with an error on line $LINENO. Nothing after that step ran." >&2' ERR
 
@@ -24,9 +26,10 @@ ACME_EMAIL=""
 BUILD_TAG=""
 BUILD_FILE=""
 REBOOT=1
+UPGRADE_PACKAGES=1
 
 usage() {
-	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--build TAG | --build-file PATH] [--no-reboot]" >&2
+	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--build TAG | --build-file PATH] [--no-reboot] [--no-package-upgrades]" >&2
 	exit 64
 }
 
@@ -37,6 +40,7 @@ while [[ $# -gt 0 ]]; do
 	--build) BUILD_TAG="${2:-}"; shift 2 ;;
 	--build-file) BUILD_FILE="${2:-}"; shift 2 ;;
 	--no-reboot) REBOOT=0; shift ;;
+	--no-package-upgrades) UPGRADE_PACKAGES=0; shift ;;
 	-h | --help) usage ;;
 	*) echo "Unknown argument: $1" >&2; usage ;;
 	esac
@@ -112,12 +116,16 @@ fi
 apt-get update -q
 apt-get install -y -q ca-certificates curl file gnupg iproute2 jq sudo openssl ufw unattended-upgrades postgresql
 
-log "Installing all pending updates"
-# Lightsail's image can be weeks behind. This brings in every published fix, including the kernel
-# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, linux-aws-7.0 7.0.0-1017, per
-# https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11). A new kernel needs a reboot,
-# which happens at the end of this script.
-apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
+if ((UPGRADE_PACKAGES)); then
+	log "Installing all pending updates"
+	# Lightsail's image can be weeks behind. This brings in every published fix, including the kernel
+	# fix for CVE-2026-98432 (linux 6.8.0-149, linux-aws 6.8.0-1069, linux-aws-7.0 7.0.0-1017, per
+	# https://ubuntu.com/security/CVE-2026-98432, checked 2026-12-11). A new kernel needs a reboot,
+	# which happens at the end of this script.
+	apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
+else
+	log "Leaving pending Ubuntu updates to the Console's Install Ubuntu updates"
+fi
 
 log "Checking for PHP"
 # Sites are Laravel Rust only (ADR 0008), so nothing here needs PHP. An image or an earlier setup

@@ -1,5 +1,6 @@
 //! What the Updates page shows: whether the server's setup matches this Console Build, the
-//! Ubuntu updates waiting to be installed, and the last run of `cwh3-server-update`.
+//! Ubuntu updates waiting to be installed, and the last runs of `cwh3-server-update` and
+//! `cwh3-ubuntu-update`.
 
 use laravel::process;
 use laravel::time::Timestamp;
@@ -13,6 +14,10 @@ pub const SETUP_PATH: &str = "/var/lib/cwh3/server-setup";
 pub const STATUS_PATH: &str = "/var/lib/cwh3/server-update/status";
 pub const OUTPUT_PATH: &str = "/var/lib/cwh3/server-update/output.log";
 pub const UNIT: &str = "cwh3-server-update.service";
+/// Written by `cwh3-ubuntu-update` while it installs Ubuntu's updates and when it ends.
+pub const UBUNTU_STATUS_PATH: &str = "/var/lib/cwh3/ubuntu-update/status";
+pub const UBUNTU_OUTPUT_PATH: &str = "/var/lib/cwh3/ubuntu-update/output.log";
+pub const UBUNTU_UNIT: &str = "cwh3-ubuntu-update.service";
 /// Only the end of a run's output is shown; the whole log stays on the server.
 const OUTPUT_LINES: usize = 200;
 
@@ -39,7 +44,7 @@ pub fn setup(recorded: Option<&str>, own_bootstrap: Option<&str>) -> Setup {
     }
 }
 
-/// The last run of `cwh3-server-update`.
+/// The last run of `cwh3-server-update` or `cwh3-ubuntu-update`.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Run {
     /// running, succeeded, failed, or interrupted when the run stopped without saying how.
@@ -69,6 +74,28 @@ pub fn last_run(status: &str, unit_active: bool) -> Option<Run> {
         finished: field(status, "finished").and_then(seconds),
         exit_code: field(status, "exit_code").and_then(|code| code.parse().ok()),
     })
+}
+
+/// Whether the unit runs now.
+pub async fn is_running(unit: &str) -> bool {
+    crate::support::shared_server::unit_status(unit)
+        .await
+        .is_some_and(|status| status.state == "active" || status.state == "activating")
+}
+
+/// The last run recorded in a status file, with the end of its output.
+pub async fn read_run(status_path: &str, output_path: &str, unit: &str) -> (Option<Run>, Option<String>) {
+    let Ok(status) = tokio::fs::read_to_string(status_path).await else {
+        return (None, None);
+    };
+    let Some(run) = last_run(&status, is_running(unit).await) else {
+        return (None, None);
+    };
+    let output = tokio::fs::read_to_string(output_path)
+        .await
+        .ok()
+        .map(|output| output_tail(&output));
+    (Some(run), output)
 }
 
 /// The last lines of a run's output.

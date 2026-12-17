@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Updates the Shared Server from the Console's Updates page: runs `cwh3-update` in the background
-# for the Console Build that is live, which installs every pending Ubuntu update and reapplies
-# bootstrap.sh's setup. It never reboots; the Updates page says when a reboot is needed.
+# for the Console Build that is live, which reapplies bootstrap.sh's setup, so changes to the
+# server's services and settings take effect. It leaves pending Ubuntu updates to
+# cwh3-ubuntu-update (the Install Ubuntu updates button) and never reboots; the Updates page says
+# when a reboot is needed. The Console also starts it after it deploys a Build of itself whose
+# setup differs from the one the server last applied.
 #
 # Run by the Console through sudo (docs/adr/0006) with no arguments, which starts the
 # cwh3-server-update unit and returns. The unit runs this script again with --run.
@@ -31,6 +34,9 @@ start() {
 	if systemctl is-active --quiet "$UNIT"; then
 		die "An update is already running." 75
 	fi
+	if systemctl is-active --quiet cwh3-ubuntu-update.service; then
+		die "Ubuntu's updates are installing. Update the server once they have finished." 75
+	fi
 	local release
 	release=$(current_release "$CONSOLE_HOME")
 	[[ "$release" =~ ^build-[0-9a-f]{12}$ ]] ||
@@ -55,7 +61,7 @@ run() {
 		return 75
 	fi
 	code=0
-	/usr/local/sbin/cwh3-update --build "$build" --no-reboot </dev/null >"$LOG_FILE" 2>&1 9>&- || code=$?
+	/usr/local/sbin/cwh3-update --build "$build" --no-reboot --no-package-upgrades </dev/null >"$LOG_FILE" 2>&1 9>&- || code=$?
 	local state=succeeded
 	((code == 0)) || state=failed
 	write_status "$state" "$started" "$build" "$(date +%s)" "$code"

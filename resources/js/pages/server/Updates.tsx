@@ -38,6 +38,9 @@ type Props = {
     setup: Setup;
     last_run: Run | null;
     output: string | null;
+    ubuntu_run: Run | null;
+    ubuntu_output: string | null;
+    automatic_log: string | null;
     packages: Package[] | null;
     lists_refreshed: string | null;
     reboot_required: string[] | null;
@@ -60,6 +63,64 @@ function buildName(build: string | null): string | null {
     return build?.startsWith('build-') ? shortSha(build.slice('build-'.length)) : build;
 }
 
+function RunSummary({ run, never }: { run: Run | null; never: string }) {
+    if (!run) {
+        return <Text>{never}</Text>;
+    }
+
+    return (
+        <>
+            <Badge variant={RUN_STATES[run.state][0]}>{RUN_STATES[run.state][1]}</Badge>
+            <Text>
+                {run.started && `Started ${timeAgo(run.started)}`}
+                {run.finished && ` · finished ${timeAgo(run.finished)}`}
+                {run.state === 'failed' && run.exit_code !== null && ` · exit code ${run.exit_code}`}
+            </Text>
+        </>
+    );
+}
+
+function RunOutput({ output, run, title }: { output: string | null; run: Run | null; title: string }) {
+    if (!output) {
+        return null;
+    }
+
+    return (
+        <details className={panel} open={run?.state === 'running' || run?.state === 'failed'}>
+            <summary className="cursor-pointer text-sm font-medium">{title}</summary>
+            <pre className="mt-3 max-h-96 overflow-auto rounded-md bg-zinc-100 p-2 text-xs whitespace-pre-wrap dark:bg-zinc-900">
+                {output}
+            </pre>
+        </details>
+    );
+}
+
+function InstallUbuntuButton({ installing, blocked }: { installing: boolean; blocked: boolean }) {
+    return (
+        <AlertDialog>
+            <AlertDialogTrigger asChild>
+                <Button size="sm" disabled={installing || blocked}>
+                    {installing ? 'Installing…' : 'Install Ubuntu updates'}
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Install every pending Ubuntu update?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        This installs every waiting package update, security or not. Services that use an updated
+                        library restart by themselves, so a Site may not answer for a second or two. Sites keep running,
+                        and the server isn&apos;t restarted; this page says if a restart is needed.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => router.post('/server/updates/ubuntu')}>Install</AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
 function UpdateButton({ running }: { running: boolean }) {
     return (
         <AlertDialog>
@@ -72,9 +133,10 @@ function UpdateButton({ running }: { running: boolean }) {
                 <AlertDialogHeader>
                     <AlertDialogTitle>Update the Shared Server?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        This runs <code>cwh3-update</code> for the Console Build that is live: it installs every pending
-                        Ubuntu update and reapplies the server&apos;s setup. The Console restarts near the end, so this
-                        page may not answer for a few seconds. Sites keep running. It never restarts the server.
+                        This runs <code>cwh3-update</code> for the Console Build that is live: it reapplies the
+                        server&apos;s setup, so changes to its services and settings take effect. Ubuntu&apos;s updates
+                        are installed separately, below. The Console restarts near the end, so this page may not answer
+                        for a few seconds. Sites keep running. It never restarts the server.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -90,6 +152,9 @@ export default function Updates({
     setup,
     last_run,
     output,
+    ubuntu_run,
+    ubuntu_output,
+    automatic_log,
     packages,
     lists_refreshed,
     reboot_required,
@@ -97,16 +162,17 @@ export default function Updates({
     release,
 }: Props) {
     const running = last_run?.state === 'running';
+    const installing = ubuntu_run?.state === 'running';
     const security = packages?.filter((pkg) => pkg.security).length ?? 0;
 
     useEffect(() => {
-        if (!running) {
+        if (!running && !installing) {
             return;
         }
         const timer = setInterval(() => router.reload(), REFRESH_MS);
 
         return () => clearInterval(timer);
-    }, [running]);
+    }, [running, installing]);
 
     return (
         <AppLayout
@@ -115,7 +181,7 @@ export default function Updates({
                 <>
                     <TextLink href="/">Shared Server</TextLink>
                     {
-                        ' · Ubuntu installs security updates by itself every day. Update the server here to install the rest and to bring its setup up to date with the Console.'
+                        " · Ubuntu installs security updates by itself every day. Install the rest here, and bring the server's setup up to date with the Console. The Console updates the setup by itself after it deploys a Build that changes it."
                     }
                 </>
             }
@@ -164,37 +230,27 @@ export default function Updates({
                     </div>
                     <div className={cn(panel, 'space-y-1')}>
                         <Text>Last update</Text>
-                        {last_run ? (
-                            <>
-                                <Badge variant={RUN_STATES[last_run.state][0]}>{RUN_STATES[last_run.state][1]}</Badge>
-                                <Text>
-                                    {last_run.started && `Started ${timeAgo(last_run.started)}`}
-                                    {last_run.finished && ` · finished ${timeAgo(last_run.finished)}`}
-                                    {last_run.state === 'failed' &&
-                                        last_run.exit_code !== null &&
-                                        ` · exit code ${last_run.exit_code}`}
-                                </Text>
-                            </>
-                        ) : (
-                            <Text>The server hasn&apos;t been updated from the Console yet.</Text>
-                        )}
+                        <RunSummary run={last_run} never="The server hasn't been updated from the Console yet." />
                     </div>
                 </div>
 
-                {output && (
-                    <details className={panel} open={running || last_run?.state === 'failed'}>
-                        <summary className="cursor-pointer text-sm font-medium">Output</summary>
-                        <pre className="mt-3 max-h-96 overflow-auto rounded-md bg-zinc-100 p-2 text-xs whitespace-pre-wrap dark:bg-zinc-900">
-                            {output}
-                        </pre>
-                    </details>
-                )}
+                <RunOutput output={output} run={last_run} title="Output" />
             </section>
 
             <section className="space-y-4">
                 <SectionHeader title="Ubuntu updates">
-                    {lists_refreshed && <Text>Package lists refreshed {timeAgo(lists_refreshed)}</Text>}
+                    {packages !== null && (packages.length > 0 || installing) && (
+                        <InstallUbuntuButton installing={installing} blocked={running} />
+                    )}
                 </SectionHeader>
+                {lists_refreshed && <Text>Package lists refreshed {timeAgo(lists_refreshed)}</Text>}
+                {ubuntu_run && (
+                    <div className={cn(panel, 'space-y-1')}>
+                        <Text>Last install from the Console</Text>
+                        <RunSummary run={ubuntu_run} never="" />
+                    </div>
+                )}
+                <RunOutput output={ubuntu_output} run={ubuntu_run} title="Install output" />
                 {packages === null ? (
                     <Text>The waiting updates can be listed on the Shared Server only.</Text>
                 ) : packages.length === 0 ? (
@@ -207,7 +263,8 @@ export default function Updates({
                                 icon={<ShieldAlert />}
                                 heading={`${security} security ${security === 1 ? 'update is' : 'updates are'} waiting.`}
                             >
-                                Ubuntu installs these by itself within a day. Update the server to install them now.
+                                Ubuntu installs these by itself within a day. Install Ubuntu updates to install them
+                                now.
                             </Callout>
                         )}
                         <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
@@ -238,6 +295,16 @@ export default function Updates({
                             </table>
                         </div>
                     </>
+                )}
+                {automatic_log && (
+                    <details className={panel}>
+                        <summary className="cursor-pointer text-sm font-medium">
+                            What Ubuntu&apos;s automatic updates last did
+                        </summary>
+                        <pre className="mt-3 max-h-96 overflow-auto rounded-md bg-zinc-100 p-2 text-xs whitespace-pre-wrap dark:bg-zinc-900">
+                            {automatic_log}
+                        </pre>
+                    </details>
                 )}
             </section>
         </AppLayout>
