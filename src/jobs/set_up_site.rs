@@ -48,8 +48,10 @@ impl SetUpSite {
         })
         .await?;
 
-        // DNS first: Caddy asks Let's Encrypt for a certificate as soon as the Site exists, and
-        // that only works once its Domains point here.
+        // DNS first, so Domains in Route 53 point here before anyone visits. Caddy asks the
+        // Console before it gets a Domain a certificate, and waits while the Domain's DNS points
+        // somewhere else (see handlers::caddy_ask), so a Domain whose DNS is kept elsewhere
+        // doesn't hold up the Site.
         let domains: Vec<String> = site.all_domains().map(str::to_owned).collect();
         for domain in &domains {
             match route53::point_at_server(domain).await? {
@@ -57,7 +59,7 @@ impl SetUpSite {
                     log(
                         &mut site,
                         &format!(
-                            "The Console has no AWS key, so Route 53 was skipped. Point {} at the Shared Server where its DNS is kept.",
+                            "The Console has no AWS key, so Route 53 was skipped. Point {} at the Shared Server where its DNS is kept; HTTPS certificates wait until they point here.",
                             domains.join(", ")
                         ),
                     )

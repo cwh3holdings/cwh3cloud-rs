@@ -22,6 +22,7 @@ use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
 
 use crate::models::Site;
+use crate::support::domain_dns;
 
 const LOG_SCRIPT: &str = "/opt/cwh3/bin/cwh3-caddy-log";
 
@@ -61,6 +62,9 @@ pub struct DomainRow {
     pub certificate: Option<Certificate>,
     /// The newest try Caddy logged at getting this Domain's certificate.
     pub last_attempt: Option<CertificateAttempt>,
+    /// Whether the Domain has no certificate because its DNS doesn't point at this server yet.
+    /// Caddy only asks Let's Encrypt for one once it does (see `handlers::caddy_ask`).
+    pub waiting_for_dns: bool,
 }
 
 /// Every Domain of every Site, with the certificate Caddy serves for it when Caddy is
@@ -93,6 +97,16 @@ pub async fn domains(running: bool) -> laravel::Result<Vec<DomainRow>> {
         }
     }
 
+    let server = Arc::new(domain_dns::server_addresses().await);
+    let mut lookups = JoinSet::new();
+    for (index, row) in rows.iter().enumerate().filter(|(_, row)| row.certificate.is_none()) {
+        let (domain, server) = (row.domain.clone(), Arc::clone(&server));
+        lookups.spawn(async move { (index, domain_dns::resolves_to(&domain, &server).await) });
+    }
+    while let Some(Ok((index, points_here))) = lookups.join_next().await {
+        rows[index].waiting_for_dns = !points_here;
+    }
+
     Ok(rows)
 }
 
@@ -103,6 +117,7 @@ fn row(domain: &str, site: &str, redirect_to: Option<String>) -> DomainRow {
         redirect_to,
         certificate: None,
         last_attempt: None,
+        waiting_for_dns: false,
     }
 }
 

@@ -35,7 +35,8 @@ async fn the_caddy_page_lists_every_domain_and_where_it_goes(app: Application) -
         .equals("version", "v2.8.4")
         .equals("domains.0.domain", "demo.example.com")
         .equals("domains.1.redirect_to", "demo.example.com")
-        .equals("domains.1.certificate", json!(null));
+        .equals("domains.1.certificate", json!(null))
+        .equals("domains.0.waiting_for_dns", true);
 
     Ok(())
 }
@@ -96,5 +97,43 @@ async fn restarting_caddy_runs_the_whitelisted_script(app: Application) -> larav
         );
 
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-caddy-restart");
+    Ok(())
+}
+
+fn app_on_server() -> Application {
+    app::testing::configure()
+        .with_envs([("SHARED_SERVER_IP", "192.0.2.10")])
+        .create()
+}
+
+#[laravel::test(app = app_on_server)]
+async fn the_caddy_page_says_which_domains_wait_for_their_dns(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    // An address stands in for a Domain whose DNS points at the server, since tests can't rely
+    // on real DNS records.
+    create!(Site {
+        name: "demo",
+        repository: "example/demo",
+        domain: "192.0.2.10",
+        redirect_domains: laravel::db::Json(vec!["198.51.100.7".to_owned()]),
+        port: 8101
+    })
+    .await?;
+    let _processes = process::fake().with(
+        "systemctl show caddy.service *",
+        "LoadState=loaded\nActiveState=inactive\nActiveEnterTimestamp=\n",
+    );
+
+    app.get("/server/caddy")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("server/Caddy")
+        .equals("domains.0.domain", "192.0.2.10")
+        .equals("domains.0.waiting_for_dns", false)
+        .equals("domains.1.domain", "198.51.100.7")
+        .equals("domains.1.waiting_for_dns", true);
+
     Ok(())
 }
