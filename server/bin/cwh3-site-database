@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Reads a Site's database for the Console's Database page, and backs it up.
+# Reads a Site's tables for the Console's Database page, and backs the
+# database up and restores it for its Backups page.
 # It never prints the data in the tables.
 #
-#   cwh3-site-database NAME info      prints key=value lines:
-#                                       size=<bytes>
-#                                       connections=<open connections>
 #   cwh3-site-database NAME schema    prints the tables in its public schema as
 #                                     one JSON array of {name, columns: [{name,
 #                                     type, nullable, primary}], foreign_keys:
@@ -28,7 +26,10 @@
 # each. Rows and tables made since BACKUP are gone. It won't run while the
 # Site deploys, or for the Console's own database, which it runs on.
 #
-# The Console runs this through sudo (docs/adr/0006).
+# The Console reads a database's size, connections and owner over its own
+# connection, and its own tables too. It runs this through sudo
+# (docs/adr/0006). Keep the schema query alike with console_tables in
+# src/support/site_database.rs.
 #
 # Exit codes: 64 usage, 65 bad input, 75 a backup, restore or Deployment is
 # already running.
@@ -36,7 +37,7 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
-USAGE="Usage: $0 NAME info|schema|backups|backup, or $0 NAME restore BACKUP"
+USAGE="Usage: $0 NAME schema|backups|backup, or $0 NAME restore BACKUP"
 require_root
 [[ $# -ge 2 ]] || die "$USAGE" 64
 NAME="$1"
@@ -81,12 +82,6 @@ SQL
 )
 
 case "$ACTION" in
-info)
-	runuser -u postgres -- psql -X -q -t -A -F '=' -v ON_ERROR_STOP=1 </dev/null -c "
-		SELECT 'size', pg_database_size('$NAME')
-		UNION ALL
-		SELECT 'connections', count(*) FROM pg_stat_activity WHERE datname = '$NAME'"
-	;;
 schema)
 	runuser -u "$NAME" -- env -i PATH=/usr/bin:/bin HOME="$SITE_HOME" \
 		psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$NAME" -c "$SCHEMA_SQL" </dev/null

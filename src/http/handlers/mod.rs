@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod auth;
 pub mod auto_deploy;
+pub mod backups;
 pub mod caddy_ask;
 pub mod cdn;
 pub mod commands;
