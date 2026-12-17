@@ -87,6 +87,7 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/commands", commands::store);
             route.get("/sites/{site}/database", database::show);
             route.post("/sites/{site}/database/backups", database::backup);
+            route.post("/sites/{site}/database/restore", database::restore);
             route.get("/sites/{site}/queue", queue::show);
             route.post("/sites/{site}/queue", queue::update);
             route.get("/sites/{site}/scheduler", scheduler::show);

@@ -28,7 +28,7 @@ async fn the_database_page_shows_its_size_tables_and_backups(app: Application) -
         )
         .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
-            "20261213T030412Z 52311\n",
+            "20261213T030412Z 52311\n20261212T030400Z-before-restore 51007\n",
         );
 
     app.get("/sites/demo/database")
@@ -40,7 +40,10 @@ async fn the_database_page_shows_its_size_tables_and_backups(app: Application) -
         .equals("info.size", 8_540_963)
         .equals("tables.0.name", "posts")
         .equals("tables.0.columns.0.type", "bigint")
-        .equals("backups.0.taken_at", "2026-12-13T03:04:12Z");
+        .equals("backups.0.name", "20261213T030412Z")
+        .equals("backups.0.taken_at", "2026-12-13T03:04:12Z")
+        .equals("backups.0.before_restore", false)
+        .equals("backups.1.before_restore", true);
 
     Ok(())
 }
@@ -88,6 +91,43 @@ async fn back_up_now_runs_the_backup(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn restore_runs_the_restore_for_that_backup(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    site("demo").await?;
+    let processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-database demo restore 20261213T030412Z",
+        "Restored demo from 20261213T030412Z.\n",
+    );
+
+    app.post("/sites/demo/database/restore")
+        .acting_as(&user)
+        .form([("backup", "20261213T030412Z")])
+        .await
+        .assert_redirect_to("/sites/demo/database");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-database demo restore 20261213T030412Z");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn restore_refuses_a_name_that_isnt_a_backup(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    site("demo").await?;
+    let processes = process::fake();
+
+    app.post("/sites/demo/database/restore")
+        .acting_as(&user)
+        .form([("backup", "../../etc/passwd")])
+        .await
+        .assert_invalid_messages(&[("backup", "That isn't one of this Site's backups.")]);
+
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_console_has_no_database_page(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     site("console").await?;
@@ -99,6 +139,11 @@ async fn the_console_has_no_database_page(app: Application) -> laravel::Result<(
         .assert_not_found();
     app.post("/sites/console/database/backups")
         .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.post("/sites/console/database/restore")
+        .acting_as(&user)
+        .form([("backup", "20261213T030412Z")])
         .await
         .assert_not_found();
 

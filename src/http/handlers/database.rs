@@ -1,6 +1,7 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::process::Process;
+use laravel::validation::invalid;
 
 use crate::models::Site;
 use crate::support::site_database;
@@ -43,6 +44,35 @@ pub async fn backup(site: Site, session: Session) -> laravel::Result<Redirect> {
         .run()
         .await?;
     session.flash("status", super::script_message(&result, "The backup didn't finish."));
+
+    Ok(redirect!(show, &site))
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Restore {
+    #[validate(required)]
+    backup: String,
+}
+
+/// Replaces the Site's database with one of its backups. The script backs up the database as it
+/// is first, so the restore can be undone by restoring that.
+pub async fn restore(site: Site, session: Session, Valid(form): Valid<Restore>) -> laravel::Result<Redirect> {
+    if site.is_console() {
+        return Err(laravel::abort(404));
+    }
+    if !site_database::is_backup_name(&form.backup) {
+        invalid!(backup => "That isn't one of this Site's backups.");
+    }
+    if site.is_busy().await? {
+        invalid!(backup => "Wait for the current setup, Deployment or Revert to finish, then restore.");
+    }
+
+    let result = Process::new(["sudo", "-n", SCRIPT, &site.name, "restore", &form.backup])
+        .timeout(30.minutes())
+        .run()
+        .await?;
+    session.flash("status", super::script_message(&result, "The restore didn't finish."));
 
     Ok(redirect!(show, &site))
 }

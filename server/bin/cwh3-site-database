@@ -11,22 +11,44 @@
 #                                     [{columns, foreign_table, foreign_columns}]},
 #                                     read as the Site's own database role
 #   cwh3-site-database NAME backups   lists its backups, newest first, one per
-#                                     line: <UTC time, like 20261213T030000Z> <bytes>
+#                                     line: <name> <bytes>, where the name is
+#                                     the UTC time, like 20261213T030000Z, with
+#                                     -before-restore on the end for the backup
+#                                     a restore takes first
 #   cwh3-site-database NAME backup    backs it up now (cwh3-backup-databases
 #                                     does every night) and prints the time
+#   cwh3-site-database NAME restore BACKUP
+#                                     replaces the database with BACKUP, one of
+#                                     the names "backups" lists
+#
+# A restore backs up the database as it is first (<time>-before-restore), so
+# restoring that undoes it. It loads BACKUP into a second database while the
+# Site keeps using the first, then swaps the two and closes the Site's open
+# connections, so the Site sees the old data or the new and never half of
+# each. Rows and tables made since BACKUP are gone. It won't run while the
+# Site deploys, or for the Console's own database, which it runs on.
 #
 # The Console runs this through sudo (docs/adr/0006).
 #
-# Exit codes: 64 usage, 65 bad input, 75 a backup is already running.
+# Exit codes: 64 usage, 65 bad input, 75 a backup, restore or Deployment is
+# already running.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
+USAGE="Usage: $0 NAME info|schema|backups|backup, or $0 NAME restore BACKUP"
 require_root
-[[ $# -eq 2 ]] || die "Usage: $0 NAME info|schema|backups|backup" 64
+[[ $# -ge 2 ]] || die "$USAGE" 64
 NAME="$1"
 ACTION="$2"
 check_site_name "$NAME"
+if [[ "$ACTION" == restore ]]; then
+	[[ $# -eq 3 ]] || die "$USAGE" 64
+	BACKUP="$3"
+	[[ "$BACKUP" =~ $BACKUP_NAME_PATTERN ]] || die "Not a backup name: $BACKUP" 65
+else
+	[[ $# -eq 2 ]] || die "$USAGE" 64
+fi
 load_site "$NAME"
 
 SCHEMA_SQL=$(
@@ -80,7 +102,75 @@ backup)
 	dump=${dump##*/}
 	echo "Backed up $NAME (${dump%.dump})."
 	;;
+restore)
+	exec 8>"/run/lock/cwh3-backup-$NAME.lock"
+	flock -n 8 || die "A backup or restore of '$NAME' is already running." 75
+	# The same lock cwh3-site-deploy holds, so a migration never runs against
+	# a database that is being swapped out.
+	exec 9>"/run/lock/cwh3-site-$NAME.lock"
+	flock -n 9 || die "A Deployment of '$NAME' is running. Try again once it has finished." 75
+
+	SOURCE="$BACKUPS_DIR/$NAME/$BACKUP.dump"
+	[[ -f "$SOURCE" ]] || die "There is no backup called $BACKUP." 65
+	LOADING="$NAME-restoring"
+	REPLACED="$NAME-replaced"
+	psql_root() {
+		runuser -u postgres -- env PGOPTIONS='-c client_min_messages=warning' \
+			psql -X -q -t -A -v ON_ERROR_STOP=1 "$@" </dev/null
+	}
+
+	# A copy only postgres can read, because taking the next backup may
+	# remove the oldest one, which could be BACKUP itself.
+	WORK=$(mktemp -d)
+	chown postgres: "$WORK"
+	chmod 700 "$WORK"
+	cleanup() {
+		rm -rf "$WORK"
+		psql_root -c "DROP DATABASE IF EXISTS \"$LOADING\" WITH (FORCE)" >/dev/null 2>&1 || true
+	}
+	trap cleanup EXIT
+	trap 'exit 143' TERM INT
+	install -m 600 -o postgres -g postgres "$SOURCE" "$WORK/backup.dump"
+	runuser -u postgres -- pg_restore --list "$WORK/backup.dump" >/dev/null ||
+		die "$BACKUP isn't a backup pg_restore can read." 65
+
+	size=$(psql_root -c "SELECT pg_database_size('$NAME')")
+	free=$(df --output=avail -B1 "$(psql_root -c 'SHOW data_directory')" | tail -n 1)
+	((free > size * 2 + 104857600)) ||
+		die "There isn't room for a second copy of the database: it is $size bytes and $free are free."
+
+	echo "Backing up the database as it is now, so this restore can be undone..."
+	before=$(backup_database "$NAME" -before-restore)
+	before=${before##*/}
+	echo "Backed up as ${before%.dump}."
+
+	echo "Loading $BACKUP into a new database..."
+	psql_root -c "DROP DATABASE IF EXISTS \"$LOADING\" WITH (FORCE)" -c "DROP DATABASE IF EXISTS \"$REPLACED\" WITH (FORCE)"
+	runuser -u postgres -- createdb --owner="$NAME" "$LOADING" </dev/null
+	psql_root -c "REVOKE ALL ON DATABASE \"$LOADING\" FROM PUBLIC"
+	runuser -u postgres -- pg_restore --no-owner --role="$NAME" --exit-on-error --single-transaction \
+		--dbname="$LOADING" "$WORK/backup.dump" </dev/null ||
+		die "Loading $BACKUP failed, so the Site's database wasn't changed."
+
+	echo "Swapping it in..."
+	# No new connections while the old database is renamed away, then none
+	# left open to it. The Site's role isn't a superuser, so this holds.
+	psql_root -c "ALTER DATABASE \"$NAME\" ALLOW_CONNECTIONS false" \
+		-c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$NAME' AND pid <> pg_backend_pid()" >/dev/null
+	if ! psql_root -c "ALTER DATABASE \"$NAME\" RENAME TO \"$REPLACED\""; then
+		psql_root -c "ALTER DATABASE \"$NAME\" ALLOW_CONNECTIONS true" || true
+		die "The old database couldn't be moved aside, so the Site's database wasn't changed."
+	fi
+	if ! psql_root -c "ALTER DATABASE \"$LOADING\" RENAME TO \"$NAME\""; then
+		psql_root -c "ALTER DATABASE \"$REPLACED\" RENAME TO \"$NAME\"" -c "ALTER DATABASE \"$NAME\" ALLOW_CONNECTIONS true" || true
+		die "The restored database couldn't be swapped in, so the Site keeps its old one."
+	fi
+	psql_root -c "DROP DATABASE \"$REPLACED\" WITH (FORCE)"
+	restart_site_worker
+
+	echo "Restored $NAME from $BACKUP. To undo it, restore ${before%.dump}."
+	;;
 *)
-	die "Usage: $0 NAME info|schema|backups|backup" 64
+	die "$USAGE" 64
 	;;
 esac

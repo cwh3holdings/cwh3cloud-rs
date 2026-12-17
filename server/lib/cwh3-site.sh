@@ -322,13 +322,17 @@ restart_site_worker() {
 BACKUPS_DIR=/var/backups/cwh3/databases
 BACKUPS_KEPT=7
 
-# backup_database DATABASE
+# A backup's name: the UTC time it was taken, with -before-restore on the end
+# for the one a restore takes first.
+BACKUP_NAME_PATTERN='^[0-9]{8}T[0-9]{6}Z(-before-restore)?$'
+
+# backup_database DATABASE [SUFFIX]
 # Dumps DATABASE (pg_dump's custom format) to
-# $BACKUPS_DIR/DATABASE/<UTC time>.dump, readable only by root, and removes
-# all but the newest $BACKUPS_KEPT. Prints the dump's path.
+# $BACKUPS_DIR/DATABASE/<UTC time><SUFFIX>.dump, readable only by root, and
+# removes all but the newest $BACKUPS_KEPT. Prints the dump's path.
 backup_database() {
 	local db="$1" dir="$BACKUPS_DIR/$1" stamp size free
-	stamp=$(date -u +%Y%m%dT%H%M%SZ)
+	stamp=$(date -u +%Y%m%dT%H%M%SZ)${2:-}
 	install -d -m 700 -o root -g root "$BACKUPS_DIR" "$dir"
 	size=$(runuser -u postgres -- psql -X -tAc "SELECT pg_database_size('$db')" </dev/null)
 	free=$(df --output=avail -B1 "$dir" | tail -n 1)

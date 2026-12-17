@@ -39,8 +39,12 @@ pub struct ForeignKey {
 /// A dump of the database, from `cwh3-site-database NAME backups`.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Backup {
+    /// What the script calls it, and what a restore is given.
+    pub name: String,
     pub taken_at: Timestamp,
     pub size: u64,
+    /// Taken by a restore just before it replaced the database, so restoring this undoes it.
+    pub before_restore: bool,
 }
 
 pub fn info(output: &str) -> DatabaseInfo {
@@ -66,18 +70,39 @@ pub fn backups(output: &str) -> Vec<Backup> {
     output
         .lines()
         .filter_map(|line| {
-            let (stamp, size) = line.trim().split_once(' ')?;
+            let (name, size) = line.trim().split_once(' ')?;
+            let (stamp, before_restore) = match name.strip_suffix(BEFORE_RESTORE) {
+                Some(stamp) => (stamp, true),
+                None => (name, false),
+            };
             Some(Backup {
+                name: name.to_owned(),
                 taken_at: backup_time(stamp)?,
                 size: size.trim().parse().ok()?,
+                before_restore,
             })
         })
         .collect()
 }
 
+/// What the script adds to the name of the backup a restore takes first.
+const BEFORE_RESTORE: &str = "-before-restore";
+
+/// Whether `name` is a backup's name as the script lists it, so it is safe to pass to a restore.
+pub fn is_backup_name(name: &str) -> bool {
+    backup_time(name.strip_suffix(BEFORE_RESTORE).unwrap_or(name)).is_some()
+}
+
 /// A backup's name, like `20261213T030000Z`, as a time.
 fn backup_time(stamp: &str) -> Option<Timestamp> {
-    if stamp.len() != 16 || !stamp.ends_with('Z') || stamp.as_bytes()[8] != b'T' {
+    let digits = |range: std::ops::Range<usize>| stamp[range].bytes().all(|byte| byte.is_ascii_digit());
+    if stamp.len() != 16
+        || !stamp.is_ascii()
+        || !stamp.ends_with('Z')
+        || stamp.as_bytes()[8] != b'T'
+        || !digits(0..8)
+        || !digits(9..15)
+    {
         return None;
     }
     let iso = format!(
@@ -131,5 +156,29 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert_eq!(backups[0].taken_at.to_string(), "2026-12-13T03:04:12Z");
         assert_eq!(backups[0].size, 52_311);
+        assert_eq!(backups[0].name, "20261213T030412Z");
+        assert!(!backups[0].before_restore);
+    }
+
+    #[test]
+    fn a_backup_taken_before_a_restore_is_marked() {
+        let backups = backups(
+            "20261214T101500Z-before-restore 60000
+",
+        );
+
+        assert_eq!(backups[0].name, "20261214T101500Z-before-restore");
+        assert_eq!(backups[0].taken_at.to_string(), "2026-12-14T10:15:00Z");
+        assert!(backups[0].before_restore);
+    }
+
+    #[test]
+    fn only_backup_names_pass_as_one() {
+        assert!(is_backup_name("20261213T030412Z"));
+        assert!(is_backup_name("20261213T030412Z-before-restore"));
+        assert!(!is_backup_name("20261213T030412Z-other"));
+        assert!(!is_backup_name("2026121xT030412Z"));
+        assert!(!is_backup_name("../../etc/passwd"));
+        assert!(!is_backup_name(""));
     }
 }
