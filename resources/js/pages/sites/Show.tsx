@@ -24,6 +24,7 @@ import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
 import { type Services, ServicesProblem, isDown } from '@/components/site-services';
+import { formatBytes } from '@/lib/bytes';
 import { cn } from '@/lib/utils';
 
 type Site = {
@@ -244,6 +245,7 @@ export default function Show({
     is_console,
     domain_statuses,
     services,
+    database,
     github_is_configured,
 }: {
     site: Site;
@@ -253,6 +255,7 @@ export default function Show({
     is_console: boolean;
     domain_statuses: DomainStatus[];
     services: Services;
+    database: { name: string; size: number | null; connections: number } | null;
     github_is_configured: boolean;
 }) {
     useEffect(() => {
@@ -268,7 +271,10 @@ export default function Show({
 
     // Checks once a minute that the app and its worker are still running.
     useEffect(() => {
-        const timer = window.setInterval(() => router.reload({ only: ['services', 'domain_statuses'] }), 60_000);
+        const timer = window.setInterval(
+            () => router.reload({ only: ['services', 'domain_statuses', 'database'] }),
+            60_000,
+        );
         return () => window.clearInterval(timer);
     }, []);
 
@@ -411,11 +417,26 @@ export default function Show({
 
                 <Link
                     href={`/sites/${site.name}/database`}
-                    className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    aria-label="Tables and schema"
+                    className={cn(linkedPanel, 'space-y-3 md:col-span-2')}
                 >
                     <Heading>Database</Heading>
-                    <Text>Its size, tables and schema.</Text>
-                    <Text className="ms-auto">See the database →</Text>
+                    {database ? (
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                            <dt className="text-zinc-500 dark:text-zinc-400">Name</dt>
+                            <dd className="font-mono text-xs leading-5">{database.name}</dd>
+                            <dt className="text-zinc-500 dark:text-zinc-400">Size</dt>
+                            <dd>
+                                {database.size === null
+                                    ? 'Hidden until sudo cwh3-update runs'
+                                    : formatBytes(database.size)}
+                            </dd>
+                            <dt className="text-zinc-500 dark:text-zinc-400">Connections</dt>
+                            <dd>{database.connections}</dd>
+                        </dl>
+                    ) : (
+                        <Text className="text-sm">No Postgres database called {site.name} was found.</Text>
+                    )}
                 </Link>
 
                 {!is_console && (

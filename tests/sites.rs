@@ -42,7 +42,8 @@ async fn creating_a_site_runs_the_server_script_and_saves_it(app: Application) -
         .assert_ok()
         .assert_inertia()
         .component("sites/Show")
-        .equals("site.repository", "example/demo");
+        .equals("site.repository", "example/demo")
+        .equals("database", serde_json::Value::Null);
 
     Ok(())
 }

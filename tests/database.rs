@@ -92,16 +92,31 @@ async fn the_consoles_database_page_reads_its_own_tables(app: Application) -> la
     let user = User::factory().with_two_factor(SECRET).create().await?;
     site("console").await?;
     let processes = process::fake();
+    laravel::db::query!(
+        "CREATE SCHEMA audit_page_test;
+         CREATE TABLE audit_page_test.entries (id bigserial PRIMARY KEY, site_id bigint REFERENCES sites (id))"
+    )
+    .unprepared()
+    .await?;
 
-    // The test database stands in for the Console's own, so its tables include sites.
-    app.get("/sites/console/database")
-        .acting_as(&user)
-        .await
+    // The test database stands in for the Console's own, so its tables include sites. A table
+    // outside public is named schema.table, and types are Postgres's own names.
+    let response = app.get("/sites/console/database").acting_as(&user).await;
+    laravel::db::query!("DROP SCHEMA audit_page_test CASCADE")
+        .unprepared()
+        .await?;
+    response
         .assert_ok()
         .assert_inertia()
         .component("sites/Database")
         .satisfies("tables", |tables: Vec<Value>| {
             tables.iter().any(|table| table["name"] == "sites")
+                && tables.iter().any(|table| {
+                    table["name"] == "audit_page_test.entries"
+                        && table["columns"][0]["type"] == "int8"
+                        && table["columns"][0]["primary"] == true
+                        && table["foreign_keys"][0]["foreign_table"] == "sites"
+                })
         });
 
     processes.assert_nothing_ran();
@@ -242,6 +257,31 @@ async fn the_console_has_no_backups_page(app: Application) -> laravel::Result<()
         .assert_not_found();
 
     assert!(processes.ran().is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_site_page_shows_the_database_name_size_and_connections(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    // The test database stands in for the Site's.
+    let name: String = laravel::db::query!("SELECT current_database() AS name")
+        .select_one()
+        .await?
+        .expect("a row")
+        .try_get("name")?;
+    site(&name).await?;
+    let _processes = process::fake();
+
+    app.get(format!("/sites/{name}"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("sites/Show")
+        .equals("database.name", name.as_str())
+        .satisfies("database.size", |size: Option<u64>| size.is_some_and(|size| size > 0))
+        .satisfies("database.connections", |connections: u64| connections >= 1);
 
     Ok(())
 }
