@@ -24,11 +24,11 @@ import { timeAgo } from '@/lib/time';
 type Column = { name: string; type: string; nullable: boolean; primary: boolean };
 type ForeignKey = { columns: string[]; foreign_table: string; foreign_columns: string[] };
 type Table = { name: string; columns: Column[]; foreign_keys: ForeignKey[] };
-type Backup = { name: string; taken_at: string; size: number; before_restore: boolean };
+type Backup = { name: string; taken_at: string; size: number; before_restore: boolean; in_s3: boolean };
 
 type Props = {
     site: { name: string };
-    info: { size: number | null; connections: number | null } | null;
+    info: { size: number | null; connections: number | null; backups_in_s3: boolean | null } | null;
     tables: Table[] | null;
     backups: Backup[] | null;
 };
@@ -98,7 +98,7 @@ function RestoreButton({
     );
 }
 
-function Backups({ site, backups }: { site: Props['site']; backups: Backup[] | null }) {
+function Backups({ site, backups, inS3 }: { site: Props['site']; backups: Backup[] | null; inS3: boolean | null }) {
     const [running, setRunning] = useState(false);
     const [restoring, setRestoring] = useState<string | null>(null);
     const error = usePage().props.errors?.backup as string | undefined;
@@ -136,6 +136,7 @@ function Backups({ site, backups }: { site: Props['site']; backups: Backup[] | n
                         <li key={backup.name} className="flex items-center gap-3 px-4 py-2 text-sm">
                             <span title={backup.taken_at}>{timeAgo(backup.taken_at)}</span>
                             {backup.before_restore && <Badge variant="zinc">Taken before a restore</Badge>}
+                            {inS3 && !backup.in_s3 && <Badge variant="amber">Only on the Shared Server</Badge>}
                             <span className="ms-auto text-zinc-500 tabular-nums dark:text-zinc-400">
                                 {formatBytes(backup.size)}
                             </span>
@@ -155,9 +156,11 @@ function Backups({ site, backups }: { site: Props['site']; backups: Backup[] | n
                 </ul>
             )}
             <Text className="text-xs">
-                Every night at 03:00 UTC, the newest 7 kept, on the Shared Server itself, so they don't protect against
-                losing the server. A restore loads the backup into a new database while the Site keeps running, then
-                swaps them in a moment and closes open connections.
+                {inS3
+                    ? 'Every night at 03:00 UTC, to S3, where each is kept 30 days, so they survive losing the server. '
+                    : "Every night at 03:00 UTC, the newest 7 kept, on the Shared Server itself, so they don't protect against losing the server. Run sudo cwh3-update on the server to send them to S3. "}
+                A restore loads the backup into a new database while the Site keeps running, then swaps them in a moment
+                and closes open connections.
             </Text>
         </div>
     );
@@ -269,7 +272,7 @@ export default function Database({ site, info, tables, backups }: Props) {
                 </>
             }
         >
-            <Backups site={site} backups={backups} />
+            <Backups site={site} backups={backups} inS3={info?.backups_in_s3 ?? null} />
             <Schema tables={tables} />
         </AppLayout>
     );

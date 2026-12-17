@@ -21,14 +21,17 @@ async fn the_database_page_shows_its_size_tables_and_backups(app: Application) -
     let user = User::factory().with_two_factor(SECRET).create().await?;
     site("demo").await?;
     let _processes = process::fake()
-        .with("sudo -n /opt/cwh3/bin/cwh3-site-database demo info", "size=8540963\nconnections=2\n")
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-database demo info",
+            "size=8540963\nconnections=2\nbackups_in=s3\n",
+        )
         .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-database demo schema",
             r#"[{"name":"posts","columns":[{"name":"id","type":"bigint","nullable":false,"primary":true}],"foreign_keys":[]}]"#,
         )
         .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
-            "20261213T030412Z 52311\n20261212T030400Z-before-restore 51007\n",
+            "20261213T030412Z 52311 s3\n20261212T030400Z-before-restore 51007 server\n",
         );
 
     app.get("/sites/demo/database")
@@ -43,7 +46,10 @@ async fn the_database_page_shows_its_size_tables_and_backups(app: Application) -
         .equals("backups.0.name", "20261213T030412Z")
         .equals("backups.0.taken_at", "2026-12-13T03:04:12Z")
         .equals("backups.0.before_restore", false)
-        .equals("backups.1.before_restore", true);
+        .equals("info.backups_in_s3", true)
+        .equals("backups.0.in_s3", true)
+        .equals("backups.1.before_restore", true)
+        .equals("backups.1.in_s3", false);
 
     Ok(())
 }

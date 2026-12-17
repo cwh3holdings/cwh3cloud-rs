@@ -5,16 +5,22 @@
 #   cwh3-site-database NAME info      prints key=value lines:
 #                                       size=<bytes>
 #                                       connections=<open connections>
+#                                       backups_in=s3|server, where new
+#                                       backups are kept
 #   cwh3-site-database NAME schema    prints the tables in its public schema as
 #                                     one JSON array of {name, columns: [{name,
 #                                     type, nullable, primary}], foreign_keys:
 #                                     [{columns, foreign_table, foreign_columns}]},
 #                                     read as the Site's own database role
 #   cwh3-site-database NAME backups   lists its backups, newest first, one per
-#                                     line: <name> <bytes>, where the name is
-#                                     the UTC time, like 20261213T030000Z, with
-#                                     -before-restore on the end for the backup
-#                                     a restore takes first
+#                                     line: <name> <bytes> <s3|server>, where
+#                                     the name is the UTC time, like
+#                                     20261213T030000Z, with -before-restore on
+#                                     the end for the backup a restore takes
+#                                     first, and the last word is where it is
+#                                     kept: in the backups bucket in S3, or on
+#                                     this server (before the bucket was set
+#                                     up, or when copying it there failed)
 #   cwh3-site-database NAME backup    backs it up now (cwh3-backup-databases
 #                                     does every night) and prints the time
 #   cwh3-site-database NAME restore BACKUP
@@ -86,19 +92,20 @@ info)
 		SELECT 'size', pg_database_size('$NAME')
 		UNION ALL
 		SELECT 'connections', count(*) FROM pg_stat_activity WHERE datname = '$NAME'"
+	if [[ -n "$(backup_bucket)" ]]; then echo "backups_in=s3"; else echo "backups_in=server"; fi
 	;;
 schema)
 	runuser -u "$NAME" -- env -i PATH=/usr/bin:/bin HOME="$SITE_HOME" \
 		psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$NAME" -c "$SCHEMA_SQL" </dev/null
 	;;
 backups)
-	[[ -d "$BACKUPS_DIR/$NAME" ]] || exit 0
-	find "$BACKUPS_DIR/$NAME" -maxdepth 1 -name '*.dump' -printf '%f %s\n' | sed 's/\.dump / /' | sort -r
+	list_backups "$NAME"
 	;;
 backup)
 	exec 9>"/run/lock/cwh3-backup-$NAME.lock"
 	flock -n 9 || die "A backup of '$NAME' is already running." 75
 	dump=$(backup_database "$NAME")
+	copy_backup_offsite "$dump" || exit 1
 	dump=${dump##*/}
 	echo "Backed up $NAME (${dump%.dump})."
 	;;
@@ -110,8 +117,6 @@ restore)
 	exec 9>"/run/lock/cwh3-site-$NAME.lock"
 	flock -n 9 || die "A Deployment of '$NAME' is running. Try again once it has finished." 75
 
-	SOURCE="$BACKUPS_DIR/$NAME/$BACKUP.dump"
-	[[ -f "$SOURCE" ]] || die "There is no backup called $BACKUP." 65
 	LOADING="$NAME-restoring"
 	REPLACED="$NAME-replaced"
 	psql_root() {
@@ -130,7 +135,19 @@ restore)
 	}
 	trap cleanup EXIT
 	trap 'exit 143' TERM INT
-	install -m 600 -o postgres -g postgres "$SOURCE" "$WORK/backup.dump"
+	SOURCE="$BACKUPS_DIR/$NAME/$BACKUP.dump"
+	BUCKET=$(backup_bucket)
+	if [[ -f "$SOURCE" ]]; then
+		install -m 600 -o postgres -g postgres "$SOURCE" "$WORK/backup.dump"
+	elif [[ -n "$BUCKET" ]] && grep -q "^$BACKUP [0-9]* s3\$" <<<"$(list_backups "$NAME")"; then
+		echo "Downloading $BACKUP from S3..."
+		backup_aws s3api get-object --bucket "$BUCKET" --key "databases/$NAME/$BACKUP.dump" \
+			"$WORK/backup.dump" >/dev/null || die "Couldn't download $BACKUP from S3."
+		chown postgres:postgres "$WORK/backup.dump"
+		chmod 600 "$WORK/backup.dump"
+	else
+		die "There is no backup called $BACKUP." 65
+	fi
 	runuser -u postgres -- pg_restore --list "$WORK/backup.dump" >/dev/null ||
 		die "$BACKUP isn't a backup pg_restore can read." 65
 
@@ -141,6 +158,8 @@ restore)
 
 	echo "Backing up the database as it is now, so this restore can be undone..."
 	before=$(backup_database "$NAME" -before-restore)
+	# If S3 can't take it, it stays on this server, which is enough to undo this.
+	copy_backup_offsite "$before" || true
 	before=${before##*/}
 	echo "Backed up as ${before%.dump}."
 

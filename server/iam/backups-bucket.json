@@ -1,0 +1,13 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "NeverReplaceABackup",
+            "Effect": "Deny",
+            "Principal": { "AWS": "BACKUP_USER_ARN" },
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::BUCKET/*",
+            "Condition": { "Null": { "s3:if-none-match": "true" } }
+        }
+    ]
+}
