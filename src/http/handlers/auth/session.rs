@@ -9,6 +9,7 @@ use super::{PENDING_REMEMBER, PENDING_USER_ID, two_factor_challenge};
 use crate::http::handlers::dashboard;
 use crate::http::middleware::PASSWORD_CONFIRMED_AT;
 use crate::models::User;
+use crate::support::passkeys;
 
 #[laravel::input]
 #[validate(anyone)]
@@ -24,7 +25,10 @@ pub struct Login {
 
 #[laravel::auth::page(login)]
 pub async fn create() -> Page {
-    inertia::render("auth/Login", props! {})
+    inertia::render(
+        "auth/Login",
+        props! { passkeysAvailable => passkeys::webauthn().is_some() },
+    )
 }
 
 pub async fn store(auth: Auth<User>, session: Session, login: ValidRequest<Login>) -> laravel::Result<Redirect> {

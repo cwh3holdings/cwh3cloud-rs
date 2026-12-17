@@ -20,6 +20,9 @@ pub struct User {
     #[serde(skip)]
     pub two_factor_recovery_codes: Option<Encrypted<String>>,
     pub two_factor_confirmed_at: Option<Timestamp>,
+    /// The random id passkeys know this user by, made when the first one is added.
+    #[serde(skip)]
+    pub passkey_handle: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

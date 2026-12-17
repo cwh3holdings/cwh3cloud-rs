@@ -10,6 +10,7 @@ pub mod domain_check;
 pub mod domain_dns;
 pub mod github;
 pub mod github_app_setup;
+pub mod passkeys;
 pub mod postgres;
 pub mod route53;
 pub mod server_memory;

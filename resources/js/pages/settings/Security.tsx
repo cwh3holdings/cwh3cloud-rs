@@ -3,6 +3,7 @@ import { ShieldAlert } from 'lucide-react';
 
 import { Callout } from '@/components/callout';
 import { FormField } from '@/components/form-field';
+import { PasskeysSection, type PasskeyRow } from '@/components/passkeys-section';
 import { SettingsLayout } from '@/components/settings-layout';
 import { Heading, Subheading, Text } from '@/components/typography';
 import { Button } from '@/components/ui/button';
@@ -12,9 +13,18 @@ interface Props {
     setupSecret: string | null;
     setupQrCode: string | null;
     recoveryCodesLeft: number;
+    passkeys: PasskeyRow[];
+    passkeysAvailable: boolean;
 }
 
-export default function Security({ twoFactorEnabled, setupSecret, setupQrCode, recoveryCodesLeft }: Props) {
+export default function Security({
+    twoFactorEnabled,
+    setupSecret,
+    setupQrCode,
+    recoveryCodesLeft,
+    passkeys,
+    passkeysAvailable,
+}: Props) {
     const { recoveryCodes } = usePage().flash;
 
     return (
@@ -163,6 +173,8 @@ export default function Security({ twoFactorEnabled, setupSecret, setupQrCode, r
                     </div>
                 )}
             </div>
+
+            <PasskeysSection passkeys={passkeys} available={passkeysAvailable} />
         </SettingsLayout>
     );
 }
