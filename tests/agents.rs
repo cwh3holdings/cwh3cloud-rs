@@ -260,7 +260,7 @@ async fn agents_read_services_the_queue_and_backups(app: Application) -> laravel
         )
         .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-schedule demo status",
-            "enabled=no\nstate=inactive\nlast_run=\nlast_exit=\n",
+            "enabled=no\nstate=inactive\nlast_run=1797181200\nlast_exit=1\n",
         )
         .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
@@ -273,6 +273,11 @@ async fn agents_read_services_the_queue_and_backups(app: Application) -> laravel
         .await
         .assert_json_path("result.structuredContent.services.queue.state", "on")
         .assert_json_path("result.structuredContent.services.scheduler.state", "off")
+        .assert_json_path(
+            "result.structuredContent.services.scheduler.last_run",
+            "2026-12-13T17:00:00Z",
+        )
+        .assert_json_path("result.structuredContent.services.scheduler.last_exit_code", 1)
         .assert_json_path("result.structuredContent.services.storage.state", "not set up")
         .assert_json_path("result.structuredContent.services.email.from_domains", json!([]));
 

@@ -97,7 +97,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains.",
+            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
             json!({}),
             &[],
         ),
@@ -355,15 +355,18 @@ async fn get_site(site: &Site) -> laravel::Result<Value> {
 /// Which optional Services the Site has, as PHP's get-site gives them. The queue worker and the
 /// scheduler are switched on the Shared Server, so their state is read from it.
 async fn services(site: &Site) -> laravel::Result<Value> {
-    let (queue, scheduler) = if site.is_console() {
+    let (queue, scheduler, schedule) = if site.is_console() {
         (
             "the Console has its own queue worker".to_owned(),
             "the Console schedules nothing".to_owned(),
+            None,
         )
     } else {
+        let schedule = background::schedule(site).await?;
         (
             on_or_off(background::queue(site).await?.map(|queue| queue.enabled)),
-            on_or_off(background::schedule(site).await?.map(|schedule| schedule.enabled)),
+            on_or_off(schedule.as_ref().map(|schedule| schedule.enabled)),
+            schedule,
         )
     };
 
@@ -374,7 +377,9 @@ async fn services(site: &Site) -> laravel::Result<Value> {
         },
         "scheduler": {
             "state": scheduler,
-            "note": "When on, the server runs app schedule:run as the Site at the start of every minute.",
+            "last_run": schedule.as_ref().and_then(|schedule| schedule.last_run),
+            "last_exit_code": schedule.as_ref().and_then(|schedule| schedule.last_exit),
+            "note": "When on, the server runs app schedule:run as the Site at the start of every minute. last_run is when the last one started (UTC); an exit code other than 0 means a task failed, and read-logs shows why.",
         },
         "storage": {
             "state": setup_state(site.storage_status),
