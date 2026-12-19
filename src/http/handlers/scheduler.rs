@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::process::Process;
 
 use crate::models::Site;
-use crate::support::background::{self, ScheduleStatus};
+use crate::support::background;
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-schedule";
 const COMMAND_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-command";
@@ -17,7 +17,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     Ok(inertia::render(
         "sites/Scheduler",
         props! {
-            scheduler => status(&site).await?,
+            scheduler => background::schedule(&site).await?,
             tasks => tasks(&site).await?,
             site,
         },
@@ -47,18 +47,6 @@ pub async fn update(site: Site, session: Session, Valid(form): Valid<SwitchSched
     );
 
     Ok(redirect!(show, &site))
-}
-
-/// The scheduler's status, or `None` when the Shared Server couldn't report it.
-async fn status(site: &Site) -> laravel::Result<Option<ScheduleStatus>> {
-    let result = Process::new(["sudo", "-n", SCRIPT, &site.name, "status"])
-        .timeout(30.seconds())
-        .run()
-        .await?;
-
-    Ok(result
-        .successful()
-        .then(|| background::schedule_status(&result.output())))
 }
 
 /// What `schedule:list` prints for the live Release, or `None` when it couldn't run.

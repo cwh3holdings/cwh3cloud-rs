@@ -247,3 +247,57 @@ async fn agents_read_failed_jobs_migrations_and_requests(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test]
+async fn agents_read_services_the_queue_and_backups(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
+    let demo = site("demo", 8101).await?;
+    let (token, _) = AgentToken::issue(&demo, "Laptop").await?;
+    let _processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-queue demo status",
+            "enabled=yes\nworker=active\nmemory=1024\nconnection=database\nwaiting=3\nfailed=1\n",
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-schedule demo status",
+            "enabled=no\nstate=inactive\nlast_run=\nlast_exit=\n",
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-database demo backups",
+            "20261214T030000Z 2048 s3\n20261213T120000Z-before-restore 1024 server\n",
+        );
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(1, "get-site", json!({})))
+        .await
+        .assert_json_path("result.structuredContent.services.queue.state", "on")
+        .assert_json_path("result.structuredContent.services.scheduler.state", "off")
+        .assert_json_path("result.structuredContent.services.storage.state", "not set up")
+        .assert_json_path("result.structuredContent.services.email.from_domains", json!([]));
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(2, "get-server-status", json!({})))
+        .await
+        .assert_json_path("result.structuredContent.site.queue.on", true)
+        .assert_json_path("result.structuredContent.site.queue.worker", "active")
+        .assert_json_path(
+            "result.structuredContent.site.queue.queue_connection_in_env",
+            "database",
+        )
+        .assert_json_path("result.structuredContent.site.queue.jobs_waiting", 3)
+        .assert_json_path("result.structuredContent.site.queue.jobs_failed", 1);
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(3, "list-backups", json!({})))
+        .await
+        .assert_json_path("result.isError", false)
+        .assert_json_path("result.structuredContent.backups.0.name", "20261214T030000Z")
+        .assert_json_path("result.structuredContent.backups.0.bytes", 2048)
+        .assert_json_path("result.structuredContent.backups.0.in_s3", true)
+        .assert_json_path("result.structuredContent.backups.1.before_restore", true);
+
+    Ok(())
+}

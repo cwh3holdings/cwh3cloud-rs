@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::process::Process;
 
 use crate::models::Site;
-use crate::support::background::{self, QueueStatus};
+use crate::support::background;
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-queue";
 
@@ -16,7 +16,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     Ok(inertia::render(
         "sites/Queue",
         props! {
-            queue => status(&site).await?,
+            queue => background::queue(&site).await?,
             site,
         },
     ))
@@ -45,14 +45,4 @@ pub async fn update(site: Site, session: Session, Valid(form): Valid<SwitchWorke
     );
 
     Ok(redirect!(show, &site))
-}
-
-/// The worker's status, or `None` when the Shared Server couldn't report it.
-async fn status(site: &Site) -> laravel::Result<Option<QueueStatus>> {
-    let result = Process::new(["sudo", "-n", SCRIPT, &site.name, "status"])
-        .timeout(30.seconds())
-        .run()
-        .await?;
-
-    Ok(result.successful().then(|| background::queue_status(&result.output())))
 }

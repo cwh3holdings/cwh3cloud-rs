@@ -3,8 +3,15 @@
 
 use std::collections::HashMap;
 
+use laravel::prelude::*;
+use laravel::process::Process;
 use laravel::time::Timestamp;
 use serde::Serialize;
+
+use crate::models::Site;
+
+const QUEUE_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-queue";
+const SCHEDULE_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-schedule";
 
 /// The Site's queue worker, from `cwh3-site-queue NAME status`.
 #[derive(Debug, PartialEq, Serialize)]
@@ -30,6 +37,26 @@ pub struct ScheduleStatus {
     pub state: String,
     pub last_run: Option<Timestamp>,
     pub last_exit: Option<i32>,
+}
+
+/// The Site's queue worker, or `None` when the Shared Server couldn't report it.
+pub async fn queue(site: &Site) -> laravel::Result<Option<QueueStatus>> {
+    let result = Process::new(["sudo", "-n", QUEUE_SCRIPT, &site.name, "status"])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+
+    Ok(result.successful().then(|| queue_status(&result.output())))
+}
+
+/// The Site's scheduler, or `None` when the Shared Server couldn't report it.
+pub async fn schedule(site: &Site) -> laravel::Result<Option<ScheduleStatus>> {
+    let result = Process::new(["sudo", "-n", SCHEDULE_SCRIPT, &site.name, "status"])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+
+    Ok(result.successful().then(|| schedule_status(&result.output())))
 }
 
 /// The `key=value` lines a status prints. Later lines win.
