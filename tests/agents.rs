@@ -42,7 +42,15 @@ async fn a_new_token_is_shown_once_and_can_be_revoked(app: Application) -> larav
         .assert_inertia()
         .component("sites/Agents")
         .equals("tokens.0.name", "Laptop")
-        .equals("new_token", Value::Null);
+        .equals("new_token", Value::Null)
+        .equals("token_variable", "CWH3_CLOUD_DEMO_TOKEN")
+        .equals(
+            "mcp_json",
+            app::http::handlers::agents::mcp_json(
+                &format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')),
+                "CWH3_CLOUD_DEMO_TOKEN",
+            ),
+        );
 
     app.delete(format!("/sites/demo/agents/{}", token.id))
         .acting_as(&user)
