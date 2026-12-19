@@ -361,6 +361,10 @@ install -m 440 "$release/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-consol
 visudo -cqf /etc/sudoers.d/cwh3-console.new || { echo "The sudoers rules in the Build are invalid." >&2; exit 1; }
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
 
+log "Installing the optional packages added from the Packages page"
+# None is installed until it is added there; this keeps each added one installed.
+/opt/cwh3/bin/cwh3-server-packages reinstall
+
 log "Installing the AWS CLI"
 # The nightly backups go to S3 with it. Its download is checked against the AWS CLI Team's key
 # (server/awscli-team.asc, from keyserver.ubuntu.com, which expires 2027-07-01 and is then

@@ -470,6 +470,12 @@ export default function Dashboard({
                                 Updates
                             </Link>
                             <Link
+                                href="/server/packages"
+                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
+                            >
+                                Packages
+                            </Link>
+                            <Link
                                 href="/server/github"
                                 className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
                             >
