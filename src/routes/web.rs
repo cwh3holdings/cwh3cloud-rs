@@ -7,7 +7,8 @@ use crate::http::handlers::settings::{appearance, password, profile, recovery_co
 use crate::http::handlers::{
     agents, auto_deploy, backups, cdn, commands, console_queue, dashboard, database, deployments, domains, email,
     environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue, scheduler, server_caddy,
-    server_cpu, server_memory, server_postgres, server_restart, server_updates, sites, skills, storage,
+    server_cpu, server_memory, server_packages, server_postgres, server_restart, server_updates, sites, skills,
+    storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -68,6 +69,9 @@ pub fn routes(route: &mut Router) {
             route.delete("/server/queue-worker/failed", console_queue::dismiss_all);
             route.delete("/server/queue-worker/failed/{job}", console_queue::dismiss);
             route.get("/server/memory", server_memory::show);
+            route.get("/server/packages", server_packages::show);
+            route.post("/server/packages/{package}", server_packages::store);
+            route.delete("/server/packages/{package}", server_packages::destroy);
             route.get("/server/postgres", server_postgres::show);
             route.get("/server/updates", server_updates::show);
             route.post("/server/updates", server_updates::store);

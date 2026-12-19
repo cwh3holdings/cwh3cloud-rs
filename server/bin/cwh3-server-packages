@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Adds or removes an optional Server Package (software that Sites can run, such as Node.js or
+# FFmpeg) from the Console's Packages page. None is installed until it is added there.
+#
+#   cwh3-server-packages add PACKAGE      starts the cwh3-server-packages unit and returns
+#   cwh3-server-packages remove PACKAGE   the same, to remove it
+#   cwh3-server-packages reinstall        installs every added package again, in the foreground
+#                                         (bootstrap.sh runs this, so a Server Update keeps them)
+#
+# PACKAGE is one of the names in check_package below and nothing else, so the Console can't
+# choose what runs as root (docs/adr/0006). The unit runs this script again with --run. The
+# run's state is written to /var/lib/cwh3/server-packages/status as
+# state=running|succeeded|failed, action=add|remove, package=, started=, finished= (Unix
+# seconds) and exit_code=, and its output to output.log beside it, readable by the Console's
+# user only. The packages that were added are listed one per line in `added` beside it.
+#
+# Exit codes: 64 usage, 65 unknown package, 75 an update or another package change is running.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+UNIT=cwh3-server-packages.service
+STATE_DIR=/var/lib/cwh3/server-packages
+STATUS_FILE="$STATE_DIR/status"
+LOG_FILE="$STATE_DIR/output.log"
+ADDED_FILE="$STATE_DIR/added"
+USAGE="Usage: cwh3-server-packages add|remove PACKAGE, or cwh3-server-packages reinstall"
+
+# Node.js comes from NodeSource's repo, pinned to one LTS line, because Ubuntu 24.04's own
+# Node 18 is end of life. 26 became LTS on 2026-10-28 and is supported until 2029-04-30
+# (https://github.com/nodejs/Release). Its updates then come with Ubuntu's (Install Ubuntu
+# updates on the Updates page).
+NODE_MAJOR=26
+NODE_KEYRING=/usr/share/keyrings/nodesource.gpg
+NODE_SOURCES=/etc/apt/sources.list.d/nodesource.sources
+NODE_PIN=/etc/apt/preferences.d/nodejs
+
+APT_OPTIONS=(-q -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+check_package() {
+	case "$1" in
+	node | ffmpeg) ;;
+	*) die "There is no optional package called '$1'." 65 ;;
+	esac
+}
+
+# write_status STATE ACTION PACKAGE STARTED [FINISHED EXIT_CODE]
+write_status() {
+	install -d -m 755 /var/lib/cwh3 "$STATE_DIR"
+	printf 'state=%s\naction=%s\npackage=%s\nstarted=%s\nfinished=%s\nexit_code=%s\n' \
+		"$1" "$2" "$3" "$4" "${5:-}" "${6:-}" >"$STATUS_FILE.tmp"
+	chmod 644 "$STATUS_FILE.tmp"
+	mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+
+# Package changes and updates all use apt, so only one of them runs at a time.
+refuse_if_busy() {
+	if systemctl is-active --quiet "$UNIT"; then
+		die "A package is already being added or removed. Try again once it has finished." 75
+	fi
+	if systemctl is-active --quiet cwh3-ubuntu-update.service; then
+		die "Ubuntu's updates are installing. Try again once they have finished." 75
+	fi
+	if systemctl is-active --quiet cwh3-server-update.service; then
+		die "A server update is running. Try again once it has finished." 75
+	fi
+}
+
+start() {
+	local action="$1" package="$2"
+	check_package "$package"
+	refuse_if_busy
+	systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+	systemd-run --quiet --unit "${UNIT%.service}" --description "${action^} server package $package" \
+		/opt/cwh3/bin/cwh3-server-packages --run "$action" "$package"
+	if [[ "$action" == add ]]; then
+		echo "$package is being added."
+	else
+		echo "$package is being removed."
+	fi
+}
+
+mark_added() {
+	install -d -m 755 /var/lib/cwh3 "$STATE_DIR"
+	touch "$ADDED_FILE"
+	grep -qxF "$1" "$ADDED_FILE" || echo "$1" >>"$ADDED_FILE"
+	chmod 644 "$ADDED_FILE"
+}
+
+mark_removed() {
+	[[ -f "$ADDED_FILE" ]] || return 0
+	grep -vxF "$1" "$ADDED_FILE" >"$ADDED_FILE.tmp" || true
+	chmod 644 "$ADDED_FILE.tmp"
+	mv "$ADDED_FILE.tmp" "$ADDED_FILE"
+}
+
+# The functions below end each step with `|| return`, because they run on the left of `||`,
+# where bash ignores set -e.
+
+add_node_source() {
+	if [[ ! -f "$NODE_KEYRING" ]]; then
+		curl -fsSL -o "$NODE_KEYRING.asc" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key || return
+		gpg --dearmor --yes -o "$NODE_KEYRING.tmp" "$NODE_KEYRING.asc" || return
+		rm -f "$NODE_KEYRING.asc"
+		chmod 644 "$NODE_KEYRING.tmp"
+		mv "$NODE_KEYRING.tmp" "$NODE_KEYRING"
+	fi
+	printf 'Types: deb\nURIs: https://deb.nodesource.com/node_%s.x\nSuites: nodistro\nComponents: main\nSigned-By: %s\n' \
+		"$NODE_MAJOR" "$NODE_KEYRING" >"$NODE_SOURCES"
+	# Prefer NodeSource's nodejs over Ubuntu's older one.
+	printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' >"$NODE_PIN"
+}
+
+add_package() {
+	export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+	case "$1" in
+	node)
+		echo "==> Adding NodeSource's Node.js $NODE_MAJOR repo"
+		add_node_source || return
+		apt-get "${APT_OPTIONS[@]}" update || return
+		echo
+		echo "==> Installing Node.js"
+		apt-get "${APT_OPTIONS[@]}" -y install nodejs || return
+		echo
+		echo "Node.js $(node --version) is installed at $(command -v node), with npm $(npm --version)."
+		;;
+	ffmpeg)
+		echo "==> Refreshing Ubuntu's package lists"
+		apt-get "${APT_OPTIONS[@]}" update || return
+		echo
+		echo "==> Installing FFmpeg"
+		apt-get "${APT_OPTIONS[@]}" -y install --no-install-recommends ffmpeg || return
+		echo
+		echo "FFmpeg is installed at $(command -v ffmpeg): $(ffmpeg -hide_banner -version | head -n 1)"
+		;;
+	esac
+}
+
+# Removes the package and the libraries that only it needed.
+remove_package() {
+	export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+	case "$1" in
+	node)
+		echo "==> Removing Node.js"
+		apt-get "${APT_OPTIONS[@]}" -y purge --autoremove nodejs || return
+		rm -f "$NODE_SOURCES" "$NODE_PIN" "$NODE_KEYRING"
+		echo
+		echo "Node.js is removed, with NodeSource's repo."
+		;;
+	ffmpeg)
+		echo "==> Removing FFmpeg"
+		apt-get "${APT_OPTIONS[@]}" -y purge --autoremove ffmpeg || return
+		echo
+		echo "FFmpeg is removed."
+		;;
+	esac
+}
+
+run() {
+	local action="$1" package="$2" started code=0 state=succeeded
+	check_package "$package"
+	started=$(date +%s)
+	write_status running "$action" "$package" "$started"
+	install -m 640 -o root -g "$CONSOLE_USER" /dev/null "$LOG_FILE"
+	if [[ "$action" == add ]]; then
+		# Recorded first, so a Server Update that runs later finishes an add that was cut short.
+		mark_added "$package"
+		add_package "$package" </dev/null >"$LOG_FILE" 2>&1 || code=$?
+	else
+		remove_package "$package" </dev/null >"$LOG_FILE" 2>&1 || code=$?
+		((code != 0)) || mark_removed "$package"
+	fi
+	((code == 0)) || state=failed
+	write_status "$state" "$action" "$package" "$started" "$(date +%s)" "$code"
+	return "$code"
+}
+
+# Installs every added package again. bootstrap.sh runs this on each Server Update, so an added
+# package stays installed and picks up any change to how it is installed.
+reinstall() {
+	[[ -f "$ADDED_FILE" ]] || return 0
+	local package
+	while read -r package; do
+		[[ -n "$package" ]] || continue
+		check_package "$package"
+		# A package that fails (say its repo is down) doesn't stop the rest of the Server Update.
+		add_package "$package" </dev/null || echo "Warning: $package couldn't be installed again." >&2
+	done <"$ADDED_FILE"
+}
+
+# A server update reinstalls this very file, so it runs from a function that bash has read in full.
+main() {
+	require_root
+	case "${1:-}" in
+	add | remove) [[ $# -eq 2 ]] || die "$USAGE" 64; start "$1" "$2" ;;
+	reinstall) [[ $# -eq 1 ]] || die "$USAGE" 64; reinstall ;;
+	--run) [[ $# -eq 3 && "$2" =~ ^(add|remove)$ ]] || die "$USAGE" 64; run "$2" "$3" ;;
+	*) die "$USAGE" 64 ;;
+	esac
+}
+main "$@"; exit $?

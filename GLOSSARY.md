@@ -36,6 +36,10 @@ _Avoid_: Admin, dashboard, control panel, infra site
 An optional AWS-backed capability attached to a Site: Queue, Scheduler, Storage, CDN or Email.
 _Avoid_: Add-on, resource, integration
 
+**Server Package**:
+Optional software, such as Node.js or FFmpeg, installed once on the Shared Server from the Console's Packages page so that every Site can run it. None is installed until it is added. Unlike a Service, it belongs to the server, not to one Site.
+_Avoid_: Add-on, extension, dependency
+
 ### Shipping code
 
 **Build**:

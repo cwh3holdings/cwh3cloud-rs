@@ -34,6 +34,9 @@ start() {
 	if systemctl is-active --quiet "$UNIT"; then
 		die "An update is already running." 75
 	fi
+	if systemctl is-active --quiet cwh3-server-packages.service; then
+		die "A package is being added or removed. Update the server once it has finished." 75
+	fi
 	if systemctl is-active --quiet cwh3-ubuntu-update.service; then
 		die "Ubuntu's updates are installing. Update the server once they have finished." 75
 	fi
