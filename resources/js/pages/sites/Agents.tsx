@@ -25,14 +25,14 @@ type Token = { id: number; name: string; last_used_at: string | null; created_at
 type App = { id: number; name: string; approved_at: string; last_used_at: string | null };
 
 type Props = {
-    site: { name: string };
+    site: { name: string; repository: string };
     tokens: Token[];
     apps: App[];
     new_token: string | null;
     mcp_url: string;
+    token_variable: string;
+    mcp_json: string;
 };
-
-const TOKEN_PLACEHOLDER = '<token>';
 
 function Revoke({ site, token }: { site: Props['site']; token: Token }) {
     return (
@@ -94,9 +94,54 @@ function RevokeApp({ site, app }: { site: Props['site']; app: App }) {
     );
 }
 
-export default function Agents({ site, tokens, apps, new_token, mcp_url }: Props) {
+function ConnectSteps({
+    site,
+    token,
+    tokenVariable,
+    mcpJson,
+}: {
+    site: Props['site'];
+    token: string;
+    tokenVariable: string;
+    mcpJson: string;
+}) {
+    return (
+        <div className="space-y-4">
+            <div className="space-y-2">
+                <Heading>1. In the Site&apos;s repo: add .mcp.json</Heading>
+                <Text>
+                    Save this as <span className="font-mono text-xs">.mcp.json</span> in the root of{' '}
+                    <span className="font-mono text-xs">{site.repository}</span> and commit it. It has no secret in it:
+                    it reads the token from <span className="font-mono text-xs">{tokenVariable}</span>.
+                </Text>
+                <CopyBlock text={mcpJson} />
+            </div>
+            <div className="space-y-2">
+                <Heading>2. On your computer: give Claude Code the token</Heading>
+                <Text>
+                    Run this in your WSL terminal (the prompt ends in $), then open a new terminal and start Claude Code
+                    in the Site&apos;s repo from it:
+                </Text>
+                <CopyBlock text={`echo 'export ${tokenVariable}=${token}' >> ~/.bashrc`} />
+            </div>
+            <div className="space-y-2">
+                <Heading>3. For Claude Code on the web (optional)</Heading>
+                <Text>
+                    Add an environment variable called <span className="font-mono text-xs">{tokenVariable}</span>, with
+                    the token as its value, in the settings of the cloud environment the Site&apos;s sessions use. New
+                    sessions pick it up.
+                </Text>
+            </div>
+            <Text>
+                To check it works, type <span className="font-mono text-xs">/mcp</span> in Claude Code: cwh3-cloud
+                should show as connected.
+            </Text>
+        </div>
+    );
+}
+
+export default function Agents({ site, tokens, apps, new_token, mcp_url, token_variable, mcp_json }: Props) {
     const form = useForm({ name: '' });
-    const command = `claude mcp add --transport http cwh3-cloud ${mcp_url} --header "Authorization: Bearer ${new_token ?? TOKEN_PLACEHOLDER}"`;
 
     return (
         <AppLayout
@@ -112,8 +157,13 @@ export default function Agents({ site, tokens, apps, new_token, mcp_url }: Props
         >
             {new_token && (
                 <Callout variant="warning" icon={<KeyRound />} heading="Copy the new token now. It isn't shown again.">
-                    <div className="mt-2">
+                    <div className="mt-2 space-y-4">
+                        <Text>
+                            The Console keeps only a fingerprint of it. Anyone with it can read this Site&apos;s logs,
+                            so keep it out of the repo.
+                        </Text>
                         <CopyBlock text={new_token} />
+                        <ConnectSteps site={site} token={new_token} tokenVariable={token_variable} mcpJson={mcp_json} />
                     </div>
                 </Callout>
             )}
@@ -197,10 +247,14 @@ export default function Agents({ site, tokens, apps, new_token, mcp_url }: Props
             <section className="space-y-3">
                 <SectionHeader title="Connect Claude Code" />
                 <Text>
-                    Run this in the Site&apos;s repository
-                    {new_token ? '' : `, with a token in place of ${TOKEN_PLACEHOLDER}`}:
+                    Make a token above for each computer or cloud environment, so one can be revoked without stopping
+                    the others. The new token is shown once, with these steps filled in.
                 </Text>
-                <CopyBlock text={command} />
+                <Text>
+                    The Site&apos;s repo needs this <span className="font-mono text-xs">.mcp.json</span> in its root. It
+                    reads the token from <span className="font-mono text-xs">{token_variable}</span>:
+                </Text>
+                <CopyBlock text={mcp_json} />
                 <Text>
                     Other agents connect to <span className="font-mono text-xs">{mcp_url}</span> over HTTP with the
                     token in an <span className="font-mono text-xs">Authorization: Bearer</span> header.

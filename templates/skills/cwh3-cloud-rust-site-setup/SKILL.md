@@ -34,6 +34,44 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 2. In the Console, create the Site with the repo and its main Domain. Point the Domain's DNS at the Shared Server.
 3. Install the Console's GitHub App on the repo, then press Deploy, or turn on auto-deploy so each push to the Site's branch deploys once its Build is published.
 
+## Reading the Site's state (the CWH3 Cloud MCP server)
+
+The Console has a read-only MCP server at `/mcp` on the Console's own address (the Site's Agent access page shows the exact address). With an **Agent Token** for the Site, you can ask it about the Site you are working on, instead of asking the Console's owner to look things up:
+
+- `get-site`: the Site's Domains, repo and branch, its live Release and commit, whether auto-deploy is on, and whether it answers `/up` on the server and over HTTPS on each Domain.
+- `list-deployments` and `get-deployment`: recent Deployments and Reverts, and the full output of one, such as why it failed.
+- `read-logs`: the newest entries the Site's web process, queue worker and scheduler wrote.
+- `get-requests`: what the web server answered over the last hour or day, per Domain: 2xx to 5xx counts, the failing paths and the slowest paths. It catches broken app calls that never reach the Site's own log.
+- `list-failed-jobs`: the newest failed queue jobs, with each job's name and the start of its error.
+- `get-migrations`: which migrations have run on the live database, and which are pending.
+- `list-env-names`: the names of the settings in the Site's `.env` (never the values), to check one a feature needs is set.
+- `get-database-schema`: the tables in the Site's database with their columns and foreign keys (never rows).
+- `get-server-status`: whether the Shared Server is healthy: its services, memory, disk and load.
+
+It can't change anything, and it only ever answers about the one Site its token belongs to. To connect:
+
+1. **Add `.mcp.json`** to the repo root and commit it. It holds no secret: the token comes from an environment variable named after the Site, `CWH3_CLOUD_<SITE NAME IN CAPITALS>_TOKEN` (for the Site `demo`, `CWH3_CLOUD_DEMO_TOKEN`). Use the Console's address in `url`:
+
+   ```json
+   {
+       "mcpServers": {
+           "cwh3-cloud": {
+               "type": "http",
+               "url": "https://console.example.com/mcp",
+               "headers": {
+                   "Authorization": "Bearer ${CWH3_CLOUD_DEMO_TOKEN}"
+               }
+           }
+       }
+   }
+   ```
+
+2. **The Console's owner makes the token** on the Site's Agent access page in the Console, under New token. The page shows the token once, with the exact `.mcp.json` and the command for their computer. Never ask for the token in the chat, and never commit it.
+3. **They give it to Claude Code**: on their computer, the Agent access page's one-line command adds it to `~/.bashrc`, and Claude Code started from a new terminal picks it up. For Claude Code on the web, they add the same variable in the cloud environment's settings, and new sessions pick it up.
+4. `/mcp` in Claude Code shows `cwh3-cloud` as connected once it works. A 401 means the variable isn't set in the shell Claude Code started from, or the token was revoked.
+
+Without a token, carry on without the server and ask the Console's owner for what you need.
+
 ## When a Deployment fails
 
 Open the Deployment's output on the Site's page, then check in this order:

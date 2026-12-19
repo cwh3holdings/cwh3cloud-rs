@@ -15,6 +15,9 @@ pub async fn show(site: Site, session: Session) -> laravel::Result<Page> {
         .await?;
     let new_token: Option<String> = session.get("new_agent_token");
     let apps = approved_apps().await?;
+    let mcp_url = format!("{}/mcp", laravel::config().app.url.trim_end_matches('/'));
+    let token_variable = token_variable(&site);
+    let mcp_json = mcp_json(&mcp_url, &token_variable);
 
     Ok(inertia::render(
         "sites/Agents",
@@ -22,10 +25,39 @@ pub async fn show(site: Site, session: Session) -> laravel::Result<Page> {
             tokens,
             new_token,
             apps,
-            mcp_url => format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')),
+            mcp_url,
+            token_variable,
+            mcp_json,
             site,
         },
     ))
+}
+
+/// The environment variable the Site's `.mcp.json` reads its token from. It is named after the
+/// Site, so one computer can hold a token for each Site. Site names are lowercase letters, digits
+/// and underscores, so the name is always a valid variable name.
+pub fn token_variable(site: &Site) -> String {
+    format!("CWH3_CLOUD_{}_TOKEN", site.name.to_ascii_uppercase())
+}
+
+/// The `.mcp.json` for the Site's repo. It holds no secret, only the name of the variable the
+/// token is read from, so it can be committed.
+pub fn mcp_json(mcp_url: &str, token_variable: &str) -> String {
+    let config = json!({
+        "mcpServers": {
+            "cwh3-cloud": {
+                "type": "http",
+                "url": mcp_url,
+                "headers": { "Authorization": format!("Bearer ${{{token_variable}}}") },
+            },
+        },
+    });
+    let mut out = Vec::new();
+    let mut serializer =
+        serde_json::Serializer::with_formatter(&mut out, serde_json::ser::PrettyFormatter::with_indent(b"    "));
+    serde::Serialize::serialize(&config, &mut serializer).expect("a JSON value always serializes");
+
+    format!("{}\n", String::from_utf8(out).expect("JSON is UTF-8"))
 }
 
 #[laravel::input]
@@ -111,4 +143,21 @@ pub async fn destroy_app(site: Site, session: Session, Params(params): Params<Ap
     session.flash("status", format!("Revoked {name}'s access to every Site."));
 
     Ok(redirect!(show, &site))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mcp_json_reads_the_token_from_the_variable_and_holds_no_secret() {
+        let json = mcp_json("https://console.example.com/mcp", "CWH3_CLOUD_DEMO_TOKEN");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let server = &parsed["mcpServers"]["cwh3-cloud"];
+
+        assert_eq!(server["type"], "http");
+        assert_eq!(server["url"], "https://console.example.com/mcp");
+        assert_eq!(server["headers"]["Authorization"], "Bearer ${CWH3_CLOUD_DEMO_TOKEN}");
+        assert!(json.ends_with("}\n"));
+    }
 }
