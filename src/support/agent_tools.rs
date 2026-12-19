@@ -10,9 +10,10 @@ use laravel::task;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::models::{Deployment, Site};
+use crate::models::{Deployment, SetupStatus, Site};
 use crate::support::{
-    caddy, domain_check, shared_server, site_access_log, site_database, site_environment, site_inspect, site_logs,
+    background, caddy, domain_check, shared_server, site_access_log, site_database, site_environment, site_inspect,
+    site_logs,
 };
 
 /// What the server tells an agent when it connects.
@@ -20,7 +21,8 @@ pub const INSTRUCTIONS: &str = "CWH3 Cloud hosts this Site: a Laravel Rust app o
 server (Postgres 16, Caddy), managed from the CWH3 Cloud Console. This server answers questions \
 about this one Site only, and only reads: it can't change, deploy or set up anything.
 
-- get-site: the Site's Domains, GitHub repository and branch, its live Release, and whether it answers.
+- get-site: the Site's Domains, GitHub repository and branch, its live Release, whether it answers, \
+and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up.
 - list-deployments and get-deployment: recent Deployments, and the full output of one, such as why it failed.
 - read-logs: the newest entries the Site's web process, queue worker and scheduler wrote.
 - get-requests: what the web server answered over the last hour or day, per Domain: 4xx and 5xx \
@@ -29,7 +31,9 @@ counts, failing paths and the slowest paths.
 - get-migrations: which migrations have run on the live database, and which are pending.
 - list-env-names: the names (never the values) of the settings in the Site's .env.
 - get-database-schema: the tables and columns in the Site's database (never its rows).
-- get-server-status: whether the shared server the Site runs on is healthy.
+- list-backups: the Site's database Backups, newest first.
+- get-server-status: the Site's queue (whether its worker runs, jobs waiting and failed) and whether \
+the shared server it runs on is healthy.
 
 To change anything, such as deploying or editing the .env, ask the person you work for to do it \
 from the Site's page in the Console (the console_url in get-site).";
@@ -41,10 +45,11 @@ every Site: this server only reads, and can't change, deploy or set up anything.
 
 - list-sites: every Site with its main Domain, live Release, last Deployment and whether it answers.
 - get-certificates: every Domain with the certificate Caddy serves for it and the last error Caddy logged.
-- get-server-status: whether the shared server is healthy: its services, memory, disk and load.
-- get-site, list-deployments, get-deployment, read-logs, get-requests, list-failed-jobs, \
-get-migrations, list-env-names (names only, never values) and get-database-schema (tables only, \
-never rows) each take the Site's name, from list-sites.
+- get-server-status: whether the shared server is healthy: its services, memory, disk and load. \
+Give a Site's name to also get its queue: whether its worker runs, jobs waiting and failed.
+- get-site (with its Services), list-deployments, get-deployment, read-logs, get-requests, \
+list-failed-jobs, get-migrations, list-env-names (names only, never values), get-database-schema \
+(tables only, never rows) and list-backups each take the Site's name, from list-sites.
 
 To change anything, such as deploying or editing a .env, ask the person you work for to do it \
 from the Console.";
@@ -67,9 +72,12 @@ const MAX_OUTPUT_CHARS: usize = 20_000;
 pub fn definitions(server_wide: bool) -> Vec<Value> {
     let tool = |name: &str, title: &str, description: &str, mut properties: Value, required: &[&str]| {
         let mut required: Vec<&str> = required.to_vec();
-        if server_wide && name != "get-server-status" {
+        if server_wide {
             properties["site"] = json!({ "type": "string", "description": "The Site's name, from list-sites." });
-            required.insert(0, "site");
+            // The shared server's health needs no Site; naming one adds its queue.
+            if name != "get-server-status" {
+                required.insert(0, "site");
+            }
         }
         json!({
             "name": name,
@@ -89,7 +97,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), and its page in the Console.",
+            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains.",
             json!({}),
             &[],
         ),
@@ -150,9 +158,16 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
             &[],
         ),
         tool(
+            "list-backups",
+            "List the Backups",
+            "The Site's database Backups, newest first: when each was taken (UTC), its size, whether it is in S3 or still on the server, and whether a Restore took it of the database as it was just before. One is taken every night; in S3 each is kept for 30 days, and until the backups bucket is set up the newest 7 stay on the server. The owner takes and restores Backups on the Site's Backups page in the Console; this tool can't.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "get-server-status",
             "Get the server's status",
-            "Whether the shared server the Site runs on is healthy: its services, memory, disk and load.",
+            "The Site's queue (whether it is on, the worker's state, QUEUE_CONNECTION in its .env, jobs waiting and failed), and whether the shared server it runs on is healthy: its services, memory, disk and load.",
             json!({}),
             &[],
         ),
@@ -198,7 +213,9 @@ pub async fn call(scope: &Scope, name: &str, arguments: &Value) -> laravel::Resu
         Scope::Server => match name {
             "list-sites" => Ok(Ok(json!({ "sites": list_sites().await? }))),
             "get-certificates" => Ok(Ok(certificates().await?)),
-            "get-server-status" => Ok(Ok(json!({ "server": shared_server::health().await }))),
+            "get-server-status" if arguments.get("site").is_none_or(Value::is_null) => {
+                Ok(Ok(json!({ "server": shared_server::health().await })))
+            }
             _ => {
                 let Some(site_name) = arguments.get("site").and_then(Value::as_str) else {
                     return Ok(Err("Give the Site's name, from list-sites.".to_owned()));
@@ -217,7 +234,7 @@ pub async fn call(scope: &Scope, name: &str, arguments: &Value) -> laravel::Resu
 /// Runs a tool about one Site.
 async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::Result<Result<Value, String>> {
     Ok(match name {
-        "get-site" => Ok(get_site(site).await),
+        "get-site" => Ok(get_site(site).await?),
         "list-deployments" => {
             let limit = number(arguments, "limit", 10, 50)?;
             Ok(json!({ "deployments": deployments(site, limit).await? }))
@@ -246,7 +263,11 @@ async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::R
         "get-migrations" => migrations(site).await?,
         "list-env-names" => env_names(site).await?,
         "get-database-schema" => database_schema(site).await?,
-        "get-server-status" => Ok(json!({ "server": shared_server::health().await })),
+        "list-backups" => backups(site).await?,
+        "get-server-status" => Ok(json!({
+            "site": { "queue": site_queue(site).await? },
+            "server": shared_server::health().await,
+        })),
         _ => Err(format!("There is no tool named {name}.")),
     })
 }
@@ -306,11 +327,12 @@ fn number(arguments: &Value, key: &str, default: u64, max: u64) -> laravel::Resu
         .clamp(1, max))
 }
 
-async fn get_site(site: &Site) -> Value {
+async fn get_site(site: &Site) -> laravel::Result<Value> {
     let response_ms = shared_server::site_response_ms(site.port).await;
     let over_https = domain_check::check(site.served_domains()).await;
+    let services = services(site).await?;
 
-    json!({
+    Ok(json!({
         "name": site.name,
         "domains": site.all_domains().collect::<Vec<_>>(),
         "main_domain": site.domain,
@@ -326,7 +348,119 @@ async fn get_site(site: &Site) -> Value {
         "response_ms": response_ms,
         "domains_over_https": over_https,
         "console_url": format!("{}/sites/{}", laravel::config().app.url.trim_end_matches('/'), site.name),
+        "services": services,
+    }))
+}
+
+/// Which optional Services the Site has, as PHP's get-site gives them. The queue worker and the
+/// scheduler are switched on the Shared Server, so their state is read from it.
+async fn services(site: &Site) -> laravel::Result<Value> {
+    let (queue, scheduler) = if site.is_console() {
+        (
+            "the Console has its own queue worker".to_owned(),
+            "the Console schedules nothing".to_owned(),
+        )
+    } else {
+        (
+            on_or_off(background::queue(site).await?.map(|queue| queue.enabled)),
+            on_or_off(background::schedule(site).await?.map(|schedule| schedule.enabled)),
+        )
+    };
+
+    Ok(json!({
+        "queue": {
+            "state": queue,
+            "note": "A database queue (QUEUE_CONNECTION=database). When on, a worker runs app queue:work as the Site.",
+        },
+        "scheduler": {
+            "state": scheduler,
+            "note": "When on, the server runs app schedule:run as the Site at the start of every minute.",
+        },
+        "storage": {
+            "state": setup_state(site.storage_status),
+            "bucket": site.storage_bucket,
+            "note": "A private S3 bucket of its own; files under public/ can be served by the CDN.",
+        },
+        "cdn": {
+            "state": setup_state(site.cdn_status),
+            "domain": site.cdn_domain,
+            "note": "CloudFront in front of the public/ folder of the Site's bucket. Needs Storage first.",
+        },
+        "email": {
+            "state": setup_state(site.email_status),
+            "default_from_domain": site.email_domains.0.first(),
+            "from_domains": site.email_domains.0,
+            "note": "Sends through Amazon SES from the domains listed.",
+        },
+    }))
+}
+
+/// A switch read from the Shared Server, in words an agent reads easily.
+fn on_or_off(enabled: Option<bool>) -> String {
+    match enabled {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "the server couldn't say just now",
+    }
+    .to_owned()
+}
+
+/// How far a Service's setup has got, in words an agent reads easily.
+fn setup_state(status: Option<SetupStatus>) -> &'static str {
+    match status {
+        None => "not set up",
+        Some(SetupStatus::Succeeded) => "set up",
+        Some(SetupStatus::Failed) => "setup failed",
+        Some(SetupStatus::Queued | SetupStatus::Running) => "setting up",
+    }
+}
+
+/// The Site's queue, as PHP's get-server-status gives it. `None` for the Console, as in PHP.
+async fn site_queue(site: &Site) -> laravel::Result<Value> {
+    if site.is_console() {
+        return Ok(Value::Null);
+    }
+
+    Ok(match background::queue(site).await? {
+        Some(queue) => json!({
+            "on": queue.enabled,
+            "worker": queue.worker,
+            "queue_connection_in_env": queue.connection,
+            "jobs_waiting": queue.waiting,
+            "jobs_failed": queue.failed,
+        }),
+        None => json!({ "error": "The server couldn't report the queue just now." }),
     })
+}
+
+async fn backups(site: &Site) -> laravel::Result<Result<Value, String>> {
+    if site.is_console() {
+        return Ok(Err("The Console's Backups aren't shown.".to_owned()));
+    }
+    let result = Process::new(["sudo", "-n", site_database::SCRIPT, &site.name, "backups"])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+    if result.failed() {
+        return Ok(Err(
+            "The server couldn't list the Site's Backups. Try again in a moment.".to_owned(),
+        ));
+    }
+
+    let backups: Vec<Value> = site_database::backups(&result.output())
+        .iter()
+        .map(|backup| {
+            json!({
+                "name": backup.name,
+                "taken_at": backup.taken_at,
+                "bytes": backup.size,
+                "before_restore": backup.before_restore,
+                "in_s3": backup.in_s3,
+            })
+        })
+        .collect();
+
+    Ok(Ok(json!({ "backups": backups })))
 }
 
 async fn deployments(site: &Site, limit: u64) -> laravel::Result<Vec<Value>> {
@@ -576,6 +710,34 @@ mod tests {
         let site_tools = definitions(false);
         let logs = site_tools.iter().find(|tool| tool["name"] == "read-logs").unwrap();
         assert!(logs["inputSchema"]["properties"].get("site").is_none());
+    }
+
+    #[test]
+    fn backups_are_listed_for_both_kinds_of_caller() {
+        assert!(exists("list-backups", false));
+        assert!(exists("list-backups", true));
+        let tools = definitions(true);
+        let backups = tools.iter().find(|tool| tool["name"] == "list-backups").unwrap();
+        assert_eq!(backups["inputSchema"]["required"], json!(["site"]));
+    }
+
+    #[test]
+    fn a_server_wide_caller_may_name_a_site_for_its_queue() {
+        let tools = definitions(true);
+        let status = tools.iter().find(|tool| tool["name"] == "get-server-status").unwrap();
+        assert!(status["inputSchema"]["properties"].get("site").is_some());
+        assert_eq!(status["inputSchema"]["required"], json!([]));
+    }
+
+    #[test]
+    fn services_read_in_plain_words() {
+        assert_eq!(setup_state(None), "not set up");
+        assert_eq!(setup_state(Some(SetupStatus::Succeeded)), "set up");
+        assert_eq!(setup_state(Some(SetupStatus::Failed)), "setup failed");
+        assert_eq!(setup_state(Some(SetupStatus::Running)), "setting up");
+        assert_eq!(on_or_off(Some(true)), "on");
+        assert_eq!(on_or_off(Some(false)), "off");
+        assert_eq!(on_or_off(None), "the server couldn't say just now");
     }
 
     #[test]
