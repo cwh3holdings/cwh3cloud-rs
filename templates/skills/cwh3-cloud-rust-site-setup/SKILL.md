@@ -1,6 +1,6 @@
 ---
 name: cwh3-cloud-rust-site-setup
-description: Prepares a Laravel Rust app so CWH3 Cloud can deploy and run it as a Site, or finds why a Site's Deployment failed. Use when starting a Site repo, getting one ready for its first Deployment, or fixing a Deployment that didn't go live.
+description: Prepares a Laravel Rust app so CWH3 Cloud can deploy and run it as a Site, or finds why a Site's Deployment failed. Use when starting a Site repo, getting one ready for its first Deployment, using its Domains, .env, Storage, Email, CDN, Commands page or backups, or fixing a Deployment that didn't go live.
 ---
 
 # Setting up a Laravel Rust app as a CWH3 Cloud Site
@@ -27,6 +27,153 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 - Logs go to the journal. Read them on the Site's Logs page in the Console.
 - Postgres 16 runs on the same server, one database and role per Site. Use `DATABASE_URL`; don't hard-code connection details.
 - Optional Services: a database-backed queue (a new Site's `.env` already has `QUEUE_CONNECTION=database`; the worker starts only when a job is due) and a scheduler that runs `./app schedule:run` every minute. Turn them on from the Site's pages in the Console.
+
+## The Site's `.env`
+
+The Console writes the `.env` once, when the Site is created, and it lives only on the server (`shared/.env`, linked into every Release):
+
+```
+APP_NAME=<site name>
+APP_ENV=production
+APP_DEBUG=false
+APP_KEY=base64:<generated>
+APP_URL=https://<main Domain>
+SERVER_HOST=127.0.0.1
+SERVER_PORT=<the Site's port>
+LOG_CHANNEL=stderr
+LOG_LEVEL=info
+DB_CONNECTION=postgres
+DATABASE_URL=postgres://<site>@%2Fvar%2Frun%2Fpostgresql/<site>
+SESSION_DRIVER=database
+CACHE_STORE=database
+QUEUE_CONNECTION=database
+MAIL_MAILER=log
+```
+
+The database is reached over the Unix socket with no password, so keep using `DATABASE_URL` as it is.
+
+**Changing it later.** Carl edits the `.env` on the Site's **Environment** page in the Console, which asks for his password again first. When he saves:
+
+- The Console refuses a file the Site couldn't read, and refuses to save over a change made on the server since he opened the page.
+- Changing `APP_KEY`, `DB_CONNECTION`, `DATABASE_URL`, `SERVER_HOST` or `SERVER_PORT` needs a second confirmation (**Save anyway**), because the Site breaks or signs everyone out without the values the Console set.
+- The file it replaces is kept (the last 10), and the page can put an earlier one back.
+- A running Site is restarted at once so it reads the new values, and the Console waits for `/up` to answer. The queue worker is restarted too if it is running. No Deployment is needed. A Site that isn't running yet reads the new `.env` when its first Deployment starts it.
+
+Setting up Storage, Email or the CDN, and making another Domain the main one, change the `.env` the same way and restart the Site the same way.
+
+**In the repo:** keep extra variables to a minimum and give each one a working default, so the Site starts without it. List every variable the app needs in the repo's README, with what it is for and an example value (never a real secret), so Carl knows what to add on the Environment page.
+
+## Domains, redirects and `APP_URL`
+
+- **The main Domain** is the one given when the Site is created. `APP_URL` is `https://<main Domain>`.
+- **More Domains:** on the Site's **Domains** page, **Add Domain** either serves the Site too or redirects to the main Domain. A redirect is permanent and keeps the path. A Site has at most 10 Domains, and a Domain belongs to one Site only.
+- **DNS:** when a Domain's zone is in Route 53 in the Console's AWS account, the Console adds its A record pointing at the Shared Server. Anywhere else, point the Domain at the Shared Server by hand. Caddy gets each Domain's HTTPS certificate once its DNS points at the server.
+- **Make main:** the Domains page can make another of the Site's Domains the main one, once that Domain already answers over HTTPS. The old main Domain keeps serving the Site until it is removed, and redirect Domains then go to the new main Domain. `APP_URL` moves to the new Domain if it still named the old one; an `APP_URL` someone changed by hand is left alone. The setup log counts any other `.env` lines that still name the old Domain but doesn't change them. If Email is set up, its default From address stays on the old domain until Email is set up again on its page.
+- **Remove** stops an extra Domain answering for the Site. The main Domain can't be removed.
+
+What the app sees behind Caddy:
+
+- Caddy ends HTTPS and sends each request to `127.0.0.1:<SERVER_PORT>`. The `Host` header is the Domain the visitor asked for. Caddy sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` itself, ignoring any the visitor sent. Requests to a redirect Domain never reach the app.
+- **Trust Caddy as a proxy.** In `src/app.rs`, add `middleware.trust_proxies(["127.0.0.1", "::1"]);` inside `.with_middleware(...)`, as the Console does. Without it, `request.ip()` is always `127.0.0.1`, rate limits by IP count every visitor as one, and the URLs the app builds start with `http://`.
+- **Trusted hosts.** With `APP_ENV=production`, Laravel Rust answers only the host in `APP_URL` and its subdomains, and answers `400 Bad Request` to any other host. If the Site serves a Domain outside that (another brand's domain, or `example.com` when `APP_URL` is `https://www.example.com`), list every served host with `middleware.trust_hosts([...])` in `src/app.rs`, including `APP_URL`'s own host, because the list replaces the default.
+- Caddy compresses responses and adds `Strict-Transport-Security`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin` to every response.
+
+## Files (the Storage Service)
+
+Files written to `storage/` stay on the Shared Server's disk: they survive Deployments, but nothing backs them up. Anything that matters, such as user uploads, goes in the Site's own S3 bucket. Carl sets that up with **Set up storage** on the Site's **Storage** page in the Console.
+
+What the Console sets up:
+
+- A private bucket in us-east-1 named `cwh3cloud-<site name, with - for _>-<AWS account ID>`. Public access is blocked, so nothing in it can be made public.
+- A CORS rule that lets web pages on the Site's served Domains (HTTPS only) send `GET`, `HEAD`, `PUT` and `POST` to the bucket and read the `ETag` header. It follows the Site's Domains when they change. Phone apps don't need CORS.
+- A rule that clears out uploads that were started but never finished, after a day.
+- The Site's own AWS key, which can list the bucket and read, write and delete its files, and nothing else.
+- These lines in the Site's `.env`, after which the Site is restarted (no Deployment needed):
+
+```
+FILESYSTEM_DISK=s3
+AWS_BUCKET=cwh3cloud-<site>-<account ID>
+AWS_ACCESS_KEY_ID=<the Site's own key>
+AWS_SECRET_ACCESS_KEY=<the Site's own key>
+AWS_DEFAULT_REGION=us-east-1
+AWS_USE_PATH_STYLE_ENDPOINT=false
+```
+
+A Site has one AWS key for Storage and Email together. Every run of the Storage or Email setup (**Run again**, or **Try again** after a failure) makes a new key and deletes the old one at once, so never copy the key anywhere else. Don't set `AWS_ENDPOINT` on the server, nor `AWS_URL` by hand: the CDN setup writes `AWS_URL`. A Site named `backups` can't have Storage, because that name would give it the database backups' bucket.
+
+What the app needs:
+
+- The `s3` feature of `laravel-rust` (`laravel-rust = { version = "=0.x.y", features = ["database-postgres", "s3"] }`). It reads the variables above.
+- Use the top-level functions in `laravel::storage` (`storage::put`, `storage::get`, `storage::temporary_url`, …) without naming a disk. They use `FILESYSTEM_DISK`, so the same code uses the local disk in development and the bucket on the server.
+
+Every file is private:
+
+- Show a file with `storage::temporary_url(&path, 30.minutes())`, and keep the path, not the link, in the database. Make a fresh link each time a page or API response needs one. Without the CDN, `storage::url` gives a plain S3 link that only answers "Access Denied".
+- Keep each user's files apart in the app, because S3 only knows the Site. Store every file under a path the app chooses, such as `users/{id}/...`, never one the browser or phone app sends. Record the owner in the database and check it with a policy before making any temporary link, for reading or uploading. A link works for anyone who has it until it expires, so keep expiry times short.
+
+Send big files (video, for example) straight from the browser or phone app to S3, not through the Site, which has 192 MB of memory:
+
+1. The app checks the user may upload, picks the path, and returns `storage::temporary_upload_url(&path, 15.minutes())`. It holds the `url`, the `method` (always `PUT`) and the `headers` the client must send unchanged.
+2. The browser or phone app sends the file to that URL with those headers.
+3. The app is told the upload finished, checks `storage::exists(&path)` (and `storage::size(&path)` against any limit), then records it in the database.
+
+S3 charges by what is stored and downloaded, with no monthly fee. Tell Carl roughly how much the app will store, because video adds up quickly. Don't do heavy processing such as video transcoding on the Shared Server; ask Carl first if the app needs it.
+
+**Locally and in tests:** keep `FILESYSTEM_DISK=local` (the default) and leave the `AWS_` variables out. The local disk makes temporary links and temporary upload links too, so the same code works and nothing touches the real bucket. Never use the Site's bucket or key from a laptop. In tests, call `storage::fake("local")` (or the disk the code uses) and check files with its `assert_exists`.
+
+## Public files on a CDN (the CDN Service)
+
+For files anyone may load quickly (images, downloads), Carl sets up the CDN on the Site's **CDN** page once Storage is set up. It serves the bucket's `public/` folder from Amazon CloudFront on a domain of the Site's own, `cdn.<main Domain without www.>` unless Carl picks another. The bucket stays private: only that CloudFront distribution may read it, and only `public/`.
+
+- The setup gets a free HTTPS certificate for the CDN domain and points the domain at CloudFront. In Route 53 the Console adds both records; for a domain elsewhere it shows the records to add by hand, and pressing **Try again** carries on once they are in.
+- It writes `AWS_URL=https://<cdn domain>` into the Site's `.env` and restarts the Site.
+- Save public files under `public/` with the normal writes, and link to them with `storage::url("public/...")`, which then gives `https://<cdn domain>/public/...`. Temporary links still go to S3.
+- Everything outside `public/` stays private, so never put a user's private files there.
+- CloudFront keeps each file for a day unless its `Cache-Control` says otherwise. Give a changed file a new name (such as a hash in the name) rather than replacing it. If files must be replaced under the same name, Carl can press **Clear CDN cache** on the CDN page; the app itself can't clear it.
+- Responses carry `Access-Control-Allow-Origin: *`, so pages on any website may load the files. Only `GET` and `HEAD` work through the CDN; uploads still use temporary upload links.
+- CloudFront charges by use, with no monthly fee. Tell Carl roughly how much the app will serve.
+- Locally, leave `AWS_URL` unset. The default local disk has no public links, so `storage::url` returns an error there; use temporary links in development, or a disk marked `.public()` (see `filesystem.md` in the `laravel-rust` docs).
+
+## Email (the Email Service)
+
+Email is only written to the log (`MAIL_MAILER=log`) until Carl presses **Set up email** on the Site's **Email** page. That adds each of the Site's sending domains to Amazon SES with DKIM, adds the DKIM records in Route 53 (or shows them to add by hand for a domain elsewhere), lets the Site's AWS key send from those domains only, and writes:
+
+```
+MAIL_MAILER=ses
+MAIL_FROM_ADDRESS=noreply@<the main Domain's sending domain>
+MAIL_FROM_DOMAINS=<every sending domain, comma-separated, the main one first>
+AWS_ACCESS_KEY_ID=<the Site's own key>
+AWS_SECRET_ACCESS_KEY=<the Site's own key>
+AWS_DEFAULT_REGION=us-east-1
+```
+
+then restarts the Site. A Domain's sending domain is the Route 53 zone it is in, or otherwise the Domain without `www.` or `api.`. So `api.example.com` and `www.example.com` both send from `example.com`, and a Site serving two brands gets both brands' domains. When a Domain is added later, Carl presses **Run again** on the Email page to add its sending domain.
+
+What the app needs:
+
+- The `ses` feature of `laravel-rust`. It reads `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+- Send from an address at one of the `MAIL_FROM_DOMAINS`; SES refuses any other. `MAIL_FROM_ADDRESS` is the default sender. To send from another of the Site's domains, set `.from(...)` on the `Message`, and read the allowed domains from `MAIL_FROM_DOMAINS` (Laravel Rust doesn't read that variable itself) to check the address first.
+- While the AWS account is in the SES sandbox, email only reaches addresses verified in SES. The Email page says when that applies.
+
+**Locally and in tests:** keep `MAIL_MAILER=log` so email is written to the log instead of sent, and use `mail::fake()` in tests.
+
+## Running a command (the Commands page)
+
+The Site's **Commands** page runs one of the Site's console commands on the server, so nobody has to log in for jobs like creating the first user. **Show the available commands** lists what the Site's `list` prints, including the app's own `#[command]` commands.
+
+- It runs `./app <command> <arguments>` in the live Release, as the Site's own Linux user, with the same `.env`. The line is split into arguments the way a shell would, with quotes, but no shell runs it.
+- Any command the Site's binary has can run, except `serve`. The line has to start with a command's name, such as `migrate:status` or `users:create`.
+- The command gets no input, so it can't ask questions: give it everything as arguments or options. Laravel Rust then runs in non-interactive mode, where every prompt needs a `.default(..)` or the command fails.
+- It is stopped after 10 minutes. The page keeps the last 64 KB of each command's output and shows the last 20 commands.
+- The Site needs a live Deployment first.
+
+## Database backups and restores
+
+- **What is backed up:** only the Site's Postgres database. Every night at about 03:00 UTC the server takes a dump of every Site's database (and the Console's).
+- **Where it is kept:** bootstrap sets up a backups bucket in S3. Each dump is copied there and removed from the server. The bucket deletes each backup after 30 days, and the server's backup key can add and read backups but never delete or replace one. Until that bucket is set up, or when a copy fails, the newest 7 dumps of each database stay on the server.
+- **Not backed up:** files under `storage/`, logs and anything else on the server's disk. Keep anything that matters in the database or in the Site's S3 bucket (the Storage Service).
+- **Restoring:** Carl does it from the Site's **Backups** page in the Console, which also has **Back up now**. A restore first backs up the database as it is (a backup ending in `-before-restore`), so restoring that one undoes it. It loads the chosen backup into a second database while the Site keeps using the first, then swaps them and closes the Site's open connections, so the Site never sees half of each. Rows and tables made since that backup are gone. It won't run while the Site is deploying.
+- A restore changes only the database, not the live Release, and a Revert changes only the Release, not the database. Write migrations the previous Release can live with.
 
 ## Creating and deploying
 
