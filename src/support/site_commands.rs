@@ -13,6 +13,8 @@ pub enum LineError {
     NoCommand,
     #[error("`{0}` can't run here.")]
     Refused(String),
+    #[error("Replace {0} with a value.")]
+    Placeholder(String),
 }
 
 /// The arguments in a command line, split the way a shell would, with '…', "…" and \ quoting.
@@ -80,8 +82,19 @@ pub fn checked_arguments(line: &str) -> Result<Vec<String>, LineError> {
     if REFUSED.contains(&name.as_str()) {
         return Err(LineError::Refused(name.clone()));
     }
+    if let Some(placeholder) = arguments.iter().find(|argument| is_placeholder(argument)) {
+        return Err(LineError::Placeholder(placeholder.clone()));
+    }
 
     Ok(arguments)
+}
+
+/// A required argument's placeholder the Commands page puts in, such as `<NAME>`, still to be replaced.
+fn is_placeholder(argument: &str) -> bool {
+    argument
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|name| !name.is_empty() && !name.contains(['<', '>']))
 }
 
 /// A command's name, such as `migrate` or `queue:retry-batch`. The server script checks the same.
@@ -130,10 +143,15 @@ pub struct AvailableCommand {
     pub description: String,
 }
 
+/// A line at least this long may have been wrapped onto the next one.
+const WRAPPED_LINE: usize = 60;
+
 /// The commands in the help a Site's `list` prints, grouped as it groups them.
 pub fn available(help: &str) -> Vec<CommandGroup> {
     let mut groups: Vec<CommandGroup> = Vec::new();
     let mut in_commands = false;
+    // How long the line before was: help wraps at 100 columns, so a long one may go on below.
+    let mut previous_length = 0;
 
     for line in help.lines() {
         if line.trim_end() == "Commands:" {
@@ -149,15 +167,29 @@ pub fn available(help: &str) -> Vec<CommandGroup> {
         }
 
         if let Some(rest) = line.strip_prefix("  ") {
-            let (name, description) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
-            if is_command_name(name)
+            let rest = rest.trim_end();
+            // A name is padded to the descriptions' column, so two spaces or the line's end follow
+            // it. A long description wraps onto the next line at the same indent, with single spaces.
+            let padded = rest.split_once("  ");
+            let wraps_on = previous_length >= WRAPPED_LINE && padded.is_none();
+            let (name, description) = padded
+                .or_else(|| rest.split_once(' '))
+                .map_or((rest, ""), |(name, description)| (name, description.trim()));
+            if wraps_on {
+                if let Some(command) = groups.last_mut().and_then(|group| group.commands.last_mut()) {
+                    command.description.push(' ');
+                    command.description.push_str(rest);
+                }
+            } else if is_command_name(name)
                 && let Some(group) = groups.last_mut()
             {
                 group.commands.push(AvailableCommand {
                     name: name.to_owned(),
-                    description: description.trim().to_owned(),
+                    description: description.to_owned(),
                 });
             }
+            previous_length = line.trim_end().len();
+            continue;
         } else if let Some(namespace) = line.strip_prefix(' ') {
             groups.push(CommandGroup {
                 namespace: namespace.trim().to_owned(),
@@ -375,6 +407,11 @@ mod tests {
         assert_eq!(checked_arguments("Migrate"), Err(LineError::NoCommand));
         assert_eq!(checked_arguments("serve"), Err(LineError::Refused("serve".to_owned())));
         assert!(checked_arguments("queue:retry-batch 3").is_ok());
+        assert_eq!(
+            checked_arguments("users:create Ada <EMAIL>"),
+            Err(LineError::Placeholder("<EMAIL>".to_owned()))
+        );
+        assert!(checked_arguments("posts:publish '<b>Hi</b>'").is_ok());
         assert!(!is_command_name("cache:"));
         assert!(!is_command_name("a;b"));
     }
@@ -451,5 +488,23 @@ mod tests {
         assert_eq!(groups[0].commands[1].description, "Run the pending migrations");
         assert_eq!(groups[2].namespace, "posts");
         assert_eq!(groups[2].commands[0].name, "posts:publish");
+    }
+
+    #[test]
+    fn joins_a_description_that_wrapped_onto_the_next_line() {
+        let help = "Commands:\n\n admins\n  admins:create         Create an admin who signs in to the admin site. Without --password, a random\n  one is printed.\n  admins:delete         Delete an admin, and every session they have open in any browser right\n  now\n  admins:list           List the admins\n";
+
+        let groups = available(help);
+
+        let names: Vec<_> = groups[0].commands.iter().map(|command| command.name.as_str()).collect();
+        assert_eq!(names, ["admins:create", "admins:delete", "admins:list"]);
+        assert_eq!(
+            groups[0].commands[0].description,
+            "Create an admin who signs in to the admin site. Without --password, a random one is printed."
+        );
+        assert_eq!(
+            groups[0].commands[1].description,
+            "Delete an admin, and every session they have open in any browser right now"
+        );
     }
 }
