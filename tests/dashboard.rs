@@ -25,6 +25,8 @@ async fn the_dashboard_lists_sites_and_the_shared_server(app: Application) -> la
         .component("Dashboard")
         .has_count("sites", 2)
         .has_count("site_names", 2)
+        .has_count("sidebar_sites", 2)
+        .has("sidebar_sites.0.domain")
         .has("sites.0.domains")
         .has("server.services")
         .has("server.restart_required")
