@@ -185,7 +185,7 @@ The Site's **Commands** page runs one of the Site's console commands on the serv
 
 The Console has a read-only MCP server at `/mcp` on the Console's own address (the Site's Agent access page shows the exact address). With an **Agent Token** for the Site, you can ask it about the Site you are working on, instead of asking the Console's owner to look things up:
 
-- `get-site`: the Site's Domains, repo and branch, its live Release and commit, whether auto-deploy is on, and whether it answers `/up` on the server and over HTTPS on each Domain.
+- `get-site`: the Site's Domains, repo and branch, its live Release and commit, whether auto-deploy is on, whether it answers `/up` on the server and over HTTPS on each Domain, which Services (Queue, Scheduler, Storage, CDN, Email) are set up with their bucket and sending domains, and when the scheduler last ran and its exit code.
 - `list-deployments` and `get-deployment`: recent Deployments and Reverts, and the full output of one, such as why it failed.
 - `read-logs`: the newest entries the Site's web process, queue worker and scheduler wrote.
 - `get-requests`: what the web server answered over the last hour or day, per Domain: 2xx to 5xx counts, the failing paths and the slowest paths. It catches broken app calls that never reach the Site's own log.
@@ -193,7 +193,8 @@ The Console has a read-only MCP server at `/mcp` on the Console's own address (t
 - `get-migrations`: which migrations have run on the live database, and which are pending.
 - `list-env-names`: the names of the settings in the Site's `.env` (never the values), to check one a feature needs is set.
 - `get-database-schema`: the tables in the Site's database with their columns and foreign keys (never rows).
-- `get-server-status`: whether the Shared Server is healthy: its services, memory, disk and load.
+- `list-backups`: the Site's database Backups (one a night), newest first, with each one's time, size and whether it is in S3 or still on the server. Only the Console's owner can take or restore one.
+- `get-server-status`: the Site's queue (on or off, the worker's state, jobs waiting and failed), and whether the Shared Server is healthy: its services, memory, disk and load.
 
 It can't change anything, and it only ever answers about the one Site its token belongs to. To connect:
 
