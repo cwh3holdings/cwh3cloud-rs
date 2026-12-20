@@ -4,6 +4,7 @@ use serde::Deserialize;
 use super::{dashboard, sites};
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site};
+use crate::support::console_update;
 
 /// Queues a Deploy of the newest Build. The Console worker runs it.
 pub async fn store(site: Site, session: Session) -> laravel::Result<Redirect> {
@@ -16,7 +17,14 @@ pub async fn store(site: Site, session: Session) -> laravel::Result<Redirect> {
 /// the Dashboard, which shows how the update goes.
 pub async fn update_console(session: Session) -> laravel::Result<Redirect> {
     match Site::first_where(Site::name.eq(Site::CONSOLE)).await? {
-        Some(console) => queue(&console, &session, DeploymentKind::Deploy, None).await?,
+        Some(mut console) => {
+            console.sync_console_release().await?;
+            if console_update::is_current(&console).await {
+                session.flash("status", "The Console already runs the newest Build.".to_owned());
+            } else {
+                queue(&console, &session, DeploymentKind::Deploy, None).await?;
+            }
+        }
         None => session.flash(
             "status",
             "The Console isn't registered as a Site, so it can't be updated from here.".to_owned(),
@@ -29,7 +37,7 @@ pub async fn update_console(session: Session) -> laravel::Result<Redirect> {
 /// How the Console's newest update is going, for the Dashboard to check while it runs. A plain
 /// request, so the Dashboard can keep asking while the Console restarts.
 pub async fn console_update_status() -> laravel::Result<Response> {
-    let progress = crate::support::console_update::progress().await?;
+    let progress = console_update::progress().await?;
     let status = progress.map(|progress| progress.status);
 
     Ok(

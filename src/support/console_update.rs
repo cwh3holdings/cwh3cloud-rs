@@ -52,6 +52,18 @@ pub async fn available() -> laravel::Result<Option<ConsoleUpdate>> {
     }))
 }
 
+/// Whether the live Console Build is the newest one GitHub lists, so **Update now** has nothing to
+/// install. `false` when that can't be told, such as when GitHub can't be asked.
+pub async fn is_current(console: &Site) -> bool {
+    let Some(live) = console.live_release.as_deref() else {
+        return false;
+    };
+    let Some(builds) = builds(&console.repository, &console.branch).await else {
+        return false;
+    };
+    builds.last().is_some_and(|newest| newest == live)
+}
+
 /// The newest of `builds` (oldest first), when `live` is among them and was published before it.
 fn newer_than(builds: &[String], live: &str) -> Option<String> {
     let live_at = builds.iter().position(|tag| tag == live)?;

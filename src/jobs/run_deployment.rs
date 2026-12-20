@@ -76,6 +76,7 @@ impl RunDeployment {
             attempt.release(15.seconds());
             return Ok(());
         }
+        site.sync_console_release().await?;
 
         let mut log = Log::default();
         let build = match deployment.kind {
@@ -114,6 +115,13 @@ impl RunDeployment {
         };
 
         let status = match outcome {
+            Ok(live) if site.live_release.as_deref() == Some(live.release.as_str()) => {
+                update!(deployment {
+                    release: Some(live.release)
+                })
+                .await?;
+                DeploymentStatus::Succeeded
+            }
             Ok(live) => {
                 update!(site {
                     live_release: Some(live.release.clone()),
@@ -259,6 +267,18 @@ async fn deploy(
     })
     .await
     .map_err(|error| error.to_string())?;
+
+    // A Console Release is named after its Build, so the same Build can't be installed twice.
+    if site.is_console() && site.live_release.as_deref() == Some(build.tag.as_str()) {
+        log.line(format!(
+            "{} is already live, so there is nothing to install.",
+            build.tag
+        ));
+        return Ok(Live {
+            release: build.tag,
+            commit: build.commit,
+        });
+    }
 
     let archive = download(&repository, &build.archive_url).await?;
     let expected = github::parse_checksum(&String::from_utf8_lossy(
