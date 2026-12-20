@@ -5,10 +5,10 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    agents, auto_deploy, backups, cdn, commands, console_queue, dashboard, database, deployments, domains, email,
-    environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue, scheduler, server_caddy,
-    server_cpu, server_memory, server_packages, server_postgres, server_restart, server_updates, sites, skills,
-    storage,
+    agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, deployments,
+    domains, email, environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue, scheduler,
+    server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart, server_updates, sites,
+    skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -97,6 +97,7 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}/domains", domains::show);
             route.post("/sites/{site}/domains", domains::store);
             route.delete("/sites/{site}/domains/{domain}", domains::destroy);
+            route.get("/sites/{site}/domains/{domain}/certificate", certificates::show);
             route.put("/sites/{site}/main-domain", main_domain::update);
             route.get("/sites/{site}/commands", commands::show);
             route.post("/sites/{site}/commands", commands::store);

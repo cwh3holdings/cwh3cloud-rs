@@ -35,12 +35,26 @@ pub async fn server_addresses() -> Vec<IpAddr> {
 /// Whether every address `domain` resolves to is in `server`. It needs no application, so it can
 /// run in a spawned task.
 pub async fn resolves_to(domain: &str, server: &[IpAddr]) -> bool {
-    let Ok(Ok(found)) = tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((domain, 443))).await else {
-        return false;
-    };
-    let addresses: Vec<IpAddr> = found.map(|address| address.ip().to_canonical()).collect();
+    lookup(domain)
+        .await
+        .is_some_and(|addresses| all_ours(&addresses, server))
+}
 
-    all_ours(&addresses, server)
+/// The addresses `domain` resolves to on this server, or `None` when the lookup fails or takes
+/// too long.
+pub async fn lookup(domain: &str) -> Option<Vec<IpAddr>> {
+    let found = tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((domain, 443)))
+        .await
+        .ok()?
+        .ok()?;
+    let mut addresses: Vec<IpAddr> = Vec::new();
+    for address in found.map(|address| address.ip().to_canonical()) {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+
+    Some(addresses)
 }
 
 /// Whether `addresses` isn't empty and each one is in `server`.

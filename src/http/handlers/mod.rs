@@ -4,6 +4,7 @@ pub mod auto_deploy;
 pub mod backups;
 pub mod caddy_ask;
 pub mod cdn;
+pub mod certificates;
 pub mod commands;
 pub mod console_queue;
 pub mod dashboard;
