@@ -129,3 +129,22 @@ async fn other_hosts_are_still_turned_away_in_production(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test(app = app_in_production)]
+async fn only_caddys_check_may_name_127_0_0_1_in_production(app: Application) -> laravel::Result<()> {
+    app.get("/login")
+        .header("host", "127.0.0.1:8001")
+        .await
+        .assert_status(400);
+    app.get("/mcp")
+        .header("host", "127.0.0.1:8001")
+        .await
+        .assert_status(400);
+    app.get("/api/caddy/ask")
+        .header("host", "127.0.0.1:8001")
+        .header("x-forwarded-host", "evil.example.net")
+        .await
+        .assert_status(400);
+
+    Ok(())
+}
