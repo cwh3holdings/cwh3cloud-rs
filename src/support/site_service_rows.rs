@@ -1,0 +1,262 @@
+//! The rows of the Site page's Services card: what the Site runs on, with live state, then its
+//! optional Services, in the order and words the PHP Console's card uses. PHP's "PHP (its own
+//! PHP-FPM pool)" row is the Site's own app service here, since Sites here are Rust apps.
+
+use serde::Serialize;
+
+use crate::models::{SetupStatus, Site};
+use crate::support::postgres::Database;
+use crate::support::site_services::{ServiceState, Services};
+use crate::support::{background, shared_server};
+
+/// Where Caddy keeps each Site's entry (`server/lib/cwh3-site.sh`).
+const CADDY_SITES_DIR: &str = "/etc/caddy/sites";
+
+/// One row of the Services card.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ServiceRow {
+    pub label: &'static str,
+    /// A badge color: green, red, blue, amber or zinc.
+    pub color: &'static str,
+    pub state: String,
+    pub detail: String,
+    /// The Service's own page, once the Site can use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+}
+
+/// What the rows are read from.
+pub struct Facts<'a> {
+    pub caddy_has_entry: bool,
+    pub caddy_running: bool,
+    pub postgres_running: bool,
+    pub services: Option<Services>,
+    pub database: Option<&'a Database>,
+    /// Whether the queue worker and the scheduler are on, or `None` when the server couldn't say.
+    pub queue_on: Option<bool>,
+    pub scheduler_on: Option<bool>,
+}
+
+/// The Services card's rows for the Site, read from the Shared Server.
+pub async fn of(
+    site: &Site,
+    services: Option<Services>,
+    database: Option<&Database>,
+) -> laravel::Result<Vec<ServiceRow>> {
+    let (queue_on, scheduler_on) = if site.is_console() {
+        (None, None)
+    } else {
+        (
+            background::queue(site).await?.map(|queue| queue.enabled),
+            background::schedule(site).await?.map(|schedule| schedule.enabled),
+        )
+    };
+    let facts = Facts {
+        caddy_has_entry: tokio::fs::try_exists(format!("{CADDY_SITES_DIR}/{}.caddy", site.name))
+            .await
+            .unwrap_or(false),
+        caddy_running: shared_server::is_active("caddy").await,
+        postgres_running: shared_server::is_active("postgresql").await,
+        services,
+        database,
+        queue_on,
+        scheduler_on,
+    };
+
+    Ok(rows(site, &facts))
+}
+
+pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
+    let row = |label, color, state: &str, detail: String| ServiceRow {
+        label,
+        color,
+        state: state.to_owned(),
+        detail,
+        href: None,
+    };
+    let page = |name: &str, usable: bool| usable.then(|| format!("/sites/{}/{name}", site.name));
+    // The queue and the scheduler, like PHP's, can be turned on once the Site is set up.
+    let set_up = !site.is_console() && site.setup_status == Some(SetupStatus::Succeeded);
+    let mut rows = Vec::new();
+
+    let domains = site.served_domains().len();
+    rows.push(if !facts.caddy_has_entry {
+        row(
+            "Web server (Caddy)",
+            "red",
+            "No entry",
+            "Caddy has no entry for this Site.".to_owned(),
+        )
+    } else if facts.caddy_running {
+        row(
+            "Web server (Caddy)",
+            "green",
+            "Serving",
+            format!("HTTPS for {domains} {}", plural(domains, "Domain", "Domains")),
+        )
+    } else {
+        row(
+            "Web server (Caddy)",
+            "red",
+            "Caddy is down",
+            format!("HTTPS for {domains} {}", plural(domains, "Domain", "Domains")),
+        )
+    });
+
+    let runs = "Runs the live Release as its own service".to_owned();
+    rows.push(match facts.services.map(|services| services.app) {
+        None => row(
+            "App (its own service)",
+            "zinc",
+            "Not deployed",
+            "Starts with the first Deployment".to_owned(),
+        ),
+        Some(ServiceState::Running) => row("App (its own service)", "green", "Running", runs),
+        Some(ServiceState::Restarting) => row("App (its own service)", "amber", "Restarting", runs),
+        Some(ServiceState::Failed) => row(
+            "App (its own service)",
+            "red",
+            "Crashed",
+            "It kept crashing, so the server stopped restarting it".to_owned(),
+        ),
+        Some(ServiceState::Stopped | ServiceState::Off) => row("App (its own service)", "red", "Stopped", runs),
+        Some(ServiceState::Unknown) => row(
+            "App (its own service)",
+            "zinc",
+            "Unknown",
+            "The server couldn't say just now".to_owned(),
+        ),
+    });
+
+    rows.push(match facts.database {
+        Some(database) => {
+            let connections = format!(
+                "{} {}",
+                database.connections,
+                plural(
+                    database.connections.unsigned_abs() as usize,
+                    "connection",
+                    "connections"
+                )
+            );
+            if facts.postgres_running {
+                row("Database (Postgres)", "green", "Running", connections)
+            } else {
+                row("Database (Postgres)", "red", "Postgres is down", connections)
+            }
+        }
+        None => row(
+            "Database (Postgres)",
+            "zinc",
+            "Not found",
+            format!("No database called {}.", site.name),
+        ),
+    });
+
+    if site.is_console() {
+        let running = facts
+            .services
+            .is_some_and(|services| services.worker == ServiceState::Running);
+        rows.push(row(
+            "Queue worker",
+            if running { "green" } else { "red" },
+            if running { "Running" } else { "Stopped" },
+            "Runs Site setup, Deployments and Reverts".to_owned(),
+        ));
+    } else {
+        rows.push(ServiceRow {
+            href: page("queue", set_up),
+            ..switch(
+                "Queue",
+                facts.queue_on,
+                "Runs queued jobs, such as email, when there are some",
+            )
+        });
+        rows.push(ServiceRow {
+            href: page("scheduler", set_up),
+            ..switch(
+                "Scheduler",
+                facts.scheduler_on,
+                "Runs the Site's scheduled tasks every minute",
+            )
+        });
+    }
+
+    rows.push(ServiceRow {
+        href: page("storage", site.can_use_storage()),
+        ..setup(
+            "Storage (S3)",
+            site.storage_status,
+            match &site.storage_bucket {
+                Some(bucket) if site.storage_status.is_some() => format!("Bucket {bucket}"),
+                _ if site.storage_status.is_some() => "Bucket".to_owned(),
+                _ => "Optional Service".to_owned(),
+            },
+        )
+    });
+    rows.push(ServiceRow {
+        href: page("cdn", site.can_use_cdn()),
+        ..setup(
+            "CDN (CloudFront)",
+            site.cdn_status,
+            match (site.cdn_status, &site.cdn_domain) {
+                (None, _) if site.can_use_cdn() => "Optional Service".to_owned(),
+                (None, _) => "Optional Service, after Storage".to_owned(),
+                (Some(_), domain) => format!("Serves {}", domain.as_deref().unwrap_or_default()),
+            },
+        )
+    });
+    rows.push(ServiceRow {
+        href: page("email", site.can_use_email()),
+        ..setup(
+            "Email (SES)",
+            site.email_status,
+            match site.email_status {
+                None => "Optional Service".to_owned(),
+                Some(_) => format!("Sends from {}", site.email_domains.0.join(", ")),
+            },
+        )
+    });
+
+    rows
+}
+
+/// A Service the Site turns on and off on the Shared Server.
+fn switch(label: &'static str, on: Option<bool>, detail: &str) -> ServiceRow {
+    let (color, state, detail) = match on {
+        Some(true) => ("green", "On", detail),
+        Some(false) => ("zinc", "Off", "Optional Service"),
+        None => ("zinc", "Unknown", "The server couldn't say just now"),
+    };
+
+    ServiceRow {
+        label,
+        color,
+        state: state.to_owned(),
+        detail: detail.to_owned(),
+        href: None,
+    }
+}
+
+/// A Service the Console sets up in AWS.
+fn setup(label: &'static str, status: Option<SetupStatus>, detail: String) -> ServiceRow {
+    let (color, state) = match status {
+        None => ("zinc", "Not set up"),
+        Some(SetupStatus::Succeeded) => ("green", "Set up"),
+        Some(SetupStatus::Failed) => ("red", "Setup failed"),
+        Some(SetupStatus::Running) => ("blue", "Setting up"),
+        Some(SetupStatus::Queued) => ("zinc", "Setting up"),
+    };
+
+    ServiceRow {
+        label,
+        color,
+        state: state.to_owned(),
+        detail,
+        href: None,
+    }
+}
+
+fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
+    if count == 1 { one } else { many }
+}
