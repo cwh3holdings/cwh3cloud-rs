@@ -43,6 +43,7 @@ type DomainRow = {
     certificate: Certificate | null;
     last_attempt: CertificateAttempt | null;
     waiting_for_dns: boolean;
+    last_ask: { answer: 'allowed' | 'unknown_domain' | 'dns_elsewhere'; last_asked_at: string } | null;
 };
 
 type Props = {
@@ -219,7 +220,17 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
                                     >
                                         {row.domain}
                                     </TextLink>
-                                    <Badge variant={certificateVariant}>{certificateLabel}</Badge>
+                                    <div className="flex items-center gap-3">
+                                        {sites.has(row.site) && (
+                                            <Link
+                                                href={`/sites/${row.site}/domains/${encodeURIComponent(row.domain)}/certificate`}
+                                                className="text-sm underline underline-offset-4"
+                                            >
+                                                Details
+                                            </Link>
+                                        )}
+                                        <Badge variant={certificateVariant}>{certificateLabel}</Badge>
+                                    </div>
                                 </div>
                                 <Text>
                                     {sites.has(row.site) ? (
@@ -237,6 +248,14 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
                                     <Text className="text-amber-600 dark:text-amber-400">
                                         Its DNS doesn't point at this server yet, so Caddy hasn't asked for a
                                         certificate. It asks at the first HTTPS visit after the DNS points here.
+                                    </Text>
+                                )}
+                                {row.certificate === null && row.last_ask && row.last_ask.answer !== 'allowed' && (
+                                    <Text className="text-amber-600 dark:text-amber-400">
+                                        The Console refused Caddy's last question {timeAgo(row.last_ask.last_asked_at)}
+                                        {row.last_ask.answer === 'dns_elsewhere'
+                                            ? ", since the DNS didn't point here."
+                                            : ', since no Site has this Domain.'}
                                     </Text>
                                 )}
                                 {row.last_attempt?.error && (

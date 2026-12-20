@@ -1,4 +1,4 @@
-import { router, useForm } from '@inertiajs/react';
+import { Link, router, useForm } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
@@ -30,7 +30,10 @@ type Props = {
     };
     server_ip: string | null;
     is_busy: boolean;
+    certificates: { domain: string; certificate: { state: CertificateState } | null }[];
 };
+
+type CertificateState = 'valid' | 'renewal-overdue' | 'wrong-domain' | 'expired';
 
 type Role = 'redirect' | 'serve';
 
@@ -39,6 +42,38 @@ function DomainLink({ domain }: { domain: string }) {
         <TextLink href={`https://${domain}`} target="_blank" rel="noreferrer" className="truncate">
             {domain}
         </TextLink>
+    );
+}
+
+/** The certificate Caddy serves for a Domain, linking to its Certificate page. */
+function CertificateBadge({
+    site,
+    domain,
+    certificates,
+}: {
+    site: Props['site'];
+    domain: string;
+    certificates: Props['certificates'];
+}) {
+    const state = certificates.find((row) => row.domain === domain)?.certificate?.state;
+    const [variant, label]: ['green' | 'amber' | 'red', string] =
+        state === 'valid'
+            ? ['green', 'Certificate valid']
+            : state === 'renewal-overdue'
+              ? ['amber', 'Certificate not renewed']
+              : state === 'expired'
+                ? ['red', 'Certificate expired']
+                : state === 'wrong-domain'
+                  ? ['red', 'Wrong certificate']
+                  : ['red', 'No certificate'];
+
+    return (
+        <Link
+            href={`/sites/${site.name}/domains/${encodeURIComponent(domain)}/certificate`}
+            title="Certificate details"
+        >
+            <Badge variant={variant}>{label}</Badge>
+        </Link>
     );
 }
 
@@ -145,14 +180,14 @@ function MakeMain({
     );
 }
 
-export default function Domains({ site, server_ip, is_busy }: Props) {
+export default function Domains({ site, server_ip, is_busy, certificates }: Props) {
     const [mainError, setMainError] = useState<string | null>(null);
 
     useEffect(() => {
         if (!is_busy) {
             return;
         }
-        const timer = window.setInterval(() => router.reload({ only: ['site', 'is_busy'] }), 3000);
+        const timer = window.setInterval(() => router.reload({ only: ['site', 'is_busy', 'certificates'] }), 3000);
         return () => window.clearInterval(timer);
     }, [is_busy]);
 
@@ -201,11 +236,13 @@ export default function Domains({ site, server_ip, is_busy }: Props) {
                 <div className="flex flex-wrap items-center gap-3 px-4 py-3">
                     <DomainLink domain={site.domain} />
                     <Badge variant="green">Main</Badge>
+                    <CertificateBadge site={site} domain={site.domain} certificates={certificates} />
                 </div>
                 {site.aliases.map((domain) => (
                     <div key={`serve-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
                         <DomainLink domain={domain} />
                         <Text>Serves this Site</Text>
+                        <CertificateBadge site={site} domain={domain} certificates={certificates} />
                         <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
                         <Remove site={site} domain={domain} what="answering for this Site" disabled={is_busy} />
                     </div>
@@ -214,6 +251,7 @@ export default function Domains({ site, server_ip, is_busy }: Props) {
                     <div key={`redirect-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
                         <DomainLink domain={domain} />
                         <Text>Redirects to {site.domain}</Text>
+                        <CertificateBadge site={site} domain={domain} certificates={certificates} />
                         <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
                         <Remove site={site} domain={domain} what="redirecting to this Site" disabled={is_busy} />
                     </div>

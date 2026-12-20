@@ -7,7 +7,7 @@ use laravel::validation::invalid;
 
 use crate::jobs::SetUpSite;
 use crate::models::Site;
-use crate::support::shared_server;
+use crate::support::{caddy, shared_server};
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-domains";
 const UPDATING: &str = "Updating this Site's Domains. The Site page shows the progress.";
@@ -19,14 +19,28 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
         return Err(laravel::abort(404));
     }
 
+    let certificates: Vec<DomainCertificate> = caddy::certificates(site.all_domains().map(str::to_owned).collect())
+        .await
+        .into_iter()
+        .map(|(domain, certificate)| DomainCertificate { domain, certificate })
+        .collect();
+
     Ok(inertia::render(
         "sites/Domains",
         props! {
             is_busy => site.is_busy().await?,
             site,
             server_ip => shared_server::public_ipv4().await,
+            certificates,
         },
     ))
+}
+
+/// The certificate Caddy serves for one of the Site's Domains, if any.
+#[derive(serde::Serialize)]
+struct DomainCertificate {
+    domain: String,
+    certificate: Option<caddy::Certificate>,
 }
 
 #[laravel::input]

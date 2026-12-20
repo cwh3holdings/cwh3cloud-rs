@@ -44,7 +44,7 @@ pub const SERVER_INSTRUCTIONS: &str = "CWH3 Cloud runs every Site on one shared 
 every Site: this server only reads, and can't change, deploy or set up anything.
 
 - list-sites: every Site with its main Domain, live Release, last Deployment and whether it answers.
-- get-certificates: every Domain with the certificate Caddy serves for it and the last error Caddy logged.
+- get-certificates: every Domain with the certificate Caddy serves for it, the last error Caddy logged, and the Console's last answer when Caddy asked whether it may get one.
 - get-server-status: whether the shared server is healthy: its services, memory, disk and load. \
 Give a Site's name to also get its queue: whether its worker runs, jobs waiting and failed.
 - get-site (with its Services), list-deployments, get-deployment, read-logs, get-requests, \
@@ -194,7 +194,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tools.push(server_tool(
             "get-certificates",
             "Get the certificates",
-            "Every Domain of every Site with the TLS certificate Caddy serves for it, when it expires, and the last error Caddy logged trying to get one.",
+            "Every Domain of every Site with the TLS certificate Caddy serves for it, when it expires, the last error Caddy logged trying to get one, and the Console's last answer (last_ask) when Caddy asked whether it may get one.",
         ));
     }
 
