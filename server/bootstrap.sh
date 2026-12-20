@@ -672,6 +672,34 @@ STEPS
 }
 backup_steps_shown=0
 
+CLOUDSHELL_URL="https://console.aws.amazon.com/cloudshell/home?region=us-east-1"
+PASTE_START="----------------- start of the CloudShell paste -----------------"
+PASTE_END="------------------ end of the CloudShell paste ------------------"
+
+# Reads an AccessKeyId into the variable named $1, asking with $2. A key step prints a long block
+# to paste into CloudShell, and an Enter pressed after reading it must not skip the step, so an
+# empty answer only says again what to do; typing skip (or no terminal) skips.
+read_key_id() {
+	local -n key_out=$1
+	local value
+	while :; do
+		read -rp "$2 (or type skip): " value || return 1
+		value="${value//[[:space:]]/}"
+		case "${value,,}" in
+		'') echo "Paste the AccessKeyId that CloudShell printed at the end, or type skip to do this later." ;;
+		skip) return 1 ;;
+		*)
+			if [[ "$value" =~ ^AKIA[A-Z0-9]{16}$ ]]; then
+				# shellcheck disable=SC2034 # key_out is a nameref to the caller's variable
+				key_out=$value
+				return 0
+			fi
+			echo "An AccessKeyId is AKIA followed by 16 capital letters and digits. Try again."
+			;;
+		esac
+	done
+}
+
 # Asks for the Console's own AWS access key, used to add Route 53 records for Sites' Domains.
 # Optional: without it the Console skips AWS and asks you to add DNS records yourself.
 guide_aws_key() {
@@ -694,8 +722,10 @@ The same paste also sets up the nightly database backups in S3: a private bucket
 that deletes each backup after 30 days, and a second key, for this server only, that can add
 and read backups but never delete or replace one.")
 
-To make the key, open AWS CloudShell and paste:
+To make the key, open AWS CloudShell at $CLOUDSHELL_URL
+then copy everything between the two dashed lines below, paste it there and press Enter.
 
+$PASTE_START
 USER=$aws_user
 ACCOUNT=\$(aws sts get-caller-identity --query Account --output text)
 aws iam create-user --user-name "\$USER"
@@ -732,20 +762,19 @@ for name in route53 storage email cdn; do
 done
 aws iam create-access-key --user-name "\$USER"
 $(backups_ready || backup_cloudshell_lines)
+$PASTE_END
 
-It prints the Console's AccessKeyId and SecretAccessKey. You can also add them later on the
-Console's own Environment page.$(backups_ready || printf '%s' "
-At the end it prints the Backup key, which this script asks for after the Console's.")
+CloudShell prints the Console's AccessKeyId and SecretAccessKey. Paste them below. You can also
+add them later on the Console's own Environment page.$(backups_ready || printf '%s' "
+At the very end it prints the Backup AccessKeyId and SecretAccessKey, which this script asks
+for after the Console's.")
 STEPS
 	backups_ready || backup_steps_shown=1
 	local key_id="" secret=""
-	while :; do
-		read -rp "AccessKeyId (Enter to skip): " key_id || key_id=""
-		key_id="${key_id//[[:space:]]/}"
-		[[ -z "$key_id" ]] && return 0
-		[[ "$key_id" =~ ^AKIA[A-Z0-9]{16}$ ]] && break
-		echo "An AccessKeyId is AKIA followed by 16 capital letters and digits. Try again."
-	done
+	read_key_id key_id "AccessKeyId" || {
+		echo "Skipped: the Console has no AWS key."
+		return 0
+	}
 	while :; do
 		read -rsp "SecretAccessKey (not shown as you paste): " secret || secret=""
 		echo
@@ -824,22 +853,24 @@ Every night each database is backed up on this server, and only the newest 7 of 
 here, so they're lost with the server. To keep them in S3 instead, this sets up a private bucket
 of their own, which deletes each backup after 30 days, and a key, for this server only, that can
 add and read backups but never delete or replace one. S3 charges a little each month for what
-is stored. Open AWS CloudShell and paste:
+is stored.
 
+Open AWS CloudShell at $CLOUDSHELL_URL
+then copy everything between the two dashed lines below, paste it there and press Enter.
+
+$PASTE_START
 $(backup_cloudshell_lines)
+$PASTE_END
 
-At the end it prints the Backup AccessKeyId and SecretAccessKey.
+At the end CloudShell prints the Backup AccessKeyId and SecretAccessKey. Paste them below.
 STEPS
 	fi
 	local key_id secret
 	for _ in 1 2 3; do
-		while :; do
-			read -rp "Backup AccessKeyId (Enter to skip): " key_id || key_id=""
-			key_id="${key_id//[[:space:]]/}"
-			[[ -z "$key_id" ]] && { echo "Skipped: backups stay on this server."; return 0; }
-			[[ "$key_id" =~ ^AKIA[A-Z0-9]{16}$ ]] && break
-			echo "An AccessKeyId is AKIA followed by 16 capital letters and digits. Try again."
-		done
+		read_key_id key_id "Backup AccessKeyId" || {
+			echo "Skipped: backups stay on this server. Run sudo cwh3-update to set them up later."
+			return 0
+		}
 		while :; do
 			read -rsp "Backup SecretAccessKey (not shown as you paste): " secret || secret=""
 			echo
