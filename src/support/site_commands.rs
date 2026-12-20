@@ -143,10 +143,15 @@ pub struct AvailableCommand {
     pub description: String,
 }
 
+/// A line at least this long may have been wrapped onto the next one.
+const WRAPPED_LINE: usize = 60;
+
 /// The commands in the help a Site's `list` prints, grouped as it groups them.
 pub fn available(help: &str) -> Vec<CommandGroup> {
     let mut groups: Vec<CommandGroup> = Vec::new();
     let mut in_commands = false;
+    // How long the line before was: help wraps at 100 columns, so a long one may go on below.
+    let mut previous_length = 0;
 
     for line in help.lines() {
         if line.trim_end() == "Commands:" {
@@ -162,15 +167,29 @@ pub fn available(help: &str) -> Vec<CommandGroup> {
         }
 
         if let Some(rest) = line.strip_prefix("  ") {
-            let (name, description) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
-            if is_command_name(name)
+            let rest = rest.trim_end();
+            // A name is padded to the descriptions' column, so two spaces or the line's end follow
+            // it. A long description wraps onto the next line at the same indent, with single spaces.
+            let padded = rest.split_once("  ");
+            let wraps_on = previous_length >= WRAPPED_LINE && padded.is_none();
+            let (name, description) = padded
+                .or_else(|| rest.split_once(' '))
+                .map_or((rest, ""), |(name, description)| (name, description.trim()));
+            if wraps_on {
+                if let Some(command) = groups.last_mut().and_then(|group| group.commands.last_mut()) {
+                    command.description.push(' ');
+                    command.description.push_str(rest);
+                }
+            } else if is_command_name(name)
                 && let Some(group) = groups.last_mut()
             {
                 group.commands.push(AvailableCommand {
                     name: name.to_owned(),
-                    description: description.trim().to_owned(),
+                    description: description.to_owned(),
                 });
             }
+            previous_length = line.trim_end().len();
+            continue;
         } else if let Some(namespace) = line.strip_prefix(' ') {
             groups.push(CommandGroup {
                 namespace: namespace.trim().to_owned(),
@@ -469,5 +488,23 @@ mod tests {
         assert_eq!(groups[0].commands[1].description, "Run the pending migrations");
         assert_eq!(groups[2].namespace, "posts");
         assert_eq!(groups[2].commands[0].name, "posts:publish");
+    }
+
+    #[test]
+    fn joins_a_description_that_wrapped_onto_the_next_line() {
+        let help = "Commands:\n\n admins\n  admins:create         Create an admin who signs in to the admin site. Without --password, a random\n  one is printed.\n  admins:delete         Delete an admin, and every session they have open in any browser right\n  now\n  admins:list           List the admins\n";
+
+        let groups = available(help);
+
+        let names: Vec<_> = groups[0].commands.iter().map(|command| command.name.as_str()).collect();
+        assert_eq!(names, ["admins:create", "admins:delete", "admins:list"]);
+        assert_eq!(
+            groups[0].commands[0].description,
+            "Create an admin who signs in to the admin site. Without --password, a random one is printed."
+        );
+        assert_eq!(
+            groups[0].commands[1].description,
+            "Delete an admin, and every session they have open in any browser right now"
+        );
     }
 }
