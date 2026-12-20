@@ -584,6 +584,12 @@ runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddy
 systemctl enable caddy >/dev/null
 systemctl reload-or-restart caddy
 
+log "Bringing every Site's Caddy file up to date"
+# Sites created before a change to their Caddy file (lib/cwh3-site.sh) get it here, keeping
+# their Domains. A file Caddy rejects is put back, and the rest of the setup goes on.
+/opt/cwh3/bin/cwh3-site-caddy-refresh ||
+	echo "The Sites keep their old Caddy files. Run sudo /opt/cwh3/bin/cwh3-site-caddy-refresh to see why." >&2
+
 user_count() { sudo -u "$CONSOLE_USER" psql -tAc "SELECT count(*) FROM users" "$CONSOLE_USER"; }
 
 # The `cd` runs as $CONSOLE_USER because $CONSOLE_HOME is private to that user.
