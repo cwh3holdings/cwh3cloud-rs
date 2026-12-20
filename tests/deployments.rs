@@ -208,6 +208,56 @@ async fn deploying_the_console_installs_its_own_build(app: Application) -> larav
 }
 
 #[laravel::test]
+async fn deploying_the_build_the_console_already_runs_changes_nothing(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let mut site = create!(Site {
+        name: Site::CONSOLE,
+        repository: "example/console",
+        domain: "console.example.com",
+        port: 8001
+    })
+    .await?;
+    laravel::model::update!(site {
+        live_release: Some("build-cccccccccccc".to_owned()),
+        live_commit: Some("cccccccccccc".to_owned()),
+    })
+    .await?;
+    let assets = "https://api.github.com/repos/example/console/releases/assets";
+    let _http = app::testing::fake_github().with(
+        "api.github.com/repos/example/console/releases*",
+        json!([{
+            "tag_name": "build-cccccccccccc",
+            "published_at": "2026-12-12T09:00:00Z",
+            "assets": [
+                { "name": "console-build.tar.gz", "url": format!("{assets}/1") },
+                { "name": "console-build.tar.gz.sha256", "url": format!("{assets}/2") },
+            ],
+        }]),
+    );
+    let processes = process::fake();
+
+    app.post("/sites/console/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/console");
+
+    processes.assert_nothing_ran();
+    let deployment = Deployment::query().first_or_fail().await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert!(
+        deployment
+            .output
+            .unwrap_or_default()
+            .contains("build-cccccccccccc is already live")
+    );
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.live_release.as_deref(), Some("build-cccccccccccc"));
+    assert_eq!(after.deployed_at, site.deployed_at);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_console_updates_from_its_public_releases_when_the_app_cant_read_its_repository(
     app: Application,
 ) -> laravel::Result<()> {

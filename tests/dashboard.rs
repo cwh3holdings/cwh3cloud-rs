@@ -391,3 +391,25 @@ async fn a_finished_update_shows_on_the_dashboard_for_a_few_minutes(app: Applica
 
     Ok(())
 }
+
+#[laravel::test]
+async fn update_now_does_nothing_when_the_console_runs_the_newest_build(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_on("build-bbbbbbbbbbbb").await?;
+    let queue = queue::fake();
+    let _http = client::fake().with(
+        "api.github.com/repos/example/console/releases*",
+        console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
+    );
+
+    app.post("/console/update")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/")
+        .assert_session_has("status", "The Console already runs the newest Build.");
+
+    queue.assert_not_pushed::<RunDeployment>();
+    assert!(Deployment::query().first().await?.is_none());
+
+    Ok(())
+}
