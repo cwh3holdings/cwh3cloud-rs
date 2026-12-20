@@ -80,7 +80,9 @@ export function AppLayout({
             <Head title={title} />
             <SidebarProvider>
                 <AppSidebar />
-                <SidebarInset>
+                {/* min-w-0: without it this flex item is at least as wide as its widest content, so a zoomed
+                    database diagram (or any wide table) widens the page instead of scrolling in its own box. */}
+                <SidebarInset className="min-w-0">
                     <header className="flex h-14 items-center border-b border-zinc-200 px-4 lg:hidden dark:border-zinc-700">
                         <SidebarTrigger />
                     </header>
