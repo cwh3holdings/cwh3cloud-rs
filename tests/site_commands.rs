@@ -79,7 +79,7 @@ async fn only_a_command_name_can_start_the_line(app: Application) -> laravel::Re
     demo_site().await?;
     let processes = process::fake();
 
-    for line in ["--help", "serve", "migrate 'unclosed", ""] {
+    for line in ["--help", "serve", "migrate 'unclosed", "", "users:create <NAME>"] {
         app.post("/sites/demo/commands")
             .acting_as(&user)
             .from("/sites/demo/commands")

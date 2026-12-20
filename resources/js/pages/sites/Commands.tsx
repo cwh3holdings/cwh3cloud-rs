@@ -1,6 +1,6 @@
 import { router, useForm } from '@inertiajs/react';
 import { Search } from 'lucide-react';
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
 import { SectionHeader, Text, TextLink } from '@/components/typography';
@@ -60,14 +60,24 @@ function hasWord(line: string, word: string): boolean {
     return new RegExp(`(^|\\s)${escaped(word)}(?=\\s|$)`).test(line);
 }
 
+/** A placeholder for a required argument, such as `<NAME>`, which the box asks to be replaced. */
+const PLACEHOLDER = /<[^<>\s]+>/g;
+
+/** The start of a line for `command`: its name and a placeholder for each required argument. */
+function commandStart(command: string, help: CommandHelp | null | undefined): string {
+    const required = (help?.arguments ?? []).filter((argument) => argument.required).map((argument) => argument.name);
+    return [command, ...required].join(' ');
+}
+
 /**
  * The command line with `option` added for `command`: a switch is added, or taken out when it is
  * already there; an option that takes a value is added as `--name=`, ready for its value, or as
- * `--name=value` in place of any value it had. A line for another command starts again with `command`.
+ * `--name=value` in place of any value it had. A line for another command starts again with `command`
+ * and its required arguments.
  */
-function withOption(line: string, command: string, option: HelpOption, value?: string): string {
+function withOption(line: string, command: string, help: CommandHelp, option: HelpOption, value?: string): string {
     const trimmed = line.trim();
-    const base = trimmed.split(/\s+/)[0] === command ? trimmed : command;
+    const base = trimmed.split(/\s+/)[0] === command ? trimmed : commandStart(command, help);
 
     if (option.value === null) {
         if (!option.repeatable && hasWord(base, option.flag)) {
@@ -128,7 +138,7 @@ function Options({
                             <li key={option.flag} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                                 <button
                                     type="button"
-                                    onClick={() => onChange(withOption(line, command, option))}
+                                    onClick={() => onChange(withOption(line, command, help, option))}
                                     aria-pressed={inUse(option)}
                                     className="rounded px-1.5 py-0.5 font-mono text-zinc-800 hover:bg-zinc-100 aria-pressed:bg-zinc-200 dark:text-white dark:hover:bg-zinc-800 dark:aria-pressed:bg-zinc-700"
                                 >
@@ -147,7 +157,7 @@ function Options({
                                             <button
                                                 key={value}
                                                 type="button"
-                                                onClick={() => onChange(withOption(line, command, option, value))}
+                                                onClick={() => onChange(withOption(line, command, help, option, value))}
                                                 aria-pressed={hasWord(line, `${option.flag}=${value}`)}
                                                 className="rounded border border-zinc-200 px-1.5 font-mono hover:bg-zinc-100 aria-pressed:bg-zinc-200 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:aria-pressed:bg-zinc-700"
                                             >
@@ -188,19 +198,48 @@ function Available({
     // Each command's help once loaded, or null when it couldn't be read.
     const [helps, setHelps] = useState<Record<string, CommandHelp | null>>({});
 
-    const toggle = (name: string) => {
-        setOpen((current) => ({ ...current, [name]: !current[name] }));
+    // The box's line now, for a help that arrives after the person typed on.
+    const latestLine = useRef(line);
+    latestLine.current = line;
+
+    /** Loads a command's help once, then calls `then` with it. */
+    const loadHelp = (name: string, then?: (help: CommandHelp | null) => void) => {
         if (name in helps) {
+            then?.(helps[name]);
             return;
         }
+        const done = (help: CommandHelp | null) => {
+            setHelps((current) => ({ ...current, [name]: help }));
+            then?.(help);
+        };
         router.reload({
             data: { list: true, help: name },
             only: ['command_help'],
             onSuccess: (page) => {
                 const loaded = (page.props as Partial<Props>).command_help;
-                setHelps((current) => ({ ...current, [name]: loaded?.name === name ? loaded.help : null }));
+                done(loaded?.name === name ? loaded.help : null);
             },
-            onError: () => setHelps((current) => ({ ...current, [name]: null })),
+            onError: () => done(null),
+        });
+    };
+
+    const toggle = (name: string) => {
+        setOpen((current) => ({ ...current, [name]: !current[name] }));
+        loadHelp(name);
+    };
+
+    /** Starts the box with the command, then adds its required arguments once its help is in. */
+    const pick = (name: string) => {
+        if (name in helps) {
+            onChange(`${commandStart(name, helps[name])} `);
+            return;
+        }
+        onChange(`${name} `);
+        loadHelp(name, (help) => {
+            const start = commandStart(name, help);
+            if (start !== name && latestLine.current.trim() === name) {
+                onChange(`${start} `);
+            }
         });
     };
 
@@ -265,7 +304,7 @@ function Available({
                                 <div className="flex items-start">
                                     <button
                                         type="button"
-                                        onClick={() => onChange(`${command.name} `)}
+                                        onClick={() => pick(command.name)}
                                         className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 px-4 py-2 text-left hover:bg-zinc-50 dark:hover:bg-zinc-700/50"
                                     >
                                         <span className="font-mono text-sm">{command.name}</span>
@@ -308,14 +347,43 @@ export default function Commands({ site, history, is_busy, listed, available }: 
     const form = useForm({ command: '' });
     const box: RefObject<HTMLInputElement | null> = useRef(null);
 
-    /** Puts `line` in the box and the cursor at its end, ready for a value or the next argument. */
-    const putInBox = (line: string) => {
-        form.setData('command', line);
-        window.requestAnimationFrame(() => {
-            box.current?.focus();
-            box.current?.setSelectionRange(line.length, line.length);
-        });
+    /** Selects the first placeholder from `from` on, or the first one at all, so typing replaces it. */
+    const selectPlaceholder = (line: string, from: number): boolean => {
+        const placeholders = [...line.matchAll(PLACEHOLDER)];
+        const next = placeholders.find((match) => match.index >= from) ?? placeholders[0];
+        if (next === undefined) {
+            return false;
+        }
+        box.current?.setSelectionRange(next.index, next.index + next[0].length);
+        return true;
     };
+
+    /**
+     * Puts `line` in the box with its first required argument's placeholder selected, so typing
+     * replaces it, or else the cursor at its end, ready for a value or the next argument.
+     */
+    const putInBox = (line: string) => {
+        if (line === form.data.command) {
+            box.current?.focus();
+            return;
+        }
+        placeCursor.current = true;
+        form.setData('command', line);
+    };
+
+    // Set by putInBox, so the cursor is placed once the box shows the new line, and not before.
+    const placeCursor = useRef(false);
+    useLayoutEffect(() => {
+        if (!placeCursor.current) {
+            return;
+        }
+        placeCursor.current = false;
+        const line = form.data.command;
+        box.current?.focus();
+        if (!selectPlaceholder(line, 0)) {
+            box.current?.setSelectionRange(line.length, line.length);
+        }
+    }, [form.data.command]);
 
     useEffect(() => {
         if (!is_busy) {
@@ -354,6 +422,19 @@ export default function Commands({ site, history, is_busy, listed, available }: 
                         ref={box}
                         value={form.data.command}
                         onChange={(event) => form.setData('command', event.target.value)}
+                        onKeyDown={(event) => {
+                            // Tab moves to the next required argument still to fill in.
+                            const plainTab =
+                                event.key === 'Tab' &&
+                                !event.shiftKey &&
+                                !event.altKey &&
+                                !event.ctrlKey &&
+                                !event.metaKey;
+                            const target = event.currentTarget;
+                            if (plainTab && selectPlaceholder(target.value, target.selectionEnd ?? 0)) {
+                                event.preventDefault();
+                            }
+                        }}
                         placeholder="migrate:status"
                         aria-label="Command"
                         aria-invalid={form.errors.command ? true : undefined}
@@ -366,6 +447,10 @@ export default function Commands({ site, history, is_busy, listed, available }: 
                     </Button>
                 </div>
                 {form.errors.command && <p className="text-sm text-destructive">{form.errors.command}</p>}
+                <Text>
+                    A command's required arguments are put in as placeholders, such as &lt;NAME&gt;. Type over each one,
+                    and press Tab to go to the next.
+                </Text>
                 <Text>
                     A command can't ask questions here, so give it everything as arguments or options. It is stopped
                     after 10 minutes.

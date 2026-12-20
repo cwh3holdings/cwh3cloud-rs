@@ -13,6 +13,8 @@ pub enum LineError {
     NoCommand,
     #[error("`{0}` can't run here.")]
     Refused(String),
+    #[error("Replace {0} with a value.")]
+    Placeholder(String),
 }
 
 /// The arguments in a command line, split the way a shell would, with '…', "…" and \ quoting.
@@ -80,8 +82,19 @@ pub fn checked_arguments(line: &str) -> Result<Vec<String>, LineError> {
     if REFUSED.contains(&name.as_str()) {
         return Err(LineError::Refused(name.clone()));
     }
+    if let Some(placeholder) = arguments.iter().find(|argument| is_placeholder(argument)) {
+        return Err(LineError::Placeholder(placeholder.clone()));
+    }
 
     Ok(arguments)
+}
+
+/// A required argument's placeholder the Commands page puts in, such as `<NAME>`, still to be replaced.
+fn is_placeholder(argument: &str) -> bool {
+    argument
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|name| !name.is_empty() && !name.contains(['<', '>']))
 }
 
 /// A command's name, such as `migrate` or `queue:retry-batch`. The server script checks the same.
@@ -375,6 +388,11 @@ mod tests {
         assert_eq!(checked_arguments("Migrate"), Err(LineError::NoCommand));
         assert_eq!(checked_arguments("serve"), Err(LineError::Refused("serve".to_owned())));
         assert!(checked_arguments("queue:retry-batch 3").is_ok());
+        assert_eq!(
+            checked_arguments("users:create Ada <EMAIL>"),
+            Err(LineError::Placeholder("<EMAIL>".to_owned()))
+        );
+        assert!(checked_arguments("posts:publish '<b>Hi</b>'").is_ok());
         assert!(!is_command_name("cache:"));
         assert!(!is_command_name("a;b"));
     }
