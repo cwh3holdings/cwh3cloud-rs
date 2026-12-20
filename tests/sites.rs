@@ -1,5 +1,6 @@
-use app::models::{SetupStatus, Site, User};
+use app::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, SetupStatus, Site, User};
 use laravel::http::client;
+use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -194,6 +195,49 @@ async fn a_failed_setup_can_be_tried_again(app: Application) -> laravel::Result<
     let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
     assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
     assert_eq!(site.port, 8102);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_made_before_setups_were_recorded_can_finish_its_setup(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = Site::factory().create().await?;
+    assert!(site.setup_status.is_none());
+    assert!(!site.can_use_storage());
+    create!(Deployment {
+        site_id: site.id,
+        kind: DeploymentKind::Deploy,
+        trigger: DeploymentTrigger::Manual,
+        status: DeploymentStatus::Succeeded,
+    })
+    .await?;
+    let processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-create *",
+        format!("port={}\n", site.port),
+    );
+
+    app.post(format!("/sites/{}/setup", site.name))
+        .acting_as(&user)
+        .from(&format!("/sites/{}", site.name))
+        .await
+        .assert_redirect_to(format!("/sites/{}", site.name));
+
+    processes.assert_ran(&format!(
+        "sudo -n /opt/cwh3/bin/cwh3-site-create {} {}",
+        site.name, site.domain
+    ));
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
+    assert!(site.setup_output.contains("wasn't deployed again"));
+    assert!(site.can_use_storage());
+    assert_eq!(
+        Deployment::query()
+            .filter(Deployment::site_id.eq(site.id))
+            .count()
+            .await?,
+        1
+    );
 
     Ok(())
 }

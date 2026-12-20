@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { SiteSetupNotice } from '@/components/site-setup-notice';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import {
     AlertDialog,
@@ -30,6 +31,7 @@ type Identity = {
 type Props = {
     site: {
         name: string;
+        setup_status: Status | null;
         email_status: Status | null;
         email_output: string;
     };
@@ -187,7 +189,11 @@ export default function Email({
             )}
 
             {!can_use_email ? (
-                <Text>Email can be set up once the Site has been created from CWH3 Cloud and has a Domain.</Text>
+                site.setup_status === 'succeeded' ? (
+                    <Text>Email can be set up once the Site has a Domain to send from.</Text>
+                ) : (
+                    <SiteSetupNotice service="Email" site={site} />
+                )
             ) : status === null ? (
                 <div className="max-w-2xl space-y-4">
                     <Text>Setting up email will:</Text>
