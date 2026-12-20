@@ -80,3 +80,52 @@ async fn the_question_cant_be_asked_through_the_consoles_own_domain(app: Applica
 
     Ok(())
 }
+
+/// The Console as it runs on the server: in production, where Laravel turns away a request whose
+/// host it doesn't trust. The database isn't refreshed, which only `testing` allows, so these tests
+/// ask without a domain, which the Console answers before it reads any Site.
+fn app_in_production() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "production"),
+            ("APP_URL", "https://console.example.com"),
+            ("SESSION_DRIVER", "memory"),
+            ("CACHE_STORE", "memory"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = app_in_production)]
+async fn caddy_gets_past_the_host_check_in_production(app: Application) -> laravel::Result<()> {
+    // Caddy asks straight at the Console's port, so the host is 127.0.0.1, not the Console's
+    // domain. A 403 is the Console's own answer; 400 would be the host check turning Caddy away.
+    app.get("/api/caddy/ask")
+        .header("host", "127.0.0.1:8001")
+        .await
+        .assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_in_production)]
+async fn other_hosts_are_still_turned_away_in_production(app: Application) -> laravel::Result<()> {
+    app.get("/api/caddy/ask")
+        .header("host", "console.example.com")
+        .await
+        .assert_status(403);
+    app.get("/api/caddy/ask")
+        .header("host", "www.console.example.com")
+        .await
+        .assert_status(403);
+    app.get("/api/caddy/ask")
+        .header("host", "evil.example.net")
+        .await
+        .assert_status(400);
+    app.get("/api/caddy/ask")
+        .header("host", "203.0.113.7:8001")
+        .await
+        .assert_status(400);
+
+    Ok(())
+}
