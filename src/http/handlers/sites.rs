@@ -337,9 +337,10 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
     ))
 }
 
-/// Runs a failed setup again. Every step of it is safe to repeat.
+/// Runs a failed setup again, or finishes the setup of a Site made before the Console recorded
+/// setups. Every step of it is safe to repeat, and a Site with Deployments isn't deployed again.
 pub async fn retry_setup(mut site: Site, session: Session) -> laravel::Result<Redirect> {
-    if site.setup_status != Some(SetupStatus::Failed) {
+    if site.setup_status != Some(SetupStatus::Failed) && !site.setup_was_never_recorded() {
         session.flash("status", "The Site's setup isn't waiting to be tried again.".to_owned());
         return Ok(redirect!(show, &site));
     }
