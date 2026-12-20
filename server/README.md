@@ -59,7 +59,9 @@ The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu`
 
 The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console` and `journalctl -u cwh3-console-worker` for background jobs such as Deployments.
 
-A Site's Domains get their HTTPS certificates on demand, at the first visit, and only once the Console confirms the Domain's DNS points at this server, so a Site can be created before its DNS is set. On a server set up before this, the Caddyfile gets its `on_demand_tls` block the next time a Site is created or its Domains change.
+A Site's Domains get their HTTPS certificates on demand, at the first visit, and only once the Console confirms the Domain's DNS points at this server, so a Site can be created before its DNS is set. On a server set up before this, the Caddyfile gets its `on_demand_tls` block at the next Console update.
+
+Each Site's Caddy file is written from one template (`write_site_caddy` in `lib/cwh3-site.sh`). Whenever the Console deploys a new Build of itself, and on every run of `bootstrap.sh` (so `sudo cwh3-update` and the Updates page too), `cwh3-site-caddy-refresh` rewrites every Site's Caddy file from that template, keeping its Domains, so a Site created before a change to the template (such as logging its requests) gets the change without anyone touching it. Caddy checks the whole config first; if it rejects it, every file is put back and Caddy keeps running as it was. A file the Console didn't write is left alone, and the script names it.
 
 Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and its own Caddy file. You can run the scripts by hand as root:
 
@@ -77,6 +79,7 @@ sudo /opt/cwh3/bin/cwh3-site-inspect demo site
 sudo /opt/cwh3/bin/cwh3-site-logs demo 50
 sudo /opt/cwh3/bin/cwh3-site-queue demo status
 sudo /opt/cwh3/bin/cwh3-site-schedule demo on
+sudo /opt/cwh3/bin/cwh3-site-caddy-refresh
 ```
 
 ## Trying the script in a container

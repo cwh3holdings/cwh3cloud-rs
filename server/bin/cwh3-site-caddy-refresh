@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Rewrites every Site's Caddy file with write_site_caddy (lib/cwh3-site.sh),
+# keeping the Domains it serves and the ones it redirects, so a Site created
+# before that file changed (to log its requests, say, or to get certificates
+# on demand) gets the change too. Without this a Site's Caddy file is only
+# written when the Site is created or its Domains change.
+#
+# cwh3-console-deploy runs it each time the Console deploys a new Build of
+# itself, and bootstrap.sh (so `sudo cwh3-update` and the Updates page) on
+# every run. Safe to run again: a file that is already current is left as it
+# is, and Caddy is reloaded only when one changed.
+#
+# It only touches Sites cwh3-site-create made, never the Console's own file. A
+# file it can't read the Domains from is left alone and named. Caddy checks
+# the whole config before the reload; if it rejects it, every file is put back
+# and Caddy keeps running as it was.
+#
+# Usage (as root): cwh3-site-caddy-refresh
+# Exit codes: 64 usage, 1 Caddy rejected the new files (every one was put back).
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 0 ]] || die "Usage: $0" 64
+
+# site_caddy_blocks FILE
+# Prints the site addresses of each top-level block in FILE, one block per
+# line, separated by single spaces.
+site_caddy_blocks() {
+	grep -E '^[^[:space:]#].*\{[[:space:]]*$' "$1" | sed 's/{[[:space:]]*$//; s/,/ /g' |
+		tr -s ' \t' ' ' | sed 's/^ //; s/ $//'
+}
+
+# Whether every word in a space-separated list is a valid Domain.
+all_domains() {
+	local domain list
+	read -ra list <<<"$1"
+	for domain in "${list[@]}"; do
+		[[ "$domain" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] || return 1
+	done
+}
+
+[[ -d "$CADDY_SITES_DIR" ]] || exit 0
+ensure_on_demand_ask
+
+backups=$(mktemp -d)
+trap 'rm -rf "$backups"' EXIT
+changed=()
+skipped=()
+
+for conf in "$SITES_CONF_DIR"/*.conf; do
+	[[ -e "$conf" ]] || continue
+	name=$(basename "$conf" .conf)
+	[[ "$name" =~ ^[a-z][a-z0-9_]{1,30}$ && "$name" != console ]] || continue
+	file="$CADDY_SITES_DIR/$name.caddy"
+	[[ -f "$file" ]] || continue
+	(load_site "$name") 2>/dev/null || {
+		skipped+=("$name (its Site file is incomplete)")
+		continue
+	}
+	load_site "$name"
+
+	# The same lock as cwh3-site-domains, so a Domains change can't land in
+	# between reading this file and rewriting it.
+	exec {lock}>"/run/lock/cwh3-site-domains-$name.lock"
+	if ! flock -w 60 "$lock"; then
+		skipped+=("$name (its Domains were being changed)")
+		continue
+	fi
+
+	mapfile -t blocks < <(site_caddy_blocks "$file")
+	redirects=$(grep -cE '^[[:space:]]+redir ' "$file" || true)
+	served="${blocks[0]:-}"
+	redirected="${blocks[1]:-}"
+	if [[ ${#blocks[@]} -lt 1 || ${#blocks[@]} -gt 2 ]] ||
+		[[ ${#blocks[@]} -eq 2 && "$redirects" != 1 ]] || [[ ${#blocks[@]} -eq 1 && "$redirects" != 0 ]] ||
+		! all_domains "$served $redirected" || [[ "${served%% *}" != "$SITE_DOMAIN" ]]; then
+		skipped+=("$name (its Caddy file isn't one the Console wrote)")
+		continue
+	fi
+
+	cp -p "$file" "$backups/$name.caddy"
+	write_site_caddy "$name" "$SITE_PORT" "$served" "$redirected"
+	if cmp -s "$file" "$backups/$name.caddy"; then
+		rm -f "$backups/$name.caddy"
+	else
+		chmod --reference="$backups/$name.caddy" "$file"
+		changed+=("$name")
+	fi
+done
+
+for site in "${skipped[@]}"; do
+	echo "Left the Caddy file of $site as it is." >&2
+done
+
+if [[ ${#changed[@]} -eq 0 ]]; then
+	echo "Every Site's Caddy file is current."
+	exit 0
+fi
+
+if ! validate_caddy; then
+	for name in "${changed[@]}"; do
+		cp -p "$backups/$name.caddy" "$CADDY_SITES_DIR/$name.caddy"
+	done
+	die "Caddy rejected the new Caddy files of: ${changed[*]}. Each Site keeps its old one."
+fi
+if systemctl is-active --quiet caddy; then
+	systemctl reload caddy
+fi
+echo "Brought the Caddy files of these Sites up to date: ${changed[*]}"

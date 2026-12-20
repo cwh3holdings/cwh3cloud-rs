@@ -70,6 +70,13 @@ install -m 755 "$target"/server/bin/cwh3-* /opt/cwh3/bin/
 install -m 644 "$target"/server/lib/*.sh /opt/cwh3/lib/
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
 
+echo "==> Bringing every Site's Caddy file up to date"
+# A Site's Caddy file is otherwise only written when the Site is created or its Domains
+# change, so older Sites would miss what this Build changed in it. A file Caddy rejects is
+# put back and doesn't stop the Console's update.
+/opt/cwh3/bin/cwh3-site-caddy-refresh ||
+	echo "The Sites keep their old Caddy files. Run sudo /opt/cwh3/bin/cwh3-site-caddy-refresh on the server to see why."
+
 echo "==> Switching to Release $RELEASE"
 switch_current "$CONSOLE_HOME" "$RELEASE" "$CONSOLE_USER"
 schedule_console_restart "$previous"
