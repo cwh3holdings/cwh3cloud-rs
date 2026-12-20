@@ -129,7 +129,41 @@ async fn the_page_lists_the_history_and_on_request_the_sites_commands(app: Appli
         .assert_inertia()
         .equals("available.0.commands.0.name", "migrate")
         .equals("available.1.namespace", "posts")
-        .equals("available.1.commands.0.name", "posts:publish");
+        .equals("available.1.commands.0.name", "posts:publish")
+        // The History's refresh while a command runs doesn't list the commands again.
+        .reload_only(&["history", "is_busy"])
+        .await
+        .missing("available");
+    assert_eq!(processes.ran().len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_commands_options_load_only_when_asked_for(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site().await?;
+    let processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-command demo help migrate",
+        "Run the pending migrations\n\nUsage: app migrate [OPTIONS]\n\nOptions:\n      --step <STEP>\n          How many to run\n\n  -q, --quiet\n          Show errors only\n",
+    );
+
+    let page = app
+        .get("/sites/demo/commands?help=migrate")
+        .acting_as(&user)
+        .await
+        .assert_inertia();
+    page.missing("command_help");
+    assert!(processes.ran().is_empty());
+
+    page.reload_only(&["command_help"])
+        .await
+        .equals("command_help.name", "migrate")
+        .equals("command_help.help.usage", "migrate [OPTIONS]")
+        .equals("command_help.help.options.0.flag", "--step")
+        .equals("command_help.help.options.0.value", "STEP")
+        .equals("command_help.help.options.1.short", "-q");
+    assert_eq!(processes.ran().len(), 1);
 
     Ok(())
 }

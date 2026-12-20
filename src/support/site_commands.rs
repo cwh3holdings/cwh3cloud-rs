@@ -172,6 +172,180 @@ pub fn available(help: &str) -> Vec<CommandGroup> {
     groups
 }
 
+/// What a Site's `help COMMAND` says about one command: how to call it, its arguments and every option.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct CommandHelp {
+    /// The usage line without the binary's name, such as `migrate [OPTIONS] <NAME>`.
+    pub usage: String,
+    pub arguments: Vec<HelpArgument>,
+    pub options: Vec<HelpOption>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct HelpArgument {
+    /// The argument's name as help shows it, such as `<NAME>` or `[EMAIL]`.
+    pub name: String,
+    pub required: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct HelpOption {
+    /// What goes in the command line, such as `--force`: the long form when there is one.
+    pub flag: String,
+    /// The short form, such as `-f`, when there is one.
+    pub short: Option<String>,
+    /// The name of the value it takes, such as `STEP`, or `None` for a switch.
+    pub value: Option<String>,
+    /// Whether it can be given more than once, such as `-v -v`.
+    pub repeatable: bool,
+    pub description: String,
+    pub default: Option<String>,
+    pub possible_values: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Other,
+    Arguments,
+    Options,
+}
+
+/// Reads the long help a Site's `help COMMAND` prints, or `None` when it isn't help.
+pub fn command_help(text: &str) -> Option<CommandHelp> {
+    let mut help = CommandHelp::default();
+    let mut section = Section::Other;
+    let mut found_usage = false;
+    // The lines under the entry being read, and whether they are a "Possible values:" list.
+    let mut details: Vec<String> = Vec::new();
+    let mut in_value_list = false;
+
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let trimmed = line.trim();
+
+        if indent == 0 && !trimmed.is_empty() {
+            finish_entry(&mut help, section, &mut details);
+            in_value_list = false;
+            if let Some(usage) = trimmed.strip_prefix("Usage: ") {
+                found_usage = true;
+                help.usage = usage.split_once(' ').map_or(usage, |(_, rest)| rest).to_owned();
+            }
+            section = match trimmed {
+                "Arguments:" => Section::Arguments,
+                "Options:" => Section::Options,
+                _ => Section::Other,
+            };
+            continue;
+        }
+        if section == Section::Other || trimmed.is_empty() {
+            continue;
+        }
+
+        if indent < 6 || (section == Section::Options && trimmed.starts_with("--") && indent < 10) {
+            // A new entry: "  -f, --force", "      --step <STEP>" or "  <NAME>", maybe with its
+            // description on the same line after two spaces.
+            finish_entry(&mut help, section, &mut details);
+            in_value_list = false;
+            let (spec, description) = trimmed.split_once("  ").unwrap_or((trimmed, ""));
+            details.push(spec.trim().to_owned());
+            details.push(description.trim().to_owned());
+        } else if !details.is_empty() {
+            if trimmed == "Possible values:" {
+                in_value_list = true;
+            } else if in_value_list && let Some(value) = trimmed.strip_prefix("- ") {
+                let name = value.split_once(':').map_or(value, |(name, _)| name);
+                details.push(format!("[possible value: {}]", name.trim()));
+            } else {
+                in_value_list = false;
+                details.push(trimmed.to_owned());
+            }
+        }
+    }
+    finish_entry(&mut help, section, &mut details);
+
+    found_usage.then_some(help)
+}
+
+/// Turns the lines of one argument or option, its spec first, into an entry of `help`.
+fn finish_entry(help: &mut CommandHelp, section: Section, details: &mut Vec<String>) {
+    if details.is_empty() {
+        return;
+    }
+    let lines = std::mem::take(details);
+    let spec = &lines[0];
+
+    let mut description = Vec::new();
+    let mut default = None;
+    let mut possible_values = Vec::new();
+    for line in &lines[1..] {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            for note in line[1..line.len() - 1].split("] [") {
+                if let Some(value) = note.strip_prefix("default: ") {
+                    default = Some(value.to_owned());
+                } else if let Some(values) = note.strip_prefix("possible values: ") {
+                    possible_values.extend(values.split(", ").map(str::to_owned));
+                } else if let Some(value) = note.strip_prefix("possible value: ") {
+                    possible_values.push(value.to_owned());
+                }
+            }
+        } else {
+            description.push(line.as_str());
+        }
+    }
+    let description = description.join(" ");
+
+    match section {
+        Section::Arguments => {
+            let name = spec.trim_end_matches("...").to_owned();
+            if name.starts_with('<') || name.starts_with('[') {
+                help.arguments.push(HelpArgument {
+                    required: name.starts_with('<'),
+                    name,
+                    description,
+                });
+            }
+        }
+        Section::Options => {
+            let repeatable = spec.ends_with("...");
+            let spec = spec.trim_end_matches("...");
+            let (flags, value) = match spec.find(['<', '[', '=']) {
+                Some(start) => (&spec[..start], Some(&spec[start..])),
+                None => (spec, None),
+            };
+            let value = value
+                .map(|value| value.trim_matches(|char: char| matches!(char, ' ' | '=' | '<' | '>' | '[' | ']')))
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+
+            let mut long = None;
+            let mut short = None;
+            for flag in flags.split(',').map(str::trim) {
+                if flag.starts_with("--") {
+                    long = Some(flag.to_owned());
+                } else if flag.starts_with('-') {
+                    short = Some(flag.to_owned());
+                }
+            }
+            if let Some(flag) = long.clone().or_else(|| short.clone()) {
+                help.options.push(HelpOption {
+                    flag,
+                    short: short.filter(|_| long.is_some()),
+                    value,
+                    repeatable,
+                    description,
+                    default,
+                    possible_values,
+                });
+            }
+        }
+        Section::Other => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +392,51 @@ mod tests {
 
         assert_eq!(written, r#"users:create 'Ada L' 'it'\''s' ''"#);
         assert_eq!(arguments(&written).unwrap(), original);
+    }
+
+    #[test]
+    fn reads_every_argument_and_option_of_a_command() {
+        let text = "Run the pending migrations.\n\nUsage: app migrate [OPTIONS] <NAME> [EMAIL]\n\nArguments:\n  <NAME>\n          The user's name\n\n  [EMAIL]\n          Optional email to send to\n\nOptions:\n  -f, --force\n          Force the operation to run when in production, even though this is a long description that\n          should wrap past the width\n\n      --step <STEP>\n          The number of migrations to roll back\n          \n          [default: 1]\n\n      --format <FORMAT>\n          Pick a format\n          \n          [possible values: json, table]\n\n      --mode <MODE>\n          Pick a mode\n\n          Possible values:\n          - fast: Skip the checks\n          - safe: Check everything\n\n  -v, --verbose...\n          Increase output detail (-v, -vv, -vvv)\n\n  -h, --help\n          Print help (see a summary with '-h')\n";
+
+        let help = command_help(text).unwrap();
+
+        assert_eq!(help.usage, "migrate [OPTIONS] <NAME> [EMAIL]");
+        assert_eq!(help.arguments.len(), 2);
+        assert!(help.arguments[0].required);
+        assert_eq!(help.arguments[1].name, "[EMAIL]");
+        assert!(!help.arguments[1].required);
+        let flags: Vec<_> = help.options.iter().map(|option| option.flag.as_str()).collect();
+        assert_eq!(
+            flags,
+            ["--force", "--step", "--format", "--mode", "--verbose", "--help"]
+        );
+        assert_eq!(help.options[0].short.as_deref(), Some("-f"));
+        assert_eq!(help.options[0].value, None);
+        assert_eq!(
+            help.options[0].description,
+            "Force the operation to run when in production, even though this is a long description that should wrap past the width"
+        );
+        assert_eq!(help.options[1].value.as_deref(), Some("STEP"));
+        assert_eq!(help.options[1].default.as_deref(), Some("1"));
+        assert_eq!(help.options[1].description, "The number of migrations to roll back");
+        assert_eq!(help.options[2].possible_values, ["json", "table"]);
+        assert_eq!(help.options[3].possible_values, ["fast", "safe"]);
+        assert_eq!(help.options[3].description, "Pick a mode");
+        assert!(help.options[4].repeatable);
+    }
+
+    #[test]
+    fn reads_help_with_descriptions_on_the_same_line() {
+        let text = "Usage: app cache:clear [OPTIONS]\n\nOptions:\n      --store <STORE>  The store to clear\n  -q, --quiet          Show errors only\n";
+
+        let help = command_help(text).unwrap();
+
+        assert!(help.arguments.is_empty());
+        assert_eq!(help.options[0].flag, "--store");
+        assert_eq!(help.options[0].value.as_deref(), Some("STORE"));
+        assert_eq!(help.options[0].description, "The store to clear");
+        assert_eq!(help.options[1].short.as_deref(), Some("-q"));
+        assert_eq!(command_help("error: unknown command `nope`"), None);
     }
 
     #[test]
