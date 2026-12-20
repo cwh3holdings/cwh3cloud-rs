@@ -327,6 +327,23 @@ export default function Show({
                 </Alert>
             )}
 
+            {site.setup_status === null && !is_console && (
+                <div className={cn(panel, 'space-y-3')}>
+                    <div className="flex items-center gap-3">
+                        <Heading>Setup</Heading>
+                        <Badge variant="zinc">Not recorded</Badge>
+                        <Button size="sm" className="ms-auto" onClick={() => router.post(`/sites/${site.name}/setup`)}>
+                            Finish setup
+                        </Button>
+                    </div>
+                    <Text className="text-sm">
+                        This Site was made before the Console kept a record of setting Sites up, so Storage, Email and
+                        CDN can't be set up yet. Finishing setup checks the Site's Domains and DNS on the Shared Server
+                        and records the result. It won't deploy again.
+                    </Text>
+                </div>
+            )}
+
             {site.setup_status && site.setup_status !== 'succeeded' && (
                 <div className={cn(panel, 'space-y-3')}>
                     <div className="flex items-center gap-3">

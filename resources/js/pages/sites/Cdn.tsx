@@ -37,7 +37,6 @@ type Props = {
     distribution_status: string | null;
     public_folder: string;
     can_use_cdn: boolean;
-    can_use_storage: boolean;
     is_configured: boolean;
     is_busy: boolean;
 };
@@ -95,7 +94,6 @@ export default function Cdn({
     distribution_status,
     public_folder,
     can_use_cdn,
-    can_use_storage,
     is_configured,
     is_busy,
 }: Props) {
@@ -160,11 +158,9 @@ export default function Cdn({
             {!can_use_cdn ? (
                 <div className="space-y-3">
                     <Text>The CDN serves files from the Site's bucket, so set up Storage first.</Text>
-                    {can_use_storage && (
-                        <Button asChild variant="outline">
-                            <a href={`/sites/${site.name}/storage`}>Open Storage</a>
-                        </Button>
-                    )}
+                    <Button asChild variant="outline">
+                        <a href={`/sites/${site.name}/storage`}>Open Storage</a>
+                    </Button>
                 </div>
             ) : status === null ? (
                 <form

@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { SiteSetupNotice } from '@/components/site-setup-notice';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import {
     AlertDialog,
@@ -24,6 +25,7 @@ type Status = 'queued' | 'running' | 'succeeded' | 'failed';
 type Props = {
     site: {
         name: string;
+        setup_status: Status | null;
         storage_bucket: string | null;
         storage_status: Status | null;
         storage_output: string;
@@ -132,7 +134,7 @@ export default function Storage({ site, bucket, domains, can_use_storage, is_con
             )}
 
             {!can_use_storage ? (
-                <Text>Storage can be set up once the Site has been created from CWH3 Cloud.</Text>
+                <SiteSetupNotice service="Storage" site={site} />
             ) : status === null ? (
                 <div className="max-w-2xl space-y-4">
                     <Text>Setting up storage will:</Text>

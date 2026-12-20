@@ -118,6 +118,12 @@ impl Site {
         matches!(self.cdn_status, Some(SetupStatus::Queued | SetupStatus::Running))
     }
 
+    /// Whether the Site was made before the Console kept a record of setting Sites up, so its
+    /// setup has never been recorded. Running it once records it; it won't deploy again.
+    pub fn setup_was_never_recorded(&self) -> bool {
+        !self.is_console() && self.setup_status.is_none()
+    }
+
     /// Whether the Site's AWS Services (Storage, Email) may be set up: once the Site itself is
     /// set up, and never for the Console, whose `.env` holds its own AWS key.
     pub fn can_use_aws_services(&self) -> bool {
