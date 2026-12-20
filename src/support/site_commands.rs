@@ -130,6 +130,66 @@ pub fn line(arguments: &[String]) -> String {
         .join(" ")
 }
 
+/// What the Commands page shows in place of a secret.
+pub const HIDDEN: &str = "********";
+
+/// Words in an option's name that mean its value is a secret, such as `--password` or `--api-token`.
+const SECRET_WORDS: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "api-key",
+    "credential",
+];
+
+/// Whether an option, such as `--password` or `--db-password`, takes a secret.
+fn is_secret_option(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace('_', "-");
+    SECRET_WORDS.iter().any(|word| name.contains(word))
+}
+
+/// The arguments with the values of secret options, such as `--password=…` or `--password …`,
+/// replaced by [`HIDDEN`], and the values that were hidden.
+pub fn redacted(arguments: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut shown = Vec::with_capacity(arguments.len());
+    let mut secrets = Vec::new();
+    let mut next_is_secret = false;
+    for argument in arguments {
+        if std::mem::take(&mut next_is_secret) && !argument.starts_with('-') {
+            secrets.push(argument.clone());
+            shown.push(HIDDEN.to_owned());
+            continue;
+        }
+        match argument.strip_prefix("--").map(|option| option.split_once('=')) {
+            Some(Some((name, value))) if is_secret_option(name) => {
+                if !value.is_empty() {
+                    secrets.push(value.to_owned());
+                }
+                shown.push(format!("--{name}={HIDDEN}"));
+            }
+            Some(None) if is_secret_option(&argument[2..]) => {
+                next_is_secret = true;
+                shown.push(argument.clone());
+            }
+            _ => shown.push(argument.clone()),
+        }
+    }
+
+    (shown, secrets)
+}
+
+/// The output with every secret in it replaced by [`HIDDEN`], in case a command prints one back.
+pub fn hide_secrets(output: &str, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .filter(|secret| secret.len() >= 4)
+        .fold(output.to_owned(), |output, secret| {
+            output.replace(secret.as_str(), HIDDEN)
+        })
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct CommandGroup {
     /// The part of the commands' names before the colon, or empty for the ones without one.
@@ -380,6 +440,43 @@ fn finish_entry(help: &mut CommandHelp, section: Section, details: &mut Vec<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hides_the_values_of_secret_options() {
+        let arguments: Vec<String> = [
+            "admins:create",
+            "Ada Lovelace",
+            "--password=hunter22",
+            "--api-token",
+            "tok_123",
+            "--DB_PASSWORD",
+            "--force",
+            "--name=ada",
+        ]
+        .map(String::from)
+        .into();
+
+        let (shown, secrets) = super::redacted(&arguments);
+
+        assert_eq!(
+            shown,
+            [
+                "admins:create",
+                "Ada Lovelace",
+                "--password=********",
+                "--api-token",
+                "********",
+                "--DB_PASSWORD",
+                "--force",
+                "--name=ada",
+            ]
+        );
+        assert_eq!(secrets, ["hunter22", "tok_123"]);
+        assert_eq!(
+            super::hide_secrets("Saved hunter22 for ada.", &secrets),
+            "Saved ******** for ada."
+        );
+    }
+
     use super::*;
 
     #[test]

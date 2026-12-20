@@ -1,5 +1,4 @@
 use app::models::{Site, SiteCommand, SiteCommandStatus, User};
-use laravel::db::Json;
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -33,16 +32,62 @@ async fn a_command_runs_as_the_sites_user_with_its_arguments_as_typed(app: Appli
             "-n",
             "/opt/cwh3/bin/cwh3-site-command",
             "demo",
-            "users:create",
-            "Ada Lovelace",
-            "--admin",
-        ])
+            "-",
+        ]) && process.input() == Some(b"users:create\0Ada Lovelace\0--admin\0".as_slice())
     });
     let command = SiteCommand::query().first_or_fail().await?;
     assert_eq!(command.command, "users:create 'Ada Lovelace' --admin");
     assert_eq!(command.status, SiteCommandStatus::Succeeded);
     assert_eq!(command.output.as_deref(), Some("User created.\n"));
     assert_eq!(command.exit_code, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_password_is_hidden_everywhere_but_on_stdin(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site().await?;
+    let processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-command demo -",
+        "Created admin with password hunter22.\n",
+    );
+
+    app.post("/sites/demo/commands")
+        .acting_as(&user)
+        .form([("command", "admins:create 'Ada Lovelace' --password=hunter22")])
+        .await
+        .assert_redirect_to("/sites/demo/commands");
+
+    processes.assert_ran_where(|process| {
+        process.input() == Some(b"admins:create\0Ada Lovelace\0--password=hunter22\0".as_slice())
+            && process
+                .arguments()
+                .iter()
+                .all(|argument| argument.to_str() != Some("--password=hunter22"))
+    });
+    let command = SiteCommand::query().first_or_fail().await?;
+    assert_eq!(command.command, "admins:create 'Ada Lovelace' --password=********");
+    assert_eq!(
+        command.output.as_deref(),
+        Some("Created admin with password ********.\n")
+    );
+    let stored = laravel::db::query!("SELECT arguments FROM site_commands")
+        .scalar::<String>()
+        .await?
+        .unwrap_or_default();
+    assert!(!stored.is_empty());
+    assert!(!stored.contains("hunter22"));
+    let jobs = laravel::db::query!("SELECT COUNT(*) FROM jobs WHERE payload LIKE '%hunter22%'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(jobs, Some(0));
+
+    app.get("/sites/demo/commands")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_dont_see("hunter22");
 
     Ok(())
 }
@@ -98,11 +143,10 @@ async fn only_a_command_name_can_start_the_line(app: Application) -> laravel::Re
 async fn the_page_lists_the_history_and_on_request_the_sites_commands(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let site = demo_site().await?;
-    let arguments = Json(vec!["migrate:status".to_owned()]);
     create!(SiteCommand {
         site_id: site.id,
         command: "migrate:status",
-        arguments: arguments,
+        arguments: Some(vec!["migrate:status".to_owned()]),
         status: SiteCommandStatus::Running,
     })
     .await?;
