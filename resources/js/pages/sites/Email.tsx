@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { SiteSetupNotice } from '@/components/site-setup-notice';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import {
     AlertDialog,
@@ -30,6 +31,7 @@ type Identity = {
 type Props = {
     site: {
         name: string;
+        setup_status: Status | null;
         email_status: Status | null;
         email_output: string;
     };
@@ -187,7 +189,11 @@ export default function Email({
             )}
 
             {!can_use_email ? (
-                <Text>Email can be set up once the Site has been created from CWH3 Cloud and has a Domain.</Text>
+                site.setup_status === 'succeeded' ? (
+                    <Text>Email can be set up once the Site has a Domain to send from.</Text>
+                ) : (
+                    <SiteSetupNotice service="Email" site={site} />
+                )
             ) : status === null ? (
                 <div className="max-w-2xl space-y-4">
                     <Text>Setting up email will:</Text>
@@ -299,15 +305,23 @@ export default function Email({
                     </div>
 
                     <div className="max-w-2xl space-y-2">
-                        <SectionHeader title="In the Site's code" />
+                        <SectionHeader title="For the Site's app code" />
                         <Text>
-                            Turn on Laravel Rust's ses feature so its mailer can send through SES. To require email
-                            verification on signup, the User model derives MustVerifyEmail and the routes use the
-                            RequireVerifiedEmail middleware.
+                            There's nothing here for you to run. Setup did all of the server's part, including the
+                            Site's .env. This note is for whoever writes the Site's app, usually Claude Code, which
+                            learns it from the <TextLink href="/skills">Claude skills</TextLink>.
+                        </Text>
+                        <Text>
+                            The app needs Laravel Rust's ses feature so its mailer can send through SES. This line adds
+                            it to the app's Cargo.toml, in the Site's repo, not on the server:
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
                             cargo add laravel-rust --features ses
                         </pre>
+                        <Text>
+                            To require email verification on signup, the User model derives MustVerifyEmail and the
+                            routes use the RequireVerifiedEmail middleware.
+                        </Text>
                     </div>
                 </>
             )}

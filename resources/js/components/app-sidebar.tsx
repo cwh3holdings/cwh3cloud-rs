@@ -1,7 +1,8 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { BookOpenText, ChevronsUpDown, FolderGit2, Globe, House, LogOut, PlusCircle, Settings } from 'lucide-react';
+import { BookOpenText, ChevronsUpDown, FolderGit2, House, LogOut, PlusCircle, Settings } from 'lucide-react';
 
 import { AppLogoIcon } from '@/components/app-logo-icon';
+import { SiteIcon } from '@/components/site-icon';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
     DropdownMenu,
@@ -79,16 +80,16 @@ export function AppSidebar() {
                     </SidebarMenu>
                 </SidebarGroup>
 
-                {props.site_names.length > 0 && (
+                {props.sidebar_sites.length > 0 && (
                     <SidebarGroup>
                         <SidebarGroupLabel>Sites</SidebarGroupLabel>
                         <SidebarMenu>
-                            {props.site_names.map((siteName) => (
-                                <SidebarMenuItem key={siteName}>
-                                    <SidebarMenuButton asChild isActive={url.startsWith(`/sites/${siteName}`)}>
-                                        <Link href={`/sites/${siteName}`}>
-                                            <Globe />
-                                            <span>{siteName}</span>
+                            {props.sidebar_sites.map((site) => (
+                                <SidebarMenuItem key={site.name}>
+                                    <SidebarMenuButton asChild isActive={url.startsWith(`/sites/${site.name}`)}>
+                                        <Link href={`/sites/${site.name}`}>
+                                            <SiteIcon domain={site.domain} />
+                                            <span>{site.name}</span>
                                         </Link>
                                     </SidebarMenuButton>
                                 </SidebarMenuItem>

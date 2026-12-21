@@ -118,6 +118,12 @@ impl Site {
         matches!(self.cdn_status, Some(SetupStatus::Queued | SetupStatus::Running))
     }
 
+    /// Whether the Site was made before the Console kept a record of setting Sites up, so its
+    /// setup has never been recorded. Running it once records it; it won't deploy again.
+    pub fn setup_was_never_recorded(&self) -> bool {
+        !self.is_console() && self.setup_status.is_none()
+    }
+
     /// Whether the Site's AWS Services (Storage, Email) may be set up: once the Site itself is
     /// set up, and never for the Console, whose `.env` holds its own AWS key.
     pub fn can_use_aws_services(&self) -> bool {
@@ -173,11 +179,13 @@ impl Site {
         })
     }
 
-    /// Records the Release the Console really runs. After a Deploy or Revert of the Console,
-    /// cwh3-console-restart switches back if the new Release doesn't come up, which only shows
-    /// once the Console is running again.
+    /// Records the Console's live Release: the one `current` points to. After a Deploy or Revert of
+    /// the Console, cwh3-console-restart switches back if the new Release doesn't come up, which
+    /// only shows once the Console is running again. The link, not the Release this process runs
+    /// from, is the truth: between switching `current` and restarting, the old Release still
+    /// answers requests and would otherwise record itself as live again.
     pub async fn sync_console_release(&mut self) -> laravel::Result<()> {
-        let release = running_console_release();
+        let release = live_console_release();
         if !self.is_console() || release.is_none() || self.live_release == release {
             return Ok(());
         }
@@ -196,6 +204,22 @@ impl Site {
 pub fn running_console_release() -> Option<String> {
     let directory = std::env::current_dir().ok()?;
     let release = directory.file_name()?.to_str()?;
+    is_console_release(release).then(|| release.to_owned())
+}
+
+/// The Console Release `current` points to, read from the Release this process runs in
+/// (`/home/console/releases/<Release>`, whose `../../current` is the link). `None` outside the
+/// Shared Server.
+pub fn live_console_release() -> Option<String> {
+    let directory = std::env::current_dir().ok()?;
+    is_console_release(directory.file_name()?.to_str()?).then_some(())?;
+    linked_console_release(directory.parent()?.parent()?)
+}
+
+/// The Console Release the `current` link in `home` points to.
+fn linked_console_release(home: &std::path::Path) -> Option<String> {
+    let target = std::fs::read_link(home.join("current")).ok()?;
+    let release = target.file_name()?.to_str()?;
     is_console_release(release).then(|| release.to_owned())
 }
 
@@ -230,6 +254,20 @@ impl SiteFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_console_release_is_the_one_current_points_to() {
+        let home = std::env::temp_dir().join(format!("cwh3-console-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("releases/build-bbbbbbbbbbbb")).unwrap();
+        let _ = std::fs::remove_file(home.join("current"));
+
+        assert_eq!(linked_console_release(&home), None);
+
+        std::os::unix::fs::symlink("releases/build-bbbbbbbbbbbb", home.join("current")).unwrap();
+        assert_eq!(linked_console_release(&home).as_deref(), Some("build-bbbbbbbbbbbb"));
+
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn knows_console_release_names() {

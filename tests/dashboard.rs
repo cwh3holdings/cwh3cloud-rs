@@ -25,6 +25,8 @@ async fn the_dashboard_lists_sites_and_the_shared_server(app: Application) -> la
         .component("Dashboard")
         .has_count("sites", 2)
         .has_count("site_names", 2)
+        .has_count("sidebar_sites", 2)
+        .has("sidebar_sites.0.domain")
         .has("sites.0.domains")
         .has("server.services")
         .has("server.restart_required")
@@ -386,6 +388,28 @@ async fn a_finished_update_shows_on_the_dashboard_for_a_few_minutes(app: Applica
         .await
         .assert_ok()
         .assert_json(json!({ "status": null }));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn update_now_does_nothing_when_the_console_runs_the_newest_build(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_on("build-bbbbbbbbbbbb").await?;
+    let queue = queue::fake();
+    let _http = client::fake().with(
+        "api.github.com/repos/example/console/releases*",
+        console_releases(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb"]),
+    );
+
+    app.post("/console/update")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/")
+        .assert_session_has("status", "The Console already runs the newest Build.");
+
+    queue.assert_not_pushed::<RunDeployment>();
+    assert!(Deployment::query().first().await?.is_none());
 
     Ok(())
 }

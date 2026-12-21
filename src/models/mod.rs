@@ -1,4 +1,5 @@
 mod agent_token;
+mod certificate_ask;
 mod deployment;
 pub(crate) mod oauth;
 mod passkey;
@@ -7,6 +8,7 @@ mod site_command;
 mod user;
 
 pub use agent_token::AgentToken;
+pub use certificate_ask::{AskAnswer, CertificateAsk};
 pub use deployment::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger};
 pub use oauth::{IssuedTokens, OauthClient, OauthCode, OauthGrant};
 pub use passkey::Passkey;

@@ -1,4 +1,4 @@
-use laravel::db::Json;
+use laravel::crypt::Encrypted;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::Process;
@@ -24,10 +24,11 @@ pub struct RunSiteCommand {
 impl RunSiteCommand {
     /// Records the command and queues it for the worker.
     pub async fn queue(site: &Site, arguments: Vec<String>) -> laravel::Result<SiteCommand> {
+        let (shown, _) = site_commands::redacted(&arguments);
         let command = create!(SiteCommand {
             site_id: site.id,
-            command: site_commands::line(&arguments),
-            arguments: Json(arguments),
+            command: site_commands::line(&shown),
+            arguments: Some(arguments),
             status: SiteCommandStatus::Queued,
         })
         .await?;
@@ -44,20 +45,35 @@ impl RunSiteCommand {
 #[job(timeout = 12.minutes())]
 impl RunSiteCommand {
     async fn handle(self) -> laravel::Result<()> {
-        let mut command = self.command;
+        // Reloaded, since the arguments are encrypted and never in the job's payload.
+        let mut command = SiteCommand::find_or_fail(self.command.id).await?;
         if command.status != SiteCommandStatus::Queued {
             return Ok(());
         }
         let site = Site::find_or_fail(command.site_id).await?;
+        let Some(arguments) = command.arguments.clone().map(Encrypted::into_inner) else {
+            update!(command {
+                status: SiteCommandStatus::Failed,
+                output: Some("This command was queued before the Console was updated. Run it again.\n".to_owned()),
+                finished_at: Some(laravel::now()),
+            })
+            .await?;
+            return Ok(());
+        };
+        let (_, secrets) = site_commands::redacted(&arguments);
         update!(command {
             status: SiteCommandStatus::Running,
             started_at: laravel::now()
         })
         .await?;
 
-        let mut invocation = vec!["sudo".to_owned(), "-n".to_owned(), SCRIPT.to_owned(), site.name.clone()];
-        invocation.extend(command.arguments.0.iter().cloned());
-        let result = Process::new(invocation).timeout(11.minutes()).run().await;
+        // The arguments go on stdin, each ending in NUL, so passwords stay out of sudo's log.
+        let input: String = arguments.iter().map(|argument| format!("{argument}\0")).collect();
+        let result = Process::new(["sudo", "-n", SCRIPT, &site.name, "-"])
+            .input(input)
+            .timeout(11.minutes())
+            .run()
+            .await;
 
         let (status, output, exit_code) = match result {
             Ok(result) => {
@@ -82,7 +98,7 @@ impl RunSiteCommand {
 
         update!(command {
             status: status,
-            output: Some(tail(&output)),
+            output: Some(tail(&site_commands::hide_secrets(&output, &secrets))),
             exit_code: exit_code,
             finished_at: Some(laravel::now()),
         })

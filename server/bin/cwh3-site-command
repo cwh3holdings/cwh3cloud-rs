@@ -5,6 +5,11 @@
 # log into the Shared Server for them.
 #
 #   cwh3-site-command NAME COMMAND [ARGUMENT...]
+#   cwh3-site-command NAME -    < COMMAND\0ARGUMENT\0...
+#
+# With "-", the command and its arguments come on stdin, each ending in a NUL
+# byte, so a password among them stays out of sudo's log. The Console always
+# runs it this way.
 #
 # The arguments go to the Site's binary as they are, with no shell in
 # between, and the command gets nothing on stdin, so it can't ask questions:
@@ -24,8 +29,13 @@ set -euo pipefail
 TIME_LIMIT=10m
 
 require_root
-[[ $# -ge 2 ]] || die "Usage: $0 NAME COMMAND [ARGUMENT...]" 64
+[[ $# -ge 2 ]] || die "Usage: $0 NAME COMMAND [ARGUMENT...] | $0 NAME - < ARGUMENTS" 64
 NAME="$1"
+if [[ "$2" == - && $# -eq 2 ]]; then
+	mapfile -d '' -t ARGUMENTS
+	[[ ${#ARGUMENTS[@]} -ge 1 ]] || die "Give the command on stdin." 64
+	set -- "$NAME" "${ARGUMENTS[@]}"
+fi
 COMMAND="$2"
 shift 2
 check_site_name "$NAME"

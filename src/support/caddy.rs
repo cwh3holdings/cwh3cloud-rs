@@ -21,7 +21,9 @@ use x509_cert::der::Decode;
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
 
-use crate::models::Site;
+use laravel::http::client::{self, reqwest};
+
+use crate::models::{CertificateAsk, Site};
 use crate::support::domain_dns;
 
 const LOG_SCRIPT: &str = "/opt/cwh3/bin/cwh3-caddy-log";
@@ -31,6 +33,10 @@ const MAX_ERROR_CHARS: usize = 400;
 
 /// How long to wait for Caddy to answer one handshake.
 const TLS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long the Console's own check of the ask route may take. Caddy waits on that route during
+/// a visitor's handshake, so a slow answer is a problem of its own.
+const ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The certificate Caddy serves for one Domain.
 #[derive(Debug, PartialEq, Serialize)]
@@ -65,6 +71,10 @@ pub struct DomainRow {
     /// Whether the Domain has no certificate because its DNS doesn't point at this server yet.
     /// Caddy only asks Let's Encrypt for one once it does (see `handlers::caddy_ask`).
     pub waiting_for_dns: bool,
+    /// What the Console answered the last time Caddy asked whether it may get this Domain a
+    /// certificate. `None` when Caddy hasn't asked in the last 30 days, or its question never
+    /// reached the Console's ask route.
+    pub last_ask: Option<CertificateAsk>,
 }
 
 /// Every Domain of every Site, with the certificate Caddy serves for it when Caddy is
@@ -107,6 +117,12 @@ pub async fn domains(running: bool) -> laravel::Result<Vec<DomainRow>> {
         rows[index].waiting_for_dns = !points_here;
     }
 
+    // Read last, since the handshakes above make Caddy ask about any Domain it has no
+    // certificate for.
+    for row in &mut rows {
+        row.last_ask = CertificateAsk::recent(&row.domain, 1).await?.into_iter().next();
+    }
+
     Ok(rows)
 }
 
@@ -118,20 +134,104 @@ fn row(domain: &str, site: &str, redirect_to: Option<String>) -> DomainRow {
         certificate: None,
         last_attempt: None,
         waiting_for_dns: false,
+        last_ask: None,
     }
 }
 
 /// What Caddy logged about getting certificates, read through its whitelisted root script
 /// (docs/adr/0006), or nothing when the journal can't be read.
 async fn logged_attempts() -> HashMap<String, CertificateAttempt> {
+    read_log()
+        .await
+        .map(|log| certificate_attempts(&log))
+        .unwrap_or_default()
+}
+
+/// Caddy's certificate log entries from the last 30 days, oldest first, or `None` when the
+/// journal can't be read.
+async fn read_log() -> Option<String> {
     match Process::new(["sudo", "-n", LOG_SCRIPT])
         .timeout(15.seconds())
         .run()
         .await
     {
-        Ok(result) if result.successful() => certificate_attempts(&result.output()),
-        _ => HashMap::new(),
+        Ok(result) if result.successful() => Some(result.output().into_owned()),
+        _ => None,
     }
+}
+
+/// The newest lines Caddy logged about one Domain's certificate, newest first, or `None` when
+/// the journal can't be read.
+pub async fn domain_log(domain: &str, limit: usize) -> Option<Vec<LogLine>> {
+    read_log().await.map(|log| log_lines(&log, domain, limit))
+}
+
+/// The address Caddy's on-demand TLS asks before it gets a certificate, from the Caddyfile's
+/// `on_demand_tls` block.
+pub fn ask_url(caddyfile: &str) -> Option<String> {
+    caddyfile.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("ask")).then(|| words.next())?.map(str::to_owned)
+    })
+}
+
+/// What the Console's ask route answered when the Console asked it about a Domain itself, the
+/// way Caddy does.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct AskCheck {
+    /// The HTTP status, or `None` when no answer came.
+    pub status: Option<u16>,
+    /// Why no answer came.
+    pub error: Option<String>,
+}
+
+/// Asks the Console's ask route about `domain` the way Caddy does, at the address the
+/// Caddyfile gives it, so the answer shows anything in front of the route that turns Caddy away.
+/// `check=1` keeps the question out of the Domain's list of Caddy's questions.
+pub async fn check_ask(ask_url: &str, domain: &str) -> AskCheck {
+    if !is_local(ask_url) {
+        return AskCheck {
+            status: None,
+            error: Some("The Caddyfile's ask address isn't on this server, so the Console didn't call it.".to_owned()),
+        };
+    }
+
+    let response = client::get(ask_url)
+        .query([("domain", domain), ("check", "1")])
+        .timeout(ASK_TIMEOUT)
+        .configure_transport(|transport| {
+            transport
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(ASK_TIMEOUT)
+        })
+        .await;
+
+    match response {
+        Ok(response) => AskCheck {
+            status: Some(response.status().as_u16()),
+            error: None,
+        },
+        Err(error) => AskCheck {
+            status: None,
+            error: Some(if error.is_timeout() {
+                format!("No answer within {} seconds.", ASK_TIMEOUT.as_secs())
+            } else {
+                "The connection failed. The Console may not be listening at that address.".to_owned()
+            }),
+        },
+    }
+}
+
+/// Whether an address is plain HTTP to this server, as bootstrap writes the ask address.
+fn is_local(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
 /// Caddy's version, like "v2.8.4", or `None` when it isn't installed.
@@ -155,6 +255,21 @@ pub fn acme_email(caddyfile: &str) -> Option<String> {
             .then(|| words.next())?
             .map(str::to_owned)
     })
+}
+
+/// The certificate Caddy serves for each of `domains`, looked up side by side, in the order given.
+pub async fn certificates(domains: Vec<String>) -> Vec<(String, Option<Certificate>)> {
+    let mut lookups = JoinSet::new();
+    for (index, domain) in domains.iter().enumerate() {
+        let domain = domain.clone();
+        lookups.spawn(async move { (index, certificate(&domain).await) });
+    }
+    let mut found: Vec<(String, Option<Certificate>)> = domains.into_iter().map(|domain| (domain, None)).collect();
+    while let Some(Ok((index, certificate))) = lookups.join_next().await {
+        found[index].1 = certificate;
+    }
+
+    found
 }
 
 /// The certificate Caddy serves on this server for `domain`, or `None` when it serves none.
@@ -349,6 +464,67 @@ pub fn certificate_attempts(log: &str) -> HashMap<String, CertificateAttempt> {
     attempts
 }
 
+/// One line Caddy logged about a Domain's certificate.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct LogLine {
+    pub at: Timestamp,
+    pub level: String,
+    pub logger: String,
+    pub message: String,
+    /// Let's Encrypt's or Caddy's reason, when the line gives one.
+    pub error: Option<String>,
+}
+
+/// The keys under which Caddy and certmagic name the Domain a log entry is about.
+const DOMAIN_KEYS: [&str; 5] = ["identifier", "server_name", "subject", "domain", "sni"];
+const DOMAIN_LIST_KEYS: [&str; 3] = ["identifiers", "subjects", "names"];
+
+/// The newest `limit` entries in Caddy's JSON log (one per line, oldest first) that are about
+/// `domain`, newest first.
+pub fn log_lines(log: &str, domain: &str, limit: usize) -> Vec<LogLine> {
+    let mut lines: Vec<LogLine> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| is_about(entry, domain))
+        .filter_map(|entry| {
+            let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+            let at = entry
+                .get("ts")
+                .and_then(Value::as_f64)
+                .and_then(|seconds| Timestamp::from_microsecond((seconds * 1_000_000.0) as i64).ok())?;
+            let error = entry
+                .pointer("/problem/detail")
+                .and_then(Value::as_str)
+                .or_else(|| entry.get("error").and_then(Value::as_str))
+                .map(readable_error);
+
+            Some(LogLine {
+                at,
+                level: text("level").unwrap_or_default(),
+                logger: text("logger").unwrap_or_default(),
+                message: text("msg").unwrap_or_default(),
+                error,
+            })
+        })
+        .collect();
+    lines.reverse();
+    lines.truncate(limit);
+
+    lines
+}
+
+fn is_about(entry: &Value, domain: &str) -> bool {
+    let named = |value: &Value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(domain));
+
+    DOMAIN_KEYS.iter().any(|key| entry.get(key).is_some_and(named))
+        || DOMAIN_LIST_KEYS.iter().any(|key| {
+            entry
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|names| names.iter().any(named))
+        })
+}
+
 /// Drops the status code and ACME error type Caddy puts before Let's Encrypt's own words,
 /// like "HTTP 400 urn:ietf:params:acme:error:dns - ", and shortens long details.
 fn readable_error(error: &str) -> String {
@@ -441,6 +617,56 @@ mod tests {
         assert_eq!(demo.at, Timestamp::from_second(1797181202).unwrap());
         assert_eq!(attempts["old.example.com"].error, None);
         assert_eq!(attempts.len(), 2);
+    }
+
+    #[test]
+    fn a_domains_log_lines_come_newest_first() {
+        let log = concat!(
+            r#"{"level":"info","ts":1797181100.0,"logger":"tls.on_demand","msg":"obtaining new certificate","server_name":"demo.example.com"}"#,
+            "\n",
+            r#"{"level":"info","ts":1797181150.0,"logger":"tls.obtain","msg":"acquiring lock","identifier":"other.example.com"}"#,
+            "\n",
+            r#"{"level":"info","ts":1797181160.0,"logger":"tls","msg":"certificate expires soon","identifiers":["DEMO.example.com"]}"#,
+            "\n",
+        );
+        let log = format!("{log}{LOG}");
+
+        let lines = log_lines(&log, "demo.example.com", 10);
+
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].message, "could not get certificate from issuer");
+        assert_eq!(
+            lines[0].error.as_deref(),
+            Some(
+                "DNS problem: NXDOMAIN looking up A for demo.example.com - check that a DNS record exists for this domain"
+            )
+        );
+        assert_eq!(lines[3].logger, "tls");
+        assert_eq!(lines[4].message, "obtaining new certificate");
+        assert_eq!(lines[4].error, None);
+        assert_eq!(log_lines(&log, "demo.example.com", 2).len(), 2);
+    }
+
+    #[test]
+    fn the_ask_address_is_read_from_caddys_global_options() {
+        let caddyfile =
+            "{\n\temail ops@example.com\n\ton_demand_tls {\n\t\task http://127.0.0.1:8001/api/caddy/ask\n\t}\n}\n";
+
+        assert_eq!(
+            ask_url(caddyfile).as_deref(),
+            Some("http://127.0.0.1:8001/api/caddy/ask")
+        );
+        assert_eq!(ask_url("example.com {\n}\n"), None);
+    }
+
+    #[test]
+    fn only_an_ask_address_on_this_server_is_called() {
+        assert!(is_local("http://127.0.0.1:8001/api/caddy/ask"));
+        assert!(is_local("http://localhost:8001/api/caddy/ask"));
+        assert!(!is_local("https://127.0.0.1:8001/api/caddy/ask"));
+        assert!(!is_local("http://example.com/api/caddy/ask"));
+        assert!(!is_local("http://127.0.0.1.example.com/ask"));
+        assert!(!is_local("http://user@example.com:8001/ask"));
     }
 
     #[test]

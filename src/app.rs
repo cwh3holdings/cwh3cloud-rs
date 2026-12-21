@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::HandleInertiaRequests;
+use crate::http::middleware::{HandleInertiaRequests, TrustConsoleHosts};
 use crate::models::User;
 use crate::routes;
 
@@ -25,6 +25,9 @@ pub fn configure() -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             // Caddy on the same server terminates HTTPS and proxies to the Console...
             middleware.trust_proxies(["127.0.0.1", "::1"]);
+            // Laravel's host check, but Caddy's certificate check gets through (see TrustConsoleHosts).
+            middleware.remove::<laravel::http::middleware::TrustHosts>();
+            middleware.prepend(TrustConsoleHosts::default());
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });

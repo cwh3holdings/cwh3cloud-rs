@@ -1,4 +1,4 @@
-use laravel::db::Json;
+use laravel::crypt::Encrypted;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -18,10 +18,13 @@ pub enum SiteCommandStatus {
 pub struct SiteCommand {
     pub id: u64,
     pub site_id: u64,
-    /// The command as it is shown and put back in the box by "Use again".
+    /// The command as it is shown and put back in the box by "Use again", with the values of
+    /// secret options such as `--password` hidden.
     pub command: String,
-    /// The arguments it runs with, the command's name first.
-    pub arguments: Json<Vec<String>>,
+    /// The arguments it runs with, the command's name first, encrypted since they can hold
+    /// passwords. `None` for commands recorded before they were encrypted.
+    #[serde(skip)]
+    pub arguments: Option<Encrypted<Vec<String>>>,
     pub status: SiteCommandStatus,
     pub output: Option<String>,
     pub exit_code: Option<i32>,
