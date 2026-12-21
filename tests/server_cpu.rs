@@ -16,6 +16,7 @@ async fn the_cpu_page_offers_ranges_and_falls_back_to_a_day(app: Application) ->
         .component("server/Cpu")
         .equals("range", "7d")
         .has("cpus")
+        .has("recording.state")
         .has("slices.359");
 
     app.get("/server/cpu?range=1y")

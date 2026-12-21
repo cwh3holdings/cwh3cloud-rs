@@ -18,9 +18,16 @@ type Slice = {
     samples: number;
 } | null;
 
+type Recording = {
+    state: 'recording' | 'not_installed' | 'stopped' | 'failing' | 'unreadable' | 'waiting' | 'unknown';
+    last_sample: string | null;
+    exit_code: number | null;
+};
+
 type Props = {
     range: string;
     cpus: number;
+    recording: Recording;
     latest: Sample | null;
     slices: Slice[];
 };
@@ -127,13 +134,31 @@ function Stat({ label, value, hint }: { label: string; value: string; hint: stri
     );
 }
 
-export default function Cpu({ range, cpus, latest, slices }: Props) {
+/** Why the server isn't recording, as systemd and the history file tell it. */
+function notRecordingReason({ state, exit_code }: Recording): string {
+    switch (state) {
+        case 'not_installed':
+            return "The server doesn't have the every-minute CPU timer yet. Run sudo cwh3-update on the Shared Server.";
+        case 'stopped':
+            return "The every-minute CPU timer isn't running. Run sudo cwh3-update on the Shared Server.";
+        case 'failing':
+            return `The every-minute CPU sample fails${exit_code !== null ? ` (exit code ${exit_code})` : ''}. See journalctl -u cwh3-cpu-history on the Shared Server.`;
+        case 'unreadable':
+            return "The server records it, but the Console can't read /var/lib/cwh3/cpu-history.";
+        case 'waiting':
+            return 'The every-minute CPU timer runs, but no sample has been saved in the last few minutes.';
+        default:
+            return "The Console couldn't ask systemd whether the server records it.";
+    }
+}
+
+export default function Cpu({ range, cpus, recording, latest, slices }: Props) {
     const hasHistory = slices.some((slice) => slice !== null);
     const highestLoad = Math.max(cpus, ...slices.map((slice) => slice?.load ?? 0));
     const loadTop = Math.ceil(highestLoad * 1.1 * 2) / 2;
 
     useEffect(() => {
-        const timer = setInterval(() => router.reload({ only: ['latest', 'slices'] }), REFRESH_MS);
+        const timer = setInterval(() => router.reload({ only: ['recording', 'latest', 'slices'] }), REFRESH_MS);
 
         return () => clearInterval(timer);
     }, []);
@@ -180,12 +205,19 @@ export default function Cpu({ range, cpus, latest, slices }: Props) {
                 <Alert>
                     <AlertTitle>No CPU history yet</AlertTitle>
                     <AlertDescription>
-                        The server records it every minute once it has the newest scripts. If this stays empty, run sudo
-                        cwh3-update on the Shared Server.
+                        {recording.state === 'recording'
+                            ? 'The server records it every minute, so it shows here shortly.'
+                            : notRecordingReason(recording)}
                     </AlertDescription>
                 </Alert>
             ) : (
                 <>
+                    {recording.state !== 'recording' && (
+                        <Alert>
+                            <AlertTitle>CPU history has stopped</AlertTitle>
+                            <AlertDescription>{notRecordingReason(recording)}</AlertDescription>
+                        </Alert>
+                    )}
                     <section className={cn(panel, 'space-y-3')}>
                         <SectionHeader title="Used">
                             <Legend

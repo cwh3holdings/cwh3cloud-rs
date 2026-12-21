@@ -1,6 +1,7 @@
 //! Reads the Shared Server's health without root: /proc, systemd and df.
 
 use crate::config::services::SharedServer;
+use crate::support::cpu_history;
 use std::time::{Duration, Instant};
 
 use laravel::http::client;
@@ -25,6 +26,7 @@ pub struct ServerHealth {
     pub load: Option<f64>,
     pub cpus: Option<usize>,
     pub nightly_backup: Backup,
+    pub cpu_history: CpuRecording,
 }
 
 /// How the nightly database backup went last time, and when it runs next.
@@ -41,6 +43,22 @@ const BACKUP_TIMER: &str = "cwh3-backup-databases.timer";
 /// Written by cwh3-backup-databases when it finishes. Unlike systemd's record of the run,
 /// it survives a restart.
 const LAST_BACKUP: &str = "/var/lib/cwh3/last-backup";
+
+/// Whether the server records CPU history every minute, and if not, the reason systemd or the
+/// history file gives.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CpuRecording {
+    /// recording, or why not: not_installed (no timer), stopped (the timer isn't running),
+    /// failing (the last run failed), unreadable (the Console can't read the history),
+    /// waiting (the timer runs but no sample is recent) or unknown (systemd can't be asked).
+    pub state: &'static str,
+    pub last_sample: Option<Timestamp>,
+    /// The last run's exit code, when it failed.
+    pub exit_code: Option<i32>,
+}
+
+const CPU_SERVICE: &str = "cwh3-cpu-history.service";
+const CPU_TIMER: &str = "cwh3-cpu-history.timer";
 
 #[derive(Debug, Serialize)]
 pub struct ServiceHealth {
@@ -74,6 +92,72 @@ pub async fn health() -> ServerHealth {
         load: read("/proc/loadavg").await.as_deref().and_then(parse_loadavg),
         cpus: std::thread::available_parallelism().ok().map(usize::from),
         nightly_backup: backup().await,
+        cpu_history: cpu_recording(
+            tokio::fs::read_to_string(cpu_history::HISTORY_PATH).await.as_deref(),
+            Timestamp::now().as_second(),
+        )
+        .await,
+    }
+}
+
+/// Whether CPU history is being recorded, given the history file as the Console read it.
+pub async fn cpu_recording(history: Result<&str, &std::io::Error>, now: i64) -> CpuRecording {
+    let output = process::run([
+        "systemctl",
+        "show",
+        CPU_SERVICE,
+        CPU_TIMER,
+        "--property=LoadState,ActiveState,Result,ExecMainStatus",
+    ])
+    .await
+    .ok()
+    .filter(|result| result.successful())
+    .map(|result| result.output().to_string());
+    parse_cpu_recording(output.as_deref(), history.map_err(std::io::Error::kind), now)
+}
+
+fn parse_cpu_recording(systemctl: Option<&str>, history: Result<&str, std::io::ErrorKind>, now: i64) -> CpuRecording {
+    let last_sample = history
+        .ok()
+        .and_then(|history| cpu_history::samples(history, 0).last().map(|sample| sample.at));
+    let recording = |state, exit_code| CpuRecording {
+        state,
+        last_sample: last_sample.and_then(|at| Timestamp::from_second(at).ok()),
+        exit_code,
+    };
+    if cpu_history::latest(history.unwrap_or_default(), now).is_some() {
+        return recording("recording", None);
+    }
+    if matches!(history, Err(kind) if kind != std::io::ErrorKind::NotFound) {
+        return recording("unreadable", None);
+    }
+
+    // systemctl prints one block of properties per unit, in the order asked for.
+    let mut blocks = systemctl.unwrap_or_default().split("\n\n");
+    let (Some(service), Some(timer)) = (blocks.next(), blocks.next()) else {
+        return recording("unknown", None);
+    };
+    let value = |block: &str, key: &str| -> Option<String> {
+        block
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(|value| value.trim().to_owned())
+    };
+    let exit_code = value(service, "ExecMainStatus")
+        .and_then(|code| code.parse().ok())
+        .filter(|code| *code != 0);
+
+    if value(timer, "LoadState").as_deref() != Some("loaded") {
+        recording("not_installed", None)
+    } else if value(timer, "ActiveState").as_deref() != Some("active") {
+        recording("stopped", None)
+    } else if value(service, "ActiveState").as_deref() == Some("failed")
+        || value(service, "Result").is_some_and(|result| result != "success")
+        || exit_code.is_some()
+    {
+        recording("failing", exit_code)
+    } else {
+        recording("waiting", None)
     }
 }
 
@@ -441,5 +525,38 @@ mod tests {
         );
         assert_eq!(parse_meminfo("garbage"), None);
         assert_eq!(parse_df(""), None);
+    }
+
+    #[test]
+    fn cpu_recording_says_why_no_recent_sample_was_taken() {
+        let systemd = |service: &str, timer: &str| format!("{service}\n\n{timer}\n");
+        let ok = "LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainStatus=0";
+        let timer = "LoadState=loaded\nActiveState=active";
+        let state = |systemctl: Option<&str>, history| parse_cpu_recording(systemctl, history, 1200).state;
+
+        let recording = parse_cpu_recording(Some(&systemd(ok, timer)), Ok("1100 5.0 0.0 0.10\n"), 1200);
+        assert_eq!(
+            (recording.state, recording.last_sample.map(|at| at.as_second())),
+            ("recording", Some(1100))
+        );
+
+        let missing = "LoadState=not-found\nActiveState=inactive";
+        assert_eq!(
+            state(Some(&systemd(missing, missing)), Err(std::io::ErrorKind::NotFound)),
+            "not_installed"
+        );
+        assert_eq!(
+            state(Some(&systemd(ok, "LoadState=loaded\nActiveState=inactive")), Ok("")),
+            "stopped"
+        );
+        let failed = "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainStatus=1";
+        let failing = parse_cpu_recording(Some(&systemd(failed, timer)), Ok("100 5.0 0.0 0.10\n"), 1200);
+        assert_eq!((failing.state, failing.exit_code), ("failing", Some(1)));
+        assert_eq!(
+            state(Some(&systemd(ok, timer)), Err(std::io::ErrorKind::PermissionDenied)),
+            "unreadable"
+        );
+        assert_eq!(state(Some(&systemd(ok, timer)), Ok("")), "waiting");
+        assert_eq!(state(None, Ok("")), "unknown");
     }
 }
