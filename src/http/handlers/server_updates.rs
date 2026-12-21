@@ -12,9 +12,9 @@ use crate::support::server_updates::{
 const ALREADY_RUNNING: i32 = 75;
 const UBUNTU_SCRIPT: &str = "/opt/cwh3/bin/cwh3-ubuntu-update";
 
-/// Whether the server's setup matches this Console Build, the Ubuntu updates waiting, the last
-/// server update and the last install of Ubuntu's updates with the end of their output, and what
-/// Ubuntu's own automatic updates last did.
+/// Whether the server's setup matches this Console Build, the Ubuntu updates waiting, new AWS CLI
+/// releases, the last server update and the last install of the updates with the end of their
+/// output, and what Ubuntu's own automatic updates last did.
 pub async fn show() -> laravel::Result<Page> {
     let recorded = tokio::fs::read_to_string(SETUP_PATH).await.ok();
     let own_bootstrap = tokio::fs::read_to_string("server/bootstrap.sh").await.ok();
@@ -22,6 +22,7 @@ pub async fn show() -> laravel::Result<Page> {
     let (ubuntu_run, ubuntu_output) =
         server_updates::read_run(UBUNTU_STATUS_PATH, UBUNTU_OUTPUT_PATH, UBUNTU_UNIT).await;
     let release = running_console_release();
+    let pending = server_updates::pending().await;
 
     Ok(inertia::render(
         "server/Updates",
@@ -32,7 +33,9 @@ pub async fn show() -> laravel::Result<Page> {
             ubuntu_run,
             ubuntu_output,
             automatic_log => automatic_log().await,
-            packages => server_updates::upgradable().await,
+            security_count => pending.as_ref().map(|pending| pending.security),
+            packages => pending.map(|pending| pending.packages),
+            tools => server_updates::tools().await,
             lists_refreshed => server_updates::lists_refreshed().await,
             reboot_required => server_updates::reboot_required().await,
             can_update => release.as_deref().is_some_and(|release| release.starts_with("build-")),
@@ -65,23 +68,23 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
     Ok(redirect!(show))
 }
 
-/// Starts installing every pending Ubuntu update in the background through its whitelisted root
-/// script (docs/adr/0006).
+/// Starts installing every pending Ubuntu update, and any new AWS CLI release, in the background
+/// through its whitelisted root script (docs/adr/0006).
 pub async fn install_ubuntu(session: Session) -> laravel::Result<Redirect> {
     let status = match process::run(["sudo", "-n", UBUNTU_SCRIPT]).await {
         Ok(result) if result.successful() => {
-            "Ubuntu's updates have started installing. Sites keep running, and the server isn't restarted.".to_owned()
+            "The updates have started installing. Sites keep running, and the server isn't restarted.".to_owned()
         }
         Ok(result) if result.exit_code() == Some(ALREADY_RUNNING) => {
-            busy_reason(&result.error_output(), "Ubuntu's updates are already installing.")
+            busy_reason(&result.error_output(), "The updates are already installing.")
         }
         Ok(result) => {
             tracing::warn!(output = %result.error_output(), "cwh3-ubuntu-update didn't start");
-            "Ubuntu's updates couldn't be started. Run `sudo apt-get upgrade` on the server instead.".to_owned()
+            "The updates couldn't be started.".to_owned()
         }
         Err(error) => {
             tracing::warn!(%error, "cwh3-ubuntu-update didn't run");
-            "Ubuntu's updates couldn't be started. Run `sudo apt-get upgrade` on the server instead.".to_owned()
+            "The updates couldn't be started.".to_owned()
         }
     };
     session.flash("status", status);

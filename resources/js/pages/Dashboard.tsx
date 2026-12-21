@@ -54,6 +54,115 @@ const BACKUP_BADGES: Record<Backup['state'], [variant: 'green' | 'red' | 'amber'
     unknown: ['zinc', 'Result unknown'],
 };
 
+type ServerUpdates = {
+    /** Whether the server's setup matches this Console Build, or null when it isn't recorded. */
+    scripts_up_to_date: boolean | null;
+    /** How the last server update went. */
+    last_run: 'running' | 'succeeded' | 'failed' | 'interrupted' | null;
+    /** The Ubuntu updates waiting, or null where apt can't be asked. */
+    ubuntu: { total: number; security: number } | null;
+    ubuntu_running: boolean;
+    /** The daily check for new releases of the tools installed outside apt, or null before it runs. */
+    tools: {
+        tools: {
+            name: string;
+            label: string;
+            newest: string | null;
+            has_update: boolean;
+        }[];
+        updates: number;
+    } | null;
+};
+
+type BadgeVariant = 'green' | 'red' | 'amber' | 'blue' | 'zinc';
+
+/** One badge for every kind of update, as PHP's Console words it. "Up to date" only when the server's scripts are current and no update is waiting. */
+function serverUpdatesBadge(updates: ServerUpdates): [BadgeVariant, string] {
+    const waiting = (updates.ubuntu?.total ?? 0) + (updates.tools?.updates ?? 0);
+    const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+    if (updates.last_run === 'running' || updates.ubuntu_running) {
+        return ['blue', 'Updating'];
+    }
+    if (updates.last_run === 'failed') {
+        return ['red', 'Last update failed'];
+    }
+    if (updates.scripts_up_to_date === false) {
+        return ['amber', 'Scripts out of date'];
+    }
+    if (updates.ubuntu && updates.ubuntu.security > 0) {
+        return ['amber', plural(updates.ubuntu.security, 'security update', 'security updates')];
+    }
+    if (waiting > 0) {
+        return ['zinc', plural(waiting, 'update waiting', 'updates waiting')];
+    }
+    if (updates.scripts_up_to_date === true && updates.ubuntu) {
+        return ['green', 'Up to date'];
+    }
+    return ['zinc', 'Not recorded'];
+}
+
+function ServerUpdatesCard({ updates }: { updates: ServerUpdates }) {
+    const [variant, label] = serverUpdatesBadge(updates);
+    const { ubuntu, tools } = updates;
+    const withUpdates = tools?.tools.filter((tool) => tool.has_update) ?? [];
+
+    return (
+        <div className={cn(linkedPanel, 'relative space-y-2')}>
+            <div className="flex items-center justify-between gap-2">
+                <Heading>
+                    <Link href="/server/updates" className="after:absolute after:inset-0">
+                        Server updates
+                    </Link>
+                </Heading>
+                <Badge variant={variant}>{label}</Badge>
+            </div>
+            <Text>
+                Ubuntu:{' '}
+                {ubuntu === null
+                    ? 'not checked yet'
+                    : ubuntu.total === 0
+                      ? 'up to date'
+                      : `${ubuntu.total} ${ubuntu.total === 1 ? 'update' : 'updates'}, ${ubuntu.security} security`}
+            </Text>
+            {tools && (
+                <Text>
+                    {withUpdates.length > 0
+                        ? withUpdates.map((tool) => `${tool.label} ${tool.newest} available`).join(', ')
+                        : `${tools.tools.map((tool) => tool.label).join(' and ')}: up to date`}
+                </Text>
+            )}
+            <Text>
+                Server scripts:{' '}
+                {updates.scripts_up_to_date === null
+                    ? 'not recorded'
+                    : updates.scripts_up_to_date
+                      ? 'up to date'
+                      : 'out of date'}
+            </Text>
+        </div>
+    );
+}
+
+function ServerPackagesCard({ installed }: { installed: string[] | null }) {
+    return (
+        <div className={cn(linkedPanel, 'relative space-y-2')}>
+            <Heading>
+                <Link href="/server/packages" className="after:absolute after:inset-0">
+                    Server packages
+                </Link>
+            </Heading>
+            <Text>
+                {installed === null
+                    ? 'Packages can be added on the Shared Server only.'
+                    : installed.length === 0
+                      ? 'None installed'
+                      : `Installed: ${installed.join(', ')}`}
+            </Text>
+        </div>
+    );
+}
+
 const REFRESH_MS = 60_000;
 
 /** How often the Dashboard asks how a Console update is going while it runs. */
@@ -108,7 +217,9 @@ function ConsoleUpdateCard({ update, progress }: { update: ConsoleUpdate | null;
                 .then((response) => (response.ok ? response.json() : null))
                 .then((answer: { status: UpdateStatus | null } | null) => {
                     if (answer && !isActive(answer.status ?? undefined)) {
-                        router.reload({ only: ['console_progress', 'console_update', 'sites'] });
+                        router.reload({
+                            only: ['console_progress', 'console_update', 'sites'],
+                        });
                     }
                 })
                 .catch(() => undefined);
@@ -400,6 +511,8 @@ function SiteCard({ site }: { site: Site }) {
 export default function Dashboard({
     sites,
     server,
+    server_updates,
+    server_packages,
     login_command,
     github_is_configured,
     console_update,
@@ -407,6 +520,9 @@ export default function Dashboard({
 }: {
     sites: Site[];
     server: Server;
+    server_updates: ServerUpdates;
+    /** The optional Server Packages that are installed, or null where they can't be listed. */
+    server_packages: string[] | null;
     login_command: string | null;
     github_is_configured: boolean;
     /** A newer Console Build than the live one, if GitHub has one. */
@@ -415,7 +531,13 @@ export default function Dashboard({
     console_progress: ConsoleProgress | null;
 }) {
     useEffect(() => {
-        const timer = window.setInterval(() => router.reload({ only: ['sites', 'server'] }), REFRESH_MS);
+        const timer = window.setInterval(
+            () =>
+                router.reload({
+                    only: ['sites', 'server', 'server_updates', 'server_packages'],
+                }),
+            REFRESH_MS,
+        );
         return () => window.clearInterval(timer);
     }, []);
 
@@ -464,18 +586,6 @@ export default function Dashboard({
                         <div className="flex flex-wrap items-center gap-3">
                             {server.uptime_seconds !== null && <Text>Up for {duration(server.uptime_seconds)}</Text>}
                             <Link
-                                href="/server/updates"
-                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
-                            >
-                                Updates
-                            </Link>
-                            <Link
-                                href="/server/packages"
-                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
-                            >
-                                Packages
-                            </Link>
-                            <Link
                                 href="/server/github"
                                 className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
                             >
@@ -523,9 +633,12 @@ export default function Dashboard({
                                 </Text>
                             </div>
                         ))}
+                        <BackupCard backup={server.nightly_backup} />
+                        <ServerUpdatesCard updates={server_updates} />
+                        <ServerPackagesCard installed={server_packages} />
                     </div>
 
-                    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         <ResourceCard label="Memory" usage={server.memory} href="/server/memory" />
                         <ResourceCard label="Disk" usage={server.disk} />
                         {server.load !== null && (
@@ -545,7 +658,6 @@ export default function Dashboard({
                                 </Text>
                             </div>
                         )}
-                        <BackupCard backup={server.nightly_backup} />
                     </div>
                 </section>
 

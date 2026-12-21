@@ -22,7 +22,11 @@ import { Button } from '@/components/ui/button';
 import { shortSha, timeAgo } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
-type Setup = { applied: string | null; build: string | null; matches_console: boolean | null };
+type Setup = {
+    applied: string | null;
+    build: string | null;
+    matches_console: boolean | null;
+};
 
 type Run = {
     state: 'running' | 'succeeded' | 'failed' | 'interrupted';
@@ -32,7 +36,23 @@ type Run = {
     exit_code: number | null;
 };
 
-type Package = { name: string; version: string; installed: string; security: boolean };
+type Package = {
+    name: string;
+    version: string;
+    installed: string;
+    security: boolean;
+};
+
+type Tool = {
+    name: string;
+    label: string;
+    installed: string | null;
+    newest: string | null;
+    has_update: boolean;
+};
+
+/** The server's daily check for new releases of the tools installed outside apt. */
+type Tools = { checked: string | null; tools: Tool[]; updates: number };
 
 type Props = {
     setup: Setup;
@@ -42,6 +62,9 @@ type Props = {
     ubuntu_output: string | null;
     automatic_log: string | null;
     packages: Package[] | null;
+    /** The security updates waiting, counted as the login banner counts them where it can. */
+    security_count: number | null;
+    tools: Tools | null;
     lists_refreshed: string | null;
     reboot_required: string[] | null;
     can_update: boolean;
@@ -100,16 +123,17 @@ function InstallUbuntuButton({ installing, blocked }: { installing: boolean; blo
         <AlertDialog>
             <AlertDialogTrigger asChild>
                 <Button size="sm" disabled={installing || blocked}>
-                    {installing ? 'Installing…' : 'Install Ubuntu updates'}
+                    {installing ? 'Installing…' : 'Install updates'}
                 </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
                 <AlertDialogHeader>
-                    <AlertDialogTitle>Install every pending Ubuntu update?</AlertDialogTitle>
+                    <AlertDialogTitle>Install every waiting update?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        This installs every waiting package update, security or not. Services that use an updated
-                        library restart by themselves, so a Site may not answer for a second or two. Sites keep running,
-                        and the server isn&apos;t restarted; this page says if a restart is needed.
+                        This installs every waiting Ubuntu update, security or not, and any new AWS CLI release.
+                        Services that use an updated library restart by themselves, so a Site may not answer for a
+                        second or two. Sites keep running, and the server isn&apos;t restarted; this page says if a
+                        restart is needed.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -156,6 +180,8 @@ export default function Updates({
     ubuntu_output,
     automatic_log,
     packages,
+    security_count,
+    tools,
     lists_refreshed,
     reboot_required,
     can_update,
@@ -163,7 +189,8 @@ export default function Updates({
 }: Props) {
     const running = last_run?.state === 'running';
     const installing = ubuntu_run?.state === 'running';
-    const security = packages?.filter((pkg) => pkg.security).length ?? 0;
+    const security = security_count ?? packages?.filter((pkg) => pkg.security).length ?? 0;
+    const toolUpdates = tools?.updates ?? 0;
 
     useEffect(() => {
         if (!running && !installing) {
@@ -181,7 +208,7 @@ export default function Updates({
                 <>
                     <TextLink href="/">Shared Server</TextLink>
                     {
-                        " · Ubuntu installs security updates by itself every day. Install the rest here, and bring the server's setup up to date with the Console. The Console updates the setup by itself after it deploys a Build that changes it."
+                        " · Ubuntu installs security updates by itself every day. Install the rest here, with new AWS CLI releases, and bring the server's setup up to date with the Console. The Console updates the setup by itself after it deploys a Build that changes it."
                     }
                 </>
             }
@@ -239,7 +266,7 @@ export default function Updates({
 
             <section className="space-y-4">
                 <SectionHeader title="Ubuntu updates">
-                    {packages !== null && (packages.length > 0 || installing) && (
+                    {packages !== null && (packages.length > 0 || toolUpdates > 0 || installing) && (
                         <InstallUbuntuButton installing={installing} blocked={running} />
                     )}
                 </SectionHeader>
@@ -263,8 +290,7 @@ export default function Updates({
                                 icon={<ShieldAlert />}
                                 heading={`${security} security ${security === 1 ? 'update is' : 'updates are'} waiting.`}
                             >
-                                Ubuntu installs these by itself within a day. Install Ubuntu updates to install them
-                                now.
+                                Ubuntu installs these by itself within a day. Install updates to install them now.
                             </Callout>
                         )}
                         <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
@@ -295,6 +321,46 @@ export default function Updates({
                             </table>
                         </div>
                     </>
+                )}
+                {tools && tools.tools.length > 0 && (
+                    <div className={cn(panel, 'space-y-3')}>
+                        <Heading>{tools.tools.map((tool) => tool.label).join(' and ')}</Heading>
+                        <Text>
+                            This doesn&apos;t come from Ubuntu, so the server checks for new releases once a day.
+                            {tools.checked && ` Checked ${timeAgo(tools.checked)}.`}
+                        </Text>
+                        <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
+                            <table className="w-full text-left text-sm">
+                                <thead className="text-zinc-500 dark:text-zinc-400">
+                                    <tr className="border-b border-zinc-200 dark:border-zinc-700">
+                                        <th className="px-4 py-2 font-medium">Tool</th>
+                                        <th className="px-4 py-2 font-medium">Installed</th>
+                                        <th className="px-4 py-2 font-medium">Newest</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-700">
+                                    {tools.tools.map((tool) => (
+                                        <tr key={tool.name}>
+                                            <td className="px-4 py-2">
+                                                {tool.label}
+                                                {tool.has_update && (
+                                                    <Badge variant="zinc" className="ml-2">
+                                                        Update available
+                                                    </Badge>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-2 font-mono text-xs">
+                                                {tool.installed ?? 'not installed'}
+                                            </td>
+                                            <td className="px-4 py-2 font-mono text-xs">
+                                                {tool.newest ?? "couldn't check"}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
                 )}
                 {automatic_log && (
                     <details className={panel}>

@@ -10,7 +10,7 @@ sudo cwh3-update
 
 It takes the same `--no-reboot`, `--build TAG` and `--no-package-upgrades` options. The last 5 Builds are kept in `/home/console/releases`.
 
-Once the Console is running you rarely need this: its Updates page brings the server's setup up to date (and the Console does that by itself after it deploys a Build that changes the setup), and its Install Ubuntu updates button installs the waiting Ubuntu updates. Pass `--no-package-upgrades` to `cwh3-update` to reapply the setup without installing Ubuntu's updates.
+Once the Console is running you rarely need this: its Updates page brings the server's setup up to date (and the Console does that by itself after it deploys a Build that changes the setup), and its Install updates button installs the waiting Ubuntu updates and any new AWS CLI release. The server checks for a new AWS CLI release once a day (`cwh3-tool-updates.timer`), since it comes from outside Ubuntu; the Dashboard's Server updates card and the Updates page show it. Pass `--no-package-upgrades` to `cwh3-update` to reapply the setup without installing Ubuntu's updates.
 
 ## Setting up a new Shared Server
 
