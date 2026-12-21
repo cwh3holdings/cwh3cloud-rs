@@ -4,6 +4,8 @@ use serde::Serialize;
 use crate::models::{SetupStatus, Site};
 use crate::support::console_update;
 use crate::support::domain_check::{self, DomainStatus};
+use crate::support::server_packages;
+use crate::support::server_updates;
 use crate::support::shared_server;
 use crate::support::site_services::{self, Services};
 
@@ -56,6 +58,15 @@ pub async fn show() -> laravel::Result<Page> {
         props! {
             sites,
             server => shared_server::health().await,
+            server_updates => server_updates::summary().await,
+            // The optional Server Packages that are installed, by name, or `None` where there is
+            // no dpkg to ask.
+            server_packages => server_packages::rows().await.map(|rows| {
+                rows.into_iter()
+                    .filter(|row| row.version.is_some())
+                    .map(|row| row.name)
+                    .collect::<Vec<_>>()
+            }),
             login_command => shared_server::login_command().await,
             github_is_configured => crate::support::github::is_configured(),
             // Lazy, so the once-a-minute refresh of the Sites and Server doesn't evaluate it.

@@ -10,7 +10,7 @@
 #   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
 #   ./bootstrap.sh ... --no-reboot     don't reboot when a security update needs it
 #   ./bootstrap.sh ... --no-package-upgrades   only install missing packages; leave pending
-#                                      Ubuntu updates to the Console's Install Ubuntu updates
+#                                      Ubuntu updates to the Console's Install updates
 set -euo pipefail
 trap 'echo >&2; echo "==> bootstrap.sh stopped with an error on line $LINENO. Nothing after that step ran." >&2' ERR
 
@@ -124,7 +124,7 @@ if ((UPGRADE_PACKAGES)); then
 	# which happens at the end of this script.
 	apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
 else
-	log "Leaving pending Ubuntu updates to the Console's Install Ubuntu updates"
+	log "Leaving pending Ubuntu updates to the Console's Install updates"
 fi
 
 log "Checking for PHP"
@@ -395,6 +395,11 @@ else
 	rm -rf "$aws_work"
 	/usr/local/bin/aws --version
 fi
+# cwh3-tool-updates checks new AWS CLI releases against this key when the Console's Install updates
+# installs them.
+if [[ -f "$release/server/awscli-team.asc" ]]; then
+	install -m 644 "$release/server/awscli-team.asc" /opt/cwh3/awscli-team.asc
+fi
 
 log "Installing cwh3-update"
 # Updating the server is one command: it runs the newest copy of this script with the saved answers.
@@ -526,10 +531,34 @@ AccuracySec=1s
 [Install]
 WantedBy=timers.target
 EOF
+# Every day, the AWS CLI (which comes from outside apt) is checked for a new release, for the
+# Console's Dashboard and Updates page.
+cat >/etc/systemd/system/cwh3-tool-updates.service <<EOF
+[Unit]
+Description=Check for a new AWS CLI release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cwh3/bin/cwh3-tool-updates check
+EOF
+cat >/etc/systemd/system/cwh3-tool-updates.timer <<EOF
+[Unit]
+Description=Check for a new AWS CLI release every day
+
+[Timer]
+OnCalendar=*-*-* 05:00:00 UTC
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
 systemctl enable cwh3-console cwh3-console-worker >/dev/null
-systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer cwh3-cpu-history.timer >/dev/null
+systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer cwh3-cpu-history.timer cwh3-tool-updates.timer >/dev/null
 systemctl restart cwh3-console cwh3-console-worker
 
 for _ in $(seq 1 30); do
@@ -897,6 +926,9 @@ if [[ -t 0 ]]; then
 		systemctl restart cwh3-console cwh3-console-worker
 	fi
 fi
+
+log "Checking for a new AWS CLI release"
+/opt/cwh3/bin/cwh3-tool-updates check || echo "Warning: couldn't check for a new AWS CLI release." >&2
 
 log "Recording this setup for the Console's Updates page"
 # The Console compares this with the bootstrap.sh in its own Build to tell when the server's

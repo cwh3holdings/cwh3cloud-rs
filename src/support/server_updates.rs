@@ -1,10 +1,14 @@
-//! What the Updates page shows: whether the server's setup matches this Console Build, the
-//! Ubuntu updates waiting to be installed, and the last runs of `cwh3-server-update` and
-//! `cwh3-ubuntu-update`.
+//! What the Updates page and the Dashboard's Server updates card show: whether the server's setup
+//! matches this Console Build, the Ubuntu updates waiting to be installed, new releases of the
+//! tools installed outside apt, and the last runs of `cwh3-server-update` and `cwh3-ubuntu-update`.
 
+use std::time::UNIX_EPOCH;
+
+use laravel::cache;
+use laravel::prelude::*;
 use laravel::process;
 use laravel::time::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::support::site_environment::sha256;
 
@@ -18,6 +22,11 @@ pub const UNIT: &str = "cwh3-server-update.service";
 pub const UBUNTU_STATUS_PATH: &str = "/var/lib/cwh3/ubuntu-update/status";
 pub const UBUNTU_OUTPUT_PATH: &str = "/var/lib/cwh3/ubuntu-update/output.log";
 pub const UBUNTU_UNIT: &str = "cwh3-ubuntu-update.service";
+/// Written by `cwh3-tool-updates check` every day and after each install of the updates.
+pub const TOOLS_PATH: &str = "/var/lib/cwh3/tool-updates/status";
+/// Prints the counts the login banner shows ("5 updates can be applied immediately") on stderr,
+/// as `<updates>;<security updates>`. They include the packages a new kernel brings with it.
+const APT_CHECK: &str = "/usr/lib/update-notifier/apt-check";
 /// Only the end of a run's output is shown; the whole log stays on the server.
 const OUTPUT_LINES: usize = 200;
 
@@ -105,7 +114,7 @@ pub fn output_tail(output: &str) -> String {
 }
 
 /// An Ubuntu package with a newer version waiting.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Package {
     pub name: String,
     pub version: String,
@@ -113,11 +122,182 @@ pub struct Package {
     pub security: bool,
 }
 
+/// The Ubuntu updates waiting, and how many there are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    /// Security updates first.
+    pub packages: Vec<Package>,
+    /// The login banner's counts where the server has them, which also count the packages a new
+    /// kernel brings with it, as PHP's Console shows them. Otherwise the packages listed.
+    pub total: usize,
+    pub security: usize,
+}
+
+/// What dpkg has installed, and the folder apt puts each refreshed package list in. One of them
+/// changes whenever apt installs something or refreshes its package lists.
+const APT_STATE_FILES: [&str; 2] = ["/var/lib/dpkg/status", "/var/lib/apt/lists"];
+
+/// The packages apt can upgrade, from its last refresh of the package lists, and how many updates
+/// are waiting. `None` where there is no apt to ask. The answer is kept until one of apt's files
+/// changes, so the Dashboard's refresh every minute doesn't ask apt again each time.
+pub async fn pending() -> Option<Pending> {
+    let mut key = String::from("server:ubuntu-updates");
+    for path in APT_STATE_FILES {
+        let modified = tokio::fs::metadata(path).await.and_then(|meta| meta.modified()).ok();
+        match modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok()) {
+            Some(at) => key.push_str(&format!(":{}", at.as_nanos())),
+            // Without apt's files there's nothing to tell a stale answer by, so apt is asked.
+            None => return work_out_pending().await,
+        }
+    }
+
+    let pending: laravel::Result<Pending> = cache::remember(&key, 1.days(), async || {
+        work_out_pending()
+            .await
+            .ok_or_else(|| laravel::Error::msg("apt couldn't list the waiting updates"))
+    })
+    .await;
+    pending.ok()
+}
+
+async fn work_out_pending() -> Option<Pending> {
+    let packages = upgradable().await?;
+    let counts = match process::run([APT_CHECK]).await {
+        Ok(result) if result.successful() => parse_apt_check(&result.error_output()),
+        _ => None,
+    };
+    let (total, security) = counts.unwrap_or_else(|| {
+        (
+            packages.len(),
+            packages.iter().filter(|package| package.security).count(),
+        )
+    });
+    Some(Pending {
+        packages,
+        total,
+        security,
+    })
+}
+
 /// The packages apt can upgrade, from its last refresh of the package lists. Security updates
 /// come first.
 pub async fn upgradable() -> Option<Vec<Package>> {
     let result = process::run(["apt", "list", "--upgradable"]).await.ok()?;
     result.successful().then(|| parse_upgradable(&result.output()))
+}
+
+/// Reads apt-check's `<updates>;<security updates>`.
+fn parse_apt_check(output: &str) -> Option<(usize, usize)> {
+    let (total, security) = output.trim().split_once(';')?;
+    Some((total.parse().ok()?, security.parse().ok()?))
+}
+
+/// A tool that bootstrap.sh installs outside apt, so Ubuntu's updates never update it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Tool {
+    pub name: String,
+    pub label: &'static str,
+    /// `None` when it isn't installed.
+    pub installed: Option<String>,
+    /// `None` when the newest release couldn't be found out.
+    pub newest: Option<String>,
+    pub has_update: bool,
+}
+
+/// The server's daily check of the tools installed outside apt.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Tools {
+    pub checked: Option<Timestamp>,
+    pub tools: Vec<Tool>,
+    /// How many have a newer release.
+    pub updates: usize,
+}
+
+/// The tools `cwh3-tool-updates` checks, with the names the Console shows.
+const TOOL_LABELS: &[(&str, &str)] = &[("aws-cli", "AWS CLI")];
+
+/// What `cwh3-tool-updates check` last recorded, or `None` when it hasn't run yet.
+pub async fn tools() -> Option<Tools> {
+    parse_tools(&tokio::fs::read_to_string(TOOLS_PATH).await.ok()?)
+}
+
+/// Reads `checked=<seconds>` and `tool=<name> <installed or none> <newest or unknown>` lines.
+pub fn parse_tools(text: &str) -> Option<Tools> {
+    if !text.starts_with("checked=") {
+        return None;
+    }
+    let tools: Vec<Tool> = text
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.strip_prefix("tool=")?.split(' ');
+            let (name, installed, newest) = (parts.next()?, parts.next()?, parts.next()?);
+            let label = TOOL_LABELS.iter().find(|(key, _)| *key == name)?.1;
+            let installed = (installed != "none").then(|| installed.to_owned());
+            let newest = (newest != "unknown").then(|| newest.to_owned());
+            let has_update = newest
+                .as_deref()
+                .is_some_and(|newest| installed.as_deref().is_none_or(|installed| is_newer(newest, installed)));
+            Some(Tool {
+                name: name.to_owned(),
+                label,
+                installed,
+                newest,
+                has_update,
+            })
+        })
+        .collect();
+
+    Some(Tools {
+        checked: field(text, "checked").and_then(seconds),
+        updates: tools.iter().filter(|tool| tool.has_update).count(),
+        tools,
+    })
+}
+
+/// Whether version `a` is newer than `b`, comparing each number in turn: 2.44.10 is newer than 2.44.9.
+fn is_newer(a: &str, b: &str) -> bool {
+    let numbers = |version: &str| -> Vec<u64> { version.split('.').map(|part| part.parse().unwrap_or(0)).collect() };
+    numbers(a) > numbers(b)
+}
+
+/// Everything the Dashboard's Server updates card shows.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Summary {
+    /// Whether the server's setup matches this Console Build, or `None` when it isn't recorded.
+    pub scripts_up_to_date: Option<bool>,
+    /// running, succeeded, failed or interrupted, for the last server update.
+    pub last_run: Option<String>,
+    /// The Ubuntu updates waiting, or `None` where there is no apt to ask.
+    pub ubuntu: Option<Counts>,
+    /// Whether the updates are installing now.
+    pub ubuntu_running: bool,
+    pub tools: Option<Tools>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Counts {
+    pub total: usize,
+    pub security: usize,
+}
+
+pub async fn summary() -> Summary {
+    let recorded = tokio::fs::read_to_string(SETUP_PATH).await.ok();
+    let own_bootstrap = tokio::fs::read_to_string("server/bootstrap.sh").await.ok();
+    let last_run = match tokio::fs::read_to_string(STATUS_PATH).await {
+        Ok(status) => last_run(&status, is_running(UNIT).await).map(|run| run.state),
+        Err(_) => None,
+    };
+
+    Summary {
+        scripts_up_to_date: setup(recorded.as_deref(), own_bootstrap.as_deref()).matches_console,
+        last_run,
+        ubuntu: pending().await.map(|pending| Counts {
+            total: pending.total,
+            security: pending.security,
+        }),
+        ubuntu_running: is_running(UBUNTU_UNIT).await,
+        tools: tools().await,
+    }
 }
 
 /// Parses `apt list --upgradable` lines such as
@@ -233,6 +413,38 @@ mod tests {
         assert_eq!(packages[0].installed, "3.0.13-0ubuntu3.5");
         assert_eq!(packages[1].version, "1:1.3.dfsg-3.1ubuntu2.2");
         assert!(!packages[1].security);
+    }
+
+    #[test]
+    fn apt_checks_counts_are_read_as_updates_then_security_updates() {
+        assert_eq!(parse_apt_check("5;5\n"), Some((5, 5)));
+        assert_eq!(parse_apt_check("12;3"), Some((12, 3)));
+        assert_eq!(parse_apt_check("E: something went wrong"), None);
+    }
+
+    #[test]
+    fn a_tool_has_an_update_when_its_newest_release_is_newer() {
+        let tools = parse_tools("checked=1797200000\ntool=aws-cli 2.44.4 2.44.5\n").unwrap();
+        assert_eq!(tools.checked.map(|at| at.as_second()), Some(1_797_200_000));
+        assert_eq!(tools.updates, 1);
+        assert_eq!(tools.tools[0].label, "AWS CLI");
+        assert_eq!(tools.tools[0].installed.as_deref(), Some("2.44.4"));
+        assert_eq!(tools.tools[0].newest.as_deref(), Some("2.44.5"));
+        assert!(tools.tools[0].has_update);
+
+        let current = parse_tools("checked=1\ntool=aws-cli 2.44.10 2.44.9\n").unwrap();
+        assert_eq!(current.updates, 0);
+        assert!(!current.tools[0].has_update);
+
+        let unknown = parse_tools("checked=1\ntool=aws-cli 2.44.5 unknown\n").unwrap();
+        assert_eq!(unknown.tools[0].newest, None);
+        assert!(!unknown.tools[0].has_update);
+
+        let missing = parse_tools("checked=1\ntool=aws-cli none 2.44.5\ntool=composer 2.1 2.2\n").unwrap();
+        assert_eq!(missing.tools.len(), 1, "only the tools the Console knows are shown");
+        assert!(missing.tools[0].has_update);
+
+        assert!(parse_tools("").is_none());
     }
 
     #[test]

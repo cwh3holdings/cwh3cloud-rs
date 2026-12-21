@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Installs every pending Ubuntu package update, security or not, from the Console's Updates page.
-# Ubuntu installs security updates by itself each day (bootstrap.sh sets that up); this installs
-# the rest, or the security ones sooner. It never reboots; the Updates page says when a reboot is
+# Installs every pending Ubuntu package update, security or not, and any new AWS CLI release, from
+# the Console's Updates page. Ubuntu installs security updates by itself each day (bootstrap.sh sets
+# that up); this installs the rest, or the security ones sooner. It never reboots; the Updates page says when a reboot is
 # needed.
 #
 #   cwh3-ubuntu-update                 starts the cwh3-ubuntu-update unit and returns
@@ -36,18 +36,18 @@ write_status() {
 
 start() {
 	if systemctl is-active --quiet "$UNIT"; then
-		die "Ubuntu's updates are already installing." 75
+		die "The updates are already installing." 75
 	fi
 	if systemctl is-active --quiet cwh3-server-packages.service; then
-		die "A package is being added or removed. Install Ubuntu's updates once it has finished." 75
+		die "A package is being added or removed. Install the updates once it has finished." 75
 	fi
 	if systemctl is-active --quiet cwh3-server-update.service; then
-		die "A server update is running. Install Ubuntu's updates once it has finished." 75
+		die "A server update is running. Install the updates once it has finished." 75
 	fi
 	systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
 	systemd-run --quiet --unit "${UNIT%.service}" --description "Install Ubuntu updates" \
 		/opt/cwh3/bin/cwh3-ubuntu-update --run
-	echo "Ubuntu's updates have started installing."
+	echo "The updates have started installing."
 }
 
 # Refreshes the package lists and installs every pending update, saying whether a reboot is
@@ -63,10 +63,14 @@ install_updates() {
 	echo "==> Installing updates"
 	apt-get "${options[@]}" -y upgrade --with-new-pkgs || return
 	echo
+	echo "==> Updating the AWS CLI"
+	# It comes from outside apt, so apt doesn't update it.
+	/opt/cwh3/bin/cwh3-tool-updates install || return
+	echo
 	if [[ -f /var/run/reboot-required ]]; then
-		echo "Ubuntu's updates are installed. Restart the Shared Server to finish installing them."
+		echo "The updates are installed. Restart the Shared Server to finish installing them."
 	else
-		echo "Ubuntu's updates are installed."
+		echo "The updates are installed."
 	fi
 }
 

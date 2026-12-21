@@ -64,7 +64,7 @@ async fn installing_ubuntu_updates_starts_the_whitelisted_script(app: Applicatio
         .assert_redirect_to("/server/updates")
         .assert_session_has(
             "status",
-            "Ubuntu's updates have started installing. Sites keep running, and the server isn't restarted.",
+            "The updates have started installing. Sites keep running, and the server isn't restarted.",
         );
 
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-ubuntu-update");
@@ -77,7 +77,7 @@ async fn ubuntu_updates_wait_for_a_running_server_update(app: Application) -> la
     let _processes = process::fake().with(
         "sudo -n /opt/cwh3/bin/cwh3-ubuntu-update",
         process::result()
-            .error_output("A server update is running. Install Ubuntu's updates once it has finished.\n")
+            .error_output("A server update is running. Install the updates once it has finished.\n")
             .exit_code(75),
     );
 
@@ -87,8 +87,63 @@ async fn ubuntu_updates_wait_for_a_running_server_update(app: Application) -> la
         .assert_redirect_to("/server/updates")
         .assert_session_has(
             "status",
-            "A server update is running. Install Ubuntu's updates once it has finished.",
+            "A server update is running. Install the updates once it has finished.",
         );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_waiting_updates_are_counted_as_the_login_banner_counts_them(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    // apt-check also counts the packages a new kernel brings with it, which apt list doesn't show.
+    let processes = process::fake().with("apt list --upgradable", UPGRADABLE).with(
+        "/usr/lib/update-notifier/apt-check",
+        process::result().error_output("5;3"),
+    );
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard")
+        .equals("server_updates.ubuntu.total", 5)
+        .equals("server_updates.ubuntu.security", 3)
+        .equals("server_updates.ubuntu_running", false)
+        .has("server_updates.scripts_up_to_date")
+        .has("server_packages");
+
+    app.get("/server/updates")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("security_count", 3)
+        .has_count("packages", 1);
+
+    // apt is asked again only once its files change.
+    if std::path::Path::new("/var/lib/dpkg/status").exists() && std::path::Path::new("/var/lib/apt/lists").exists() {
+        processes.assert_ran_times("apt list --upgradable", 1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn without_apt_check_the_listed_packages_are_counted(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _processes = process::fake().with("apt list --upgradable", UPGRADABLE).with(
+        "/usr/lib/update-notifier/apt-check",
+        process::result().failed_to_start(std::io::ErrorKind::NotFound),
+    );
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("server_updates.ubuntu.total", 1)
+        .equals("server_updates.ubuntu.security", 1);
 
     Ok(())
 }

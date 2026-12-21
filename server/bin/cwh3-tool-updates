@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Checks for, and installs, new releases of the tools that bootstrap.sh installs outside apt (the
+# AWS CLI), which Ubuntu's own updates never touch.
+#
+#   cwh3-tool-updates check     records the installed and newest version of each tool
+#   cwh3-tool-updates install   updates each tool that has a newer release, then checks again
+#
+# check runs every day from cwh3-tool-updates.timer, at the end of bootstrap.sh and after every
+# Ubuntu update. install is part of the Ubuntu update that the Console's Install updates button
+# starts (cwh3-ubuntu-update). Not on the Console's sudo whitelist; only root runs it.
+#
+# check writes /var/lib/cwh3/tool-updates/status, readable by everyone (it holds version numbers
+# only), for the Console's Dashboard and Updates page:
+#   checked=<Unix seconds>
+#   tool=<name> <installed version or none> <newest version or unknown>
+# The AWS CLI's newest version is the first version in its changelog on GitHub.
+#
+# The AWS CLI's download is checked against its signature from the AWS CLI Team's key, which
+# bootstrap.sh installs as /opt/cwh3/awscli-team.asc, as bootstrap.sh does for its first install.
+#
+# Exit codes: 64 usage.
+set -euo pipefail
+
+STATE_DIR=/var/lib/cwh3/tool-updates
+STATUS_FILE="$STATE_DIR/status"
+AWS_CLI_KEY=/opt/cwh3/awscli-team.asc
+# Keep in step with AWS_CLI_SIGNER_FINGERPRINT in bootstrap.sh.
+AWS_CLI_SIGNER_FINGERPRINT=FB5DB77FD5C118B80511ADA8A6310ACC4672475C
+
+die() {
+	echo "$1" >&2
+	exit "${2:-1}"
+}
+
+# version_or VALUE FALLBACK: VALUE when it is a plain version number such as 2.44.5.
+version_or() {
+	if [[ "$1" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then echo "$1"; else echo "$2"; fi
+}
+
+aws_cli_installed() {
+	# "aws-cli/2.44.5 Python/3.13.11 Linux/7.0.0-1018-aws exe/x86_64.ubuntu.24"
+	/usr/local/bin/aws --version 2>/dev/null | sed -nE 's#^aws-cli/([0-9][0-9.]*) .*#\1#p' | head -n 1
+}
+
+aws_cli_newest() {
+	# The changelog's first version heading is the newest release.
+	curl -fsS --max-time 30 https://raw.githubusercontent.com/aws/aws-cli/v2/CHANGELOG.rst 2>/dev/null |
+		grep -m 1 -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true
+}
+
+check() {
+	install -d -m 755 /var/lib/cwh3 "$STATE_DIR"
+	{
+		echo "checked=$(date +%s)"
+		echo "tool=aws-cli $(version_or "$(aws_cli_installed || true)" none) $(version_or "$(aws_cli_newest || true)" unknown)"
+	} >"$STATUS_FILE.tmp"
+	chmod 644 "$STATUS_FILE.tmp"
+	mv -f "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+
+update_aws_cli() {
+	local arch work
+	case "$(uname -m)" in
+	x86_64 | aarch64) arch=$(uname -m) ;;
+	*) echo "No AWS CLI for $(uname -m)." >&2; return 1 ;;
+	esac
+	[[ -f "$AWS_CLI_KEY" ]] || { echo "The AWS CLI Team's key isn't on this server yet. Update the server, then try again." >&2; return 1; }
+	[[ "$(gpg --show-keys --with-colons "$AWS_CLI_KEY" | awk -F: '$1 == "fpr" { print $10; exit }')" == "$AWS_CLI_SIGNER_FINGERPRINT" ]] ||
+		{ echo "The AWS CLI key on this server isn't the AWS CLI Team's." >&2; return 1; }
+	work=$(mktemp -d)
+	gpg --dearmor <"$AWS_CLI_KEY" >"$work/awscli.gpg"
+	curl -fsSL -o "$work/awscliv2.zip" "https://awscli.amazonaws.com/awscli-exe-linux-$arch.zip" &&
+		curl -fsSL -o "$work/awscliv2.sig" "https://awscli.amazonaws.com/awscli-exe-linux-$arch.zip.sig" ||
+		{ rm -rf "$work"; echo "The AWS CLI couldn't be downloaded." >&2; return 1; }
+	gpgv --keyring "$work/awscli.gpg" "$work/awscliv2.sig" "$work/awscliv2.zip" ||
+		{ rm -rf "$work"; echo "The AWS CLI download failed its signature check, so it wasn't installed." >&2; return 1; }
+	unzip -q "$work/awscliv2.zip" -d "$work"
+	# The folders bootstrap.sh's first install used.
+	"$work/aws/install" --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli --update ||
+		{ rm -rf "$work"; return 1; }
+	rm -rf "$work"
+}
+
+install_updates() {
+	local name installed newest updated=0
+	check
+	while read -r name installed newest; do
+		if [[ "$newest" == unknown ]]; then
+			echo "Couldn't find out the newest $name release, so it stays at $installed."
+			continue
+		fi
+		if [[ "$installed" != none ]] && ! dpkg --compare-versions "$newest" gt "$installed"; then
+			echo "$name $installed is the newest release."
+			continue
+		fi
+		echo "Updating $name from $installed to $newest"
+		case "$name" in
+		aws-cli) update_aws_cli ;;
+		*) echo "Unknown tool $name, so it was skipped." >&2; continue ;;
+		esac
+		updated=1
+	done < <(sed -n 's/^tool=//p' "$STATUS_FILE")
+
+	if ((updated)); then
+		check
+		sed -n 's/^tool=\([^ ]*\) \([^ ]*\) .*/Now on \1 \2/p' "$STATUS_FILE"
+	fi
+}
+
+main() {
+	[[ $EUID -eq 0 ]] || die "Run this as root."
+	[[ $# -eq 1 ]] || die "Usage: cwh3-tool-updates check|install" 64
+	case "$1" in
+	check) check ;;
+	install) install_updates ;;
+	*) die "Usage: cwh3-tool-updates check|install" 64 ;;
+	esac
+}
+main "$@"
