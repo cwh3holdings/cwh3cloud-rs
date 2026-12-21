@@ -127,7 +127,7 @@ fn label(unit: &str) -> Option<String> {
     let label = match unit {
         "caddy.service" => "Caddy",
         "cwh3-console.service" => "Console",
-        "cwh3-console-worker.service" => "Console queue worker",
+        "cwh3-console-worker.service" => "Queue worker",
         "cwh3-console-schedule.service" => "Console scheduler",
         "cwh3-backup-databases.service" => "Nightly backups",
         "postgresql.service" | "system-postgresql.slice" => "Postgres",
@@ -186,6 +186,7 @@ mod tests {
             Some("demo's queue worker")
         );
         assert_eq!(label("postgresql.service").as_deref(), Some("Postgres"));
+        assert_eq!(label("cwh3-console-worker.service").as_deref(), Some("Queue worker"));
         assert_eq!(label("ssh.service"), None);
     }
 

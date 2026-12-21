@@ -12,7 +12,7 @@ use serde::Serialize;
 const SERVICES: [(&str, &str); 3] = [
     ("Postgres", "postgresql"),
     ("Caddy", "caddy"),
-    ("Console worker", "cwh3-console-worker"),
+    ("Queue worker", "cwh3-console-worker"),
 ];
 
 #[derive(Debug, Serialize)]
@@ -340,6 +340,11 @@ fn parse_df(text: &str) -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_consoles_worker_is_called_queue_worker_as_in_php() {
+        assert!(SERVICES.contains(&("Queue worker", "cwh3-console-worker")));
+    }
 
     #[test]
     fn a_units_state_start_and_memory_are_read_from_systemctl() {

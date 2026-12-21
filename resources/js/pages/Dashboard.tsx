@@ -125,7 +125,7 @@ function ConsoleUpdateCard({ update, progress }: { update: ConsoleUpdate | null;
             >
                 {progress?.status === 'running' && progress.started_at
                     ? `Started ${timeAgo(progress.started_at)}. `
-                    : 'Waiting for the Console’s worker to start it. '}
+                    : 'Waiting for the queue worker to start it. '}
                 The Console restarts on the new Build, so this page may stop answering for a few seconds. It switches
                 back by itself if the new Build doesn’t come up.
             </Callout>
