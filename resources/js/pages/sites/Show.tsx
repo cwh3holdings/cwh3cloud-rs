@@ -73,6 +73,14 @@ const STATUS_COLORS = {
     failed: 'red',
 } as const;
 
+type ServiceRow = {
+    label: string;
+    color: 'green' | 'red' | 'blue' | 'amber' | 'zinc';
+    state: string;
+    detail: string;
+    href?: string;
+};
+
 function statusLabel(status: Status): string {
     return status.charAt(0).toUpperCase() + status.slice(1);
 }
@@ -245,6 +253,7 @@ export default function Show({
     is_console,
     domain_statuses,
     services,
+    service_rows,
     database,
     github_is_configured,
 }: {
@@ -255,6 +264,7 @@ export default function Show({
     is_console: boolean;
     domain_statuses: DomainStatus[];
     services: Services;
+    service_rows: ServiceRow[];
     database: { name: string; size: number | null; connections: number } | null;
     github_is_configured: boolean;
 }) {
@@ -263,7 +273,10 @@ export default function Show({
             return;
         }
         const timer = window.setInterval(
-            () => router.reload({ only: ['site', 'deployments', 'is_busy', 'domain_statuses', 'services'] }),
+            () =>
+                router.reload({
+                    only: ['site', 'deployments', 'is_busy', 'domain_statuses', 'services', 'service_rows'],
+                }),
             3000,
         );
         return () => window.clearInterval(timer);
@@ -272,7 +285,7 @@ export default function Show({
     // Checks once a minute that the app and its worker are still running.
     useEffect(() => {
         const timer = window.setInterval(
-            () => router.reload({ only: ['services', 'domain_statuses', 'database'] }),
+            () => router.reload({ only: ['services', 'service_rows', 'domain_statuses', 'database'] }),
             60_000,
         );
         return () => window.clearInterval(timer);
@@ -366,6 +379,30 @@ export default function Show({
             )}
 
             <div className="grid gap-4 md:grid-cols-2">
+                <div className={cn(panel, 'space-y-3 md:col-span-2')}>
+                    <Heading>Services</Heading>
+                    <ul className="divide-y divide-zinc-200 dark:divide-zinc-700">
+                        {service_rows.map((service) => (
+                            <li
+                                key={service.label}
+                                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm"
+                            >
+                                {service.href ? (
+                                    <TextLink href={service.href} className="font-medium">
+                                        {service.label}
+                                    </TextLink>
+                                ) : (
+                                    <span className="font-medium text-zinc-800 dark:text-white">{service.label}</span>
+                                )}
+                                <Text className="text-xs">{service.detail}</Text>
+                                <Badge variant={service.color} className="ms-auto">
+                                    {service.state}
+                                </Badge>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+
                 <div className={cn(is_console ? panel : [linkedPanel, 'md:col-span-2'], 'relative space-y-3')}>
                     <Heading>
                         {is_console ? (
@@ -464,75 +501,6 @@ export default function Show({
                         <Heading>Backups</Heading>
                         <Text>Nightly copies of the database. Back up now or restore one.</Text>
                         <Text className="ms-auto">See the Backups →</Text>
-                    </Link>
-                )}
-
-                {!is_console && (
-                    <Link
-                        href={`/sites/${site.name}/queue`}
-                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1')}
-                    >
-                        <Heading>Queue</Heading>
-                        <Text>Runs the Site's queued jobs in the background.</Text>
-                    </Link>
-                )}
-
-                {!is_console && (
-                    <Link
-                        href={`/sites/${site.name}/scheduler`}
-                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1')}
-                    >
-                        <Heading>Scheduler</Heading>
-                        <Text>Runs the Site's scheduled tasks when they're due.</Text>
-                    </Link>
-                )}
-
-                {!is_console && (
-                    <Link
-                        href={`/sites/${site.name}/storage`}
-                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
-                    >
-                        <Heading>Storage</Heading>
-                        <Text>
-                            {site.storage_status === 'succeeded'
-                                ? `Its files are kept in the S3 bucket ${site.storage_bucket}.`
-                                : 'A private Amazon S3 bucket for files, such as uploads.'}
-                        </Text>
-                        <Text className="ms-auto">
-                            {site.storage_status === null ? 'Set up storage →' : 'See storage →'}
-                        </Text>
-                    </Link>
-                )}
-
-                {!is_console && (
-                    <Link
-                        href={`/sites/${site.name}/email`}
-                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
-                    >
-                        <Heading>Email</Heading>
-                        <Text>
-                            {site.email_status === 'succeeded'
-                                ? `It sends through Amazon SES from ${site.email_domains.join(', ')}.`
-                                : 'Sends email, such as signup verification, through Amazon SES.'}
-                        </Text>
-                        <Text className="ms-auto">{site.email_status === null ? 'Set up email →' : 'See email →'}</Text>
-                    </Link>
-                )}
-
-                {!is_console && (
-                    <Link
-                        href={`/sites/${site.name}/cdn`}
-                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
-                    >
-                        <Heading>CDN</Heading>
-                        <Text>
-                            {site.cdn_status === 'succeeded'
-                                ? `Its public files are served from ${site.cdn_domain} through Amazon CloudFront.`
-                                : "Serves the Site's public files quickly worldwide through Amazon CloudFront."}
-                        </Text>
-                        <Text className="ms-auto">
-                            {site.cdn_status === null ? 'Set up the CDN →' : 'See the CDN →'}
-                        </Text>
                     </Link>
                 )}
 

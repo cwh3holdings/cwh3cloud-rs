@@ -286,7 +286,8 @@ async fn read(path: &str) -> Option<String> {
     tokio::fs::read_to_string(path).await.ok()
 }
 
-async fn is_active(unit: &str) -> bool {
+/// Whether a systemd service is running.
+pub async fn is_active(unit: &str) -> bool {
     process::run(["systemctl", "is-active", "--quiet", unit])
         .await
         .is_ok_and(|result| result.successful())
