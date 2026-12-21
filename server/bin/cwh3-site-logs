@@ -7,7 +7,9 @@
 #   cwh3-site-logs NAME LINES   prints at most the newest LINES entries,
 #                               oldest first, one JSON object per line
 #
-# NAME may also be "console" for the Console's own web app and its worker.
+# NAME may also be "console" for the Console's own web app, its worker and
+# scheduler, and the every-minute CPU sample (cwh3-cpu-sample), whose errors
+# would otherwise only be seen on the server.
 #
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
 # safe with any arguments: it only reads the journal of the Console or of a
@@ -28,7 +30,7 @@ LINES="$2"
 	die "LINES is a number from 1 to $MAX_LINES." 65
 
 if [[ "$NAME" == "$CONSOLE_USER" ]]; then
-	UNITS=("${CONSOLE_UNITS[@]}")
+	UNITS=("${CONSOLE_UNITS[@]}" cwh3-console-schedule.service cwh3-cpu-history.service)
 else
 	check_site_name "$NAME"
 	load_site "$NAME"
