@@ -3,6 +3,8 @@
  * fields as base64url text, so these helpers convert them on the way in and out.
  */
 
+import { xsrfToken } from '@/lib/xsrf';
+
 type Json = Record<string, unknown>;
 
 function toBytes(value: string): ArrayBuffer {
@@ -36,12 +38,6 @@ function withIds(list: unknown): unknown {
 /** Whether this browser can use passkeys at all. */
 export function passkeysSupported(): boolean {
     return typeof window !== 'undefined' && 'PublicKeyCredential' in window && Boolean(navigator.credentials);
-}
-
-/** The XSRF token Laravel puts in a cookie, which `fetch` doesn't send by itself. */
-function xsrfToken(): string {
-    const cookie = document.cookie.split('; ').find((entry) => entry.startsWith('XSRF-TOKEN='));
-    return cookie ? decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)) : '';
 }
 
 async function fetchOptions(url: string): Promise<Json> {

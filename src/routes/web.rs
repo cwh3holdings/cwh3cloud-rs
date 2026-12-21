@@ -5,10 +5,10 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, deployments,
-    domains, email, environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue, scheduler,
-    server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart, server_updates, sites,
-    skills, storage,
+    agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, database_data,
+    deployments, domains, email, environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue,
+    scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart,
+    server_updates, sites, skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
 
@@ -117,10 +117,12 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}/storage", storage::show);
             route.post("/sites/{site}/storage", storage::set_up);
 
-            // Shows or rewrites secrets, so it asks for the password again (every 3 hours at most).
+            // Shows or rewrites secrets (a .env, or a database's rows), so it asks for the password again (every 3 hours at most).
             route.middleware(require_password_confirmation).group(|route| {
                 route.get("/sites/{site}/environment", environment::show);
                 route.put("/sites/{site}/environment", environment::update);
+                route.get("/sites/{site}/database/data", database_data::show);
+                route.post("/sites/{site}/database/queries", database_data::store);
                 route.get("/server/github", github_app::show);
                 route.get("/server/github/callback", github_app::callback);
                 route.get("/server/github/accounts/{login}", github_app::account);
