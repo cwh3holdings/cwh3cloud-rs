@@ -1,0 +1,768 @@
+import { Search } from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
+
+import { Callout } from '@/components/callout';
+import { AppLayout } from '@/components/layouts';
+import { SectionHeader, Text, TextLink } from '@/components/typography';
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+import { xsrfToken } from '@/lib/xsrf';
+
+type Column = { name: string; type: string; nullable: boolean; primary: boolean };
+type Table = { name: string; columns: Column[] };
+
+type Props = {
+    site: { name: string };
+    tables: Table[] | null;
+};
+
+type Value = string | null;
+
+type Outcome =
+    | { kind: 'rows'; columns: string[]; rows: Value[][]; truncated: boolean }
+    | { kind: 'done'; message: string }
+    | { kind: 'failed'; message: string; changes_data: boolean };
+
+type Result = Outcome & { drastic: boolean; backed_up_as: string | null };
+
+const PAGE_SIZE = 50;
+
+/** A name as Postgres reads it, quoted. The schema names a table outside public as schema.table. */
+function identifier(name: string): string {
+    return name
+        .split('.')
+        .map((part) => `"${part.replaceAll('"', '""')}"`)
+        .join('.');
+}
+
+/** Text as a Postgres string literal, which Postgres turns into the column's type. */
+function literal(value: Value): string {
+    return value === null ? 'NULL' : `'${value.replaceAll("'", "''")}'`;
+}
+
+/** Runs one statement on the Site's database. Only reads unless `change` is set. */
+async function runQuery(site: string, body: { sql: string; change?: boolean; confirm?: string }): Promise<Result> {
+    const failed = (message: string): Result => ({
+        kind: 'failed',
+        message,
+        changes_data: false,
+        drastic: false,
+        backed_up_as: null,
+    });
+    let response: Response;
+    try {
+        response = await fetch(`/sites/${site}/database/queries`, {
+            method: 'POST',
+            headers: {
+                accept: 'application/json',
+                'content-type': 'application/json',
+                'X-XSRF-TOKEN': xsrfToken(),
+            },
+            body: JSON.stringify(body),
+        });
+    } catch {
+        return failed("The Console couldn't be reached. Check your connection and try again.");
+    }
+    // The password check ran out, so the request was sent to the page that asks for it.
+    if (response.redirected || !response.headers.get('content-type')?.includes('application/json')) {
+        return failed('Your password needs confirming again. Reload this page to confirm it, then run this again.');
+    }
+    const answer = await response.json();
+    if (response.status === 422) {
+        const errors = Object.values(answer.errors ?? {}).flat() as string[];
+        return failed(errors.join(' ') || answer.message);
+    }
+    if (!response.ok) {
+        return failed(`The Console couldn't run it (HTTP ${response.status}).`);
+    }
+
+    return answer as Result;
+}
+
+function NullValue() {
+    return <span className="text-xs text-zinc-400 italic">NULL</span>;
+}
+
+function Rows({
+    columns,
+    rows,
+    actions,
+}: {
+    columns: string[];
+    rows: Value[][];
+    actions?: (row: Value[]) => ReactNode;
+}) {
+    return (
+        <div className="max-h-[65vh] overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
+            <table className="w-full text-sm">
+                <thead className="sticky top-0 bg-zinc-50 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                    <tr>
+                        {actions && <th className="w-px px-2 py-2" />}
+                        {columns.map((column, index) => (
+                            <th key={index} className="px-3 py-2 text-start font-mono font-medium whitespace-nowrap">
+                                {column}
+                            </th>
+                        ))}
+                    </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-700">
+                    {rows.map((row, rowIndex) => (
+                        <tr key={rowIndex}>
+                            {actions && <td className="px-2 py-1 whitespace-nowrap">{actions(row)}</td>}
+                            {row.map((value, index) => (
+                                <td
+                                    key={index}
+                                    title={value ?? 'NULL'}
+                                    className="max-w-xs truncate px-3 py-1.5 font-mono text-xs"
+                                >
+                                    {value === null ? <NullValue /> : value}
+                                </td>
+                            ))}
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+}
+
+/** What a statement came to: its rows, what psql said, or Postgres's error. */
+function ResultView({ result }: { result: Result }) {
+    return (
+        <div className="space-y-2">
+            {result.backed_up_as && (
+                <Callout variant="zinc" heading={`Backed up first as ${result.backed_up_as}`}>
+                    To undo this, restore that backup on the Backups page.
+                </Callout>
+            )}
+            {result.kind === 'rows' ? (
+                <>
+                    <Text className="text-xs">
+                        {result.rows.length === 1 ? '1 row' : `${result.rows.length} rows`}
+                        {result.truncated && ', the first ones only. Add a LIMIT or a WHERE to see others.'}
+                    </Text>
+                    {result.columns.length > 0 && <Rows columns={result.columns} rows={result.rows} />}
+                </>
+            ) : result.kind === 'done' ? (
+                <pre className="overflow-x-auto rounded-xl border border-zinc-200 p-3 font-mono text-xs dark:border-zinc-700">
+                    {result.message || 'Done.'}
+                </pre>
+            ) : (
+                <pre className="overflow-x-auto rounded-xl border border-red-400/30 bg-red-50 p-3 font-mono text-xs whitespace-pre-wrap text-red-800 dark:bg-red-400/15 dark:text-red-200">
+                    {result.message}
+                </pre>
+            )}
+        </div>
+    );
+}
+
+/**
+ * Asks before a statement changes data. One that drops or empties something also needs the
+ * Site's name typed, and the Console backs the database up before it runs.
+ */
+function ChangeDialog({
+    site,
+    sql,
+    drastic,
+    trigger,
+    onConfirm,
+}: {
+    site: string;
+    sql: string;
+    drastic: boolean;
+    trigger: ReactNode;
+    onConfirm: (confirm: string) => void;
+}) {
+    const [typed, setTyped] = useState('');
+
+    return (
+        <AlertDialog onOpenChange={() => setTyped('')}>
+            <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
+            <AlertDialogContent className="sm:max-w-2xl">
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Change data in {site}’s live database?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        {drastic
+                            ? 'This drops or empties something (DROP, TRUNCATE, or a DELETE or UPDATE with no WHERE). The Console backs the database up first, so you can restore it from Backups. '
+                            : 'The Site sees the change at once. The database is backed up every night at 03:00 UTC, so a restore goes back to the last backup. '}
+                        It runs in one transaction, which stops after 30 seconds.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <pre className="max-h-48 overflow-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs whitespace-pre-wrap dark:bg-white/5">
+                    {sql}
+                </pre>
+                {drastic && (
+                    <div className="space-y-1">
+                        <Text className="text-sm">
+                            Type <span className="font-mono font-medium">{site}</span> to run it.
+                        </Text>
+                        <Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" />
+                    </div>
+                )}
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                        variant="destructive"
+                        disabled={drastic && typed.trim() !== site}
+                        onClick={() => onConfirm(typed.trim())}
+                    >
+                        {drastic ? 'Back up and run' : 'Run and change data'}
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
+function SqlEditor({ site, initialSql }: { site: string; initialSql: string }) {
+    const [sql, setSql] = useState(initialSql);
+    const [running, setRunning] = useState(false);
+    const [result, setResult] = useState<Result | null>(null);
+    // The statement Postgres refused to run as a read, which may now run as a change.
+    const [refused, setRefused] = useState<{ sql: string; drastic: boolean } | null>(null);
+
+    useEffect(() => setSql(initialSql), [initialSql]);
+
+    const run = async (change = false, confirm?: string) => {
+        setRunning(true);
+        const statement = change && refused ? refused.sql : sql;
+        const answer = await runQuery(site, { sql: statement, change, confirm });
+        setRunning(false);
+        setResult(answer);
+        setRefused(
+            !change && answer.kind === 'failed' && answer.changes_data
+                ? { sql: statement, drastic: answer.drastic }
+                : null,
+        );
+    };
+
+    return (
+        <div className="space-y-3">
+            <Textarea
+                value={sql}
+                onChange={(event) => setSql(event.target.value)}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !running) {
+                        event.preventDefault();
+                        void run();
+                    }
+                }}
+                rows={8}
+                spellCheck={false}
+                placeholder="SELECT * FROM users ORDER BY id DESC LIMIT 20"
+                className="font-mono text-sm"
+            />
+            <div className="flex flex-wrap items-center gap-3">
+                <Button disabled={running || sql.trim() === ''} onClick={() => void run()}>
+                    {running ? 'Running…' : 'Run'}
+                </Button>
+                <Text className="text-xs">
+                    One statement at a time, as {site}’s own database role. It only reads unless you say it may change
+                    data. Ctrl or ⌘ + Enter runs it.
+                </Text>
+            </div>
+            {refused && refused.sql === sql && (
+                <Callout variant="warning" heading="This statement changes data">
+                    <p className="mb-2">Nothing was changed. Run it again only if you mean to change the live data.</p>
+                    <ChangeDialog
+                        site={site}
+                        sql={refused.sql}
+                        drastic={refused.drastic}
+                        trigger={
+                            <Button variant="destructive" size="sm" disabled={running}>
+                                Run and change data…
+                            </Button>
+                        }
+                        onConfirm={(confirm) => void run(true, confirm)}
+                    />
+                </Callout>
+            )}
+            {result && <ResultView result={result} />}
+        </div>
+    );
+}
+
+type Field = { mode: 'keep' | 'null' | 'value'; value: string };
+
+/** The form to edit a row, or to add one when `row` is null. Builds the statement it runs. */
+function RowSheet({
+    site,
+    table,
+    columns,
+    row,
+    open,
+    onClose,
+    onSaved,
+}: {
+    site: string;
+    table: Table;
+    columns: string[];
+    row: Value[] | null;
+    open: boolean;
+    onClose: () => void;
+    onSaved: (message: string) => void;
+}) {
+    const [fields, setFields] = useState<Record<string, Field>>({});
+    const [error, setError] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        const start: Record<string, Field> = {};
+        columns.forEach((column, index) => {
+            start[column] = { mode: 'keep', value: row?.[index] ?? '' };
+        });
+        setFields(start);
+        setError(null);
+    }, [columns, row, open]);
+
+    const columnInfo = (name: string) => table.columns.find((column) => column.name === name);
+    const changed = columns.filter((column) => fields[column] && fields[column].mode !== 'keep');
+    const value = (column: string): Value => (fields[column].mode === 'null' ? null : fields[column].value);
+
+    const statement = (() => {
+        if (row === null) {
+            return changed.length === 0
+                ? `INSERT INTO ${identifier(table.name)} DEFAULT VALUES`
+                : `INSERT INTO ${identifier(table.name)} (${changed.map(identifier).join(', ')}) VALUES (${changed
+                      .map((column) => literal(value(column)))
+                      .join(', ')})`;
+        }
+        if (changed.length === 0) {
+            return null;
+        }
+
+        return `UPDATE ${identifier(table.name)} SET ${changed
+            .map((column) => `${identifier(column)} = ${literal(value(column))}`)
+            .join(', ')} WHERE ${whereRow(table, columns, row)}`;
+    })();
+
+    const save = async () => {
+        if (!statement) {
+            return;
+        }
+        setSaving(true);
+        const answer = await runQuery(site, { sql: statement, change: true });
+        setSaving(false);
+        if (answer.kind === 'failed') {
+            setError(answer.message);
+            return;
+        }
+        if (answer.kind === 'done' && /^UPDATE 0$/m.test(answer.message)) {
+            setError('No row matched. It may have been changed or deleted since the page loaded. Reload the rows.');
+            return;
+        }
+        onSaved(row === null ? 'Added the row.' : 'Saved the row.');
+    };
+
+    const set = (column: string, field: Partial<Field>) =>
+        setFields((current) => ({ ...current, [column]: { ...current[column], ...field } }));
+
+    return (
+        <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
+            <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
+                <SheetHeader>
+                    <SheetTitle>
+                        {row === null ? 'Add a row to ' : 'Edit a row in '}
+                        <span className="font-mono">{table.name}</span>
+                    </SheetTitle>
+                    <SheetDescription>
+                        {row === null
+                            ? 'Columns you leave on Default get their default, such as the next id.'
+                            : 'Only the columns you change are saved.'}{' '}
+                        Values are typed as Postgres shows them, such as 2026-12-21 10:00:00+00 or {'{"a": 1}'}.
+                    </SheetDescription>
+                </SheetHeader>
+                <div className="space-y-4 px-4">
+                    {columns.map((column) => {
+                        const info = columnInfo(column);
+                        const field = fields[column];
+                        if (!field) {
+                            return null;
+                        }
+
+                        return (
+                            <div key={column} className="space-y-1">
+                                <div className="flex items-center gap-2 text-sm">
+                                    <span className="font-mono font-medium">{column}</span>
+                                    <span className="font-mono text-xs text-zinc-400">{info?.type}</span>
+                                    {field.mode !== 'keep' && (
+                                        <button
+                                            type="button"
+                                            className="ms-auto text-xs text-zinc-500 hover:underline"
+                                            onClick={() =>
+                                                set(column, {
+                                                    mode: 'keep',
+                                                    value: row?.[columns.indexOf(column)] ?? '',
+                                                })
+                                            }
+                                        >
+                                            {row === null ? 'Use the default' : 'Undo'}
+                                        </button>
+                                    )}
+                                </div>
+                                <Textarea
+                                    rows={1}
+                                    value={field.mode === 'null' ? '' : field.value}
+                                    placeholder={
+                                        field.mode === 'null'
+                                            ? 'NULL'
+                                            : row === null && field.mode === 'keep'
+                                              ? 'Default'
+                                              : undefined
+                                    }
+                                    disabled={field.mode === 'null'}
+                                    onChange={(event) => set(column, { mode: 'value', value: event.target.value })}
+                                    className="min-h-9 font-mono text-xs"
+                                />
+                                {info?.nullable !== false && (
+                                    <label className="flex items-center gap-2 text-xs text-zinc-500">
+                                        <Checkbox
+                                            checked={field.mode === 'null'}
+                                            onCheckedChange={(checked) =>
+                                                set(column, checked ? { mode: 'null' } : { mode: 'value' })
+                                            }
+                                        />
+                                        NULL
+                                    </label>
+                                )}
+                            </div>
+                        );
+                    })}
+                    {statement && (
+                        <div className="space-y-1">
+                            <Text className="text-xs">This runs:</Text>
+                            <pre className="overflow-x-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs whitespace-pre-wrap dark:bg-white/5">
+                                {statement}
+                            </pre>
+                        </div>
+                    )}
+                    {error && <p className="text-sm whitespace-pre-wrap text-destructive">{error}</p>}
+                </div>
+                <SheetFooter>
+                    <Button disabled={saving || !statement} onClick={() => void save()}>
+                        {saving ? 'Saving…' : row === null ? 'Add the row' : 'Save the change'}
+                    </Button>
+                    <Text className="text-xs">It changes the live database at once.</Text>
+                </SheetFooter>
+            </SheetContent>
+        </Sheet>
+    );
+}
+
+/** The row's primary key, as a WHERE clause. */
+function whereRow(table: Table, columns: string[], row: Value[]): string {
+    return table.columns
+        .filter((column) => column.primary)
+        .map((column) => `${identifier(column.name)} = ${literal(row[columns.indexOf(column.name)])}`)
+        .join(' AND ');
+}
+
+function DeleteRowButton({
+    site,
+    statement,
+    onDeleted,
+}: {
+    site: string;
+    statement: string;
+    onDeleted: (message: string) => void;
+}) {
+    const [error, setError] = useState<string | null>(null);
+
+    return (
+        <AlertDialog onOpenChange={() => setError(null)}>
+            <AlertDialogTrigger asChild>
+                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-red-600 dark:text-red-400">
+                    Delete
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Delete this row from {site}’s live database?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        It is gone at once. The database is backed up every night at 03:00 UTC, so a restore goes back
+                        to the last backup.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <pre className="overflow-x-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs whitespace-pre-wrap dark:bg-white/5">
+                    {statement}
+                </pre>
+                {error && <p className="text-sm whitespace-pre-wrap text-destructive">{error}</p>}
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <Button
+                        variant="destructive"
+                        onClick={async () => {
+                            const answer = await runQuery(site, { sql: statement, change: true });
+                            if (answer.kind === 'failed') {
+                                setError(answer.message);
+                            } else if (answer.kind === 'done' && /^DELETE 0$/m.test(answer.message)) {
+                                setError('No row matched. It may have been deleted already. Reload the rows.');
+                            } else {
+                                onDeleted('Deleted the row.');
+                            }
+                        }}
+                    >
+                        Delete the row
+                    </Button>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
+/** A page of the table's rows, in primary key order, with Edit and Delete when it has a primary key. */
+function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery: (sql: string) => void }) {
+    const [page, setPage] = useState(0);
+    const [result, setResult] = useState<Result | null>(null);
+    const [loading, setLoading] = useState(false);
+    const [editing, setEditing] = useState<{ row: Value[] | null } | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+    const keys = table.columns.filter((column) => column.primary);
+    const editable = keys.length > 0;
+    const sql = `SELECT * FROM ${identifier(table.name)}${
+        editable ? ` ORDER BY ${keys.map((column) => identifier(column.name)).join(', ')}` : ''
+    } LIMIT ${PAGE_SIZE + 1} OFFSET ${page * PAGE_SIZE}`;
+
+    const load = useCallback(async () => {
+        setLoading(true);
+        setResult(await runQuery(site, { sql }));
+        setLoading(false);
+    }, [site, sql]);
+
+    useEffect(() => {
+        void load();
+    }, [load]);
+
+    const changed = (message: string) => {
+        setEditing(null);
+        setNotice(message);
+        void load();
+    };
+    const rows = result?.kind === 'rows' ? result.rows.slice(0, PAGE_SIZE) : [];
+    const columns = result?.kind === 'rows' ? result.columns : [];
+    const hasMore = result?.kind === 'rows' && result.rows.length > PAGE_SIZE;
+
+    return (
+        <div className="min-w-0 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+                <h3 className="me-auto font-mono text-base font-medium text-zinc-800 dark:text-white">{table.name}</h3>
+                <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
+                    Reload
+                </Button>
+                <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onQuery(`SELECT * FROM ${identifier(table.name)} LIMIT 100`)}
+                >
+                    Query in SQL
+                </Button>
+                <Button size="sm" onClick={() => setEditing({ row: null })}>
+                    Add a row
+                </Button>
+            </div>
+            {!editable && (
+                <Text className="text-xs">
+                    This table has no primary key, so its rows can’t be edited or deleted here. Use SQL instead.
+                </Text>
+            )}
+            {notice && <Text className="text-sm text-emerald-700 dark:text-emerald-300">{notice}</Text>}
+            {result === null || (loading && result.kind !== 'rows') ? (
+                <Text>Loading…</Text>
+            ) : result.kind !== 'rows' ? (
+                <ResultView result={result} />
+            ) : rows.length === 0 ? (
+                <Text>{page === 0 ? 'No rows yet.' : 'No more rows.'}</Text>
+            ) : (
+                <Rows
+                    columns={columns}
+                    rows={rows}
+                    actions={
+                        editable
+                            ? (row) => (
+                                  <span className="flex">
+                                      <Button
+                                          variant="ghost"
+                                          size="sm"
+                                          className="h-7 px-2 text-xs"
+                                          onClick={() => setEditing({ row })}
+                                      >
+                                          Edit
+                                      </Button>
+                                      <DeleteRowButton
+                                          site={site}
+                                          statement={`DELETE FROM ${identifier(table.name)} WHERE ${whereRow(table, columns, row)}`}
+                                          onDeleted={changed}
+                                      />
+                                  </span>
+                              )
+                            : undefined
+                    }
+                />
+            )}
+            <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page === 0 || loading} onClick={() => setPage(page - 1)}>
+                    Previous
+                </Button>
+                <Button variant="outline" size="sm" disabled={!hasMore || loading} onClick={() => setPage(page + 1)}>
+                    Next
+                </Button>
+                {rows.length > 0 && (
+                    <Text className="text-xs">
+                        Rows {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + rows.length}
+                    </Text>
+                )}
+            </div>
+            {editing && (
+                <RowSheet
+                    site={site}
+                    table={table}
+                    columns={columns.length > 0 ? columns : table.columns.map((column) => column.name)}
+                    row={editing.row}
+                    open
+                    onClose={() => setEditing(null)}
+                    onSaved={changed}
+                />
+            )}
+        </div>
+    );
+}
+
+function TableList({
+    tables,
+    selected,
+    onSelect,
+}: {
+    tables: Table[];
+    selected: string | null;
+    onSelect: (name: string) => void;
+}) {
+    const [search, setSearch] = useState('');
+    const matching = tables.filter((table) => table.name.toLowerCase().includes(search.toLowerCase()));
+
+    return (
+        <div className="space-y-2">
+            <div className="relative">
+                <Search className="absolute top-2.5 left-2.5 size-4 text-zinc-400" />
+                <Input
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Find a table"
+                    className="h-9 ps-8"
+                />
+            </div>
+            <ul className="max-h-[70vh] overflow-y-auto rounded-xl border border-zinc-200 p-1 dark:border-zinc-700">
+                {matching.map((table) => (
+                    <li key={table.name}>
+                        <button
+                            type="button"
+                            onClick={() => onSelect(table.name)}
+                            className={cn(
+                                'w-full truncate rounded-lg px-3 py-1.5 text-start font-mono text-sm',
+                                table.name === selected
+                                    ? 'bg-zinc-100 font-medium text-zinc-900 dark:bg-zinc-700 dark:text-white'
+                                    : 'text-zinc-600 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-700/50',
+                            )}
+                        >
+                            {table.name}
+                        </button>
+                    </li>
+                ))}
+                {matching.length === 0 && <li className="px-3 py-1.5 text-sm text-zinc-500">No tables match.</li>}
+            </ul>
+        </div>
+    );
+}
+
+export default function Data({ site, tables }: Props) {
+    const fromUrl = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('table');
+    const [view, setView] = useState<'rows' | 'sql'>('rows');
+    const [selected, setSelected] = useState<string | null>(
+        tables?.find((table) => table.name === fromUrl)?.name ?? tables?.[0]?.name ?? null,
+    );
+    const [sql, setSql] = useState('');
+    const table = tables?.find((candidate) => candidate.name === selected);
+
+    return (
+        <AppLayout
+            title="Data"
+            description={
+                <>
+                    <span className="mb-1 flex gap-2">
+                        <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
+                        <span className="text-zinc-400">/</span>
+                        <TextLink href={`/sites/${site.name}/database`}>Database</TextLink>
+                        <span className="text-zinc-400">/</span>
+                        <TextLink href={`/sites/${site.name}/backups`}>Backups</TextLink>
+                    </span>
+                    The rows in {site.name}’s live database, and SQL to run on it. Changes reach the Site at once; the
+                    database is backed up every night at 03:00 UTC.
+                </>
+            }
+        >
+            <div className="space-y-3">
+                <div className="inline-flex rounded-lg border border-zinc-200 p-0.5 dark:border-zinc-700">
+                    {(['rows', 'sql'] as const).map((option) => (
+                        <button
+                            key={option}
+                            type="button"
+                            aria-pressed={view === option}
+                            onClick={() => setView(option)}
+                            className={cn(
+                                'rounded-md px-3 py-1 text-sm',
+                                view === option
+                                    ? 'bg-zinc-100 font-medium text-zinc-900 dark:bg-zinc-700 dark:text-white'
+                                    : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-white',
+                            )}
+                        >
+                            {option === 'rows' ? 'Rows' : 'SQL'}
+                        </button>
+                    ))}
+                </div>
+                <div className={cn(view !== 'rows' && 'hidden')}>
+                    <SectionHeader title="Rows" />
+                    {tables === null ? (
+                        <Text>Couldn't read the tables from the Shared Server.</Text>
+                    ) : tables.length === 0 ? (
+                        <Text>The database has no tables yet. They appear after a Deployment runs its migrations.</Text>
+                    ) : (
+                        <div className="mt-3 grid grid-cols-[minmax(9rem,14rem)_minmax(0,1fr)] content-start gap-4">
+                            <TableList tables={tables} selected={selected} onSelect={setSelected} />
+                            {table && view === 'rows' && (
+                                <Browser
+                                    key={table.name}
+                                    site={site.name}
+                                    table={table}
+                                    onQuery={(query) => {
+                                        setSql(query);
+                                        setView('sql');
+                                    }}
+                                />
+                            )}
+                        </div>
+                    )}
+                </div>
+                <div className={cn(view !== 'sql' && 'hidden')}>
+                    <SectionHeader title="SQL" />
+                    <div className="mt-3">
+                        <SqlEditor site={site.name} initialSql={sql} />
+                    </div>
+                </div>
+            </div>
+        </AppLayout>
+    );
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Reads a Site's tables for the Console's Database page, and backs the
-# database up and restores it for its Backups page.
-# It never prints the data in the tables.
+# Reads a Site's tables for the Console's Database page, runs the SQL its Data
+# page sends, and backs the database up and restores it for its Backups page.
+# Only "query" prints the data in the tables.
 #
 #   cwh3-site-database NAME info      prints key=value lines:
 #                                       size=<bytes>
@@ -31,6 +31,28 @@
 #   cwh3-site-database NAME restore BACKUP
 #                                     replaces the database with BACKUP, one of
 #                                     the names "backups" lists
+#   cwh3-site-database NAME query read|write rows|run
+#                                     runs the one SQL statement on standard
+#                                     input (64 KB at most) as the Site's own
+#                                     database role, in a transaction: "read"
+#                                     rolls it back and makes Postgres refuse
+#                                     any change, "write" commits it. "rows"
+#                                     prints what the statement returns as CSV
+#                                     with a header, every value quoted and
+#                                     NULL left empty, cut off after 8 MB;
+#                                     "run" prints what psql shows for it, such
+#                                     as UPDATE 3. Each statement stops after
+#                                     30 seconds, or 5 seconds of waiting for a
+#                                     lock, so it can't hold the Site up.
+#                                     Postgres's error goes to standard error
+#                                     with its SQLSTATE, like
+#                                     "ERROR:  25006: cannot execute UPDATE in a
+#                                     read-only transaction"
+#
+# The SQL reaches psql in an environment variable and is sent to the server
+# whole with \gexec, so psql's own backslash commands in it never run. A
+# "write" waits for no Deployment, backup or restore: it refuses to start
+# while one runs.
 #
 # A restore backs up the database as it is first (<time>-before-restore), so
 # restoring that undoes it. It loads BACKUP into a second database while the
@@ -50,7 +72,7 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
-USAGE="Usage: $0 NAME info|schema|backups|backup, or $0 NAME restore BACKUP"
+USAGE="Usage: $0 NAME info|schema|backups|backup, $0 NAME restore BACKUP, or $0 NAME query read|write rows|run"
 require_root
 [[ $# -ge 2 ]] || die "$USAGE" 64
 NAME="$1"
@@ -60,6 +82,10 @@ if [[ "$ACTION" == restore ]]; then
 	[[ $# -eq 3 ]] || die "$USAGE" 64
 	BACKUP="$3"
 	[[ "$BACKUP" =~ $BACKUP_NAME_PATTERN ]] || die "Not a backup name: $BACKUP" 65
+elif [[ "$ACTION" == query ]]; then
+	[[ $# -eq 4 && "$3" =~ ^(read|write)$ && "$4" =~ ^(rows|run)$ ]] || die "$USAGE" 64
+	QUERY_MODE="$3"
+	QUERY_KIND="$4"
 else
 	[[ $# -eq 2 ]] || die "$USAGE" 64
 fi
@@ -78,7 +104,7 @@ SELECT coalesce(json_agg(t.tbl ORDER BY t.schema, t.relname), '[]') FROM (
       FROM pg_attribute a
       JOIN pg_type ty ON ty.oid = a.atttypid
       LEFT JOIN pg_index p ON p.indrelid = c.oid AND p.indisprimary
-      WHERE a.attrelid = c.oid AND a.attnum > 0),
+      WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
     'foreign_keys', (SELECT coalesce(json_agg(json_build_object(
         'columns', (SELECT json_agg(f.attname ORDER BY k.ord)
                     FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
@@ -202,6 +228,50 @@ restore)
 	restart_site_worker
 
 	echo "Restored $NAME from $BACKUP. To undo it, restore ${before%.dump}."
+	;;
+query)
+	MAX_SQL_BYTES=65536
+	MAX_OUTPUT_BYTES=$((8 * 1024 * 1024))
+	SQL=$(head -c $((MAX_SQL_BYTES + 1)))
+	[[ -n "${SQL//[[:space:]]/}" ]] || die "There is no SQL to run." 65
+	(($(printf '%s' "$SQL" | wc -c) <= MAX_SQL_BYTES)) || die "The SQL is longer than 64 KB." 65
+	if [[ "$QUERY_MODE" == write ]]; then
+		exec 8>"/run/lock/cwh3-backup-$NAME.lock"
+		flock -n 8 || die "A backup or restore of '$NAME' is running. Try again once it has finished." 75
+		exec 9>"/run/lock/cwh3-site-$NAME.lock"
+		flock -n 9 || die "A Deployment of '$NAME' is running. Try again once it has finished." 75
+		BEGIN="BEGIN;" END="COMMIT;" READ_ONLY=off
+	else
+		BEGIN="BEGIN TRANSACTION READ ONLY;" END="ROLLBACK;" READ_ONLY=on
+	fi
+	if [[ "$QUERY_KIND" == rows ]]; then
+		# The newline ends any -- comment at the end of the SQL.
+		STATEMENT="SELECT 'COPY (' || :'sql' || E'\\n) TO STDOUT WITH (FORMAT csv, HEADER, FORCE_QUOTE *)' \\gexec"
+	else
+		STATEMENT=$'\\set QUIET off\nSELECT :\'sql\' \\gexec\n\\set QUIET on'
+	fi
+	RUNUSER=$(command -v runuser)
+	# psql runs as the Site's user with only these variables, so no other user
+	# can read the SQL in its arguments.
+	site_psql() {
+		(
+			while read -r variable; do unset "$variable" 2>/dev/null || true; done < <(compgen -e)
+			export PATH=/usr/bin:/bin HOME="$SITE_HOME" PGCLIENTENCODING=UTF8 CWH3_SQL="$SQL" \
+				PGOPTIONS="-c statement_timeout=30s -c lock_timeout=5s -c idle_in_transaction_session_timeout=60s -c default_transaction_read_only=$READ_ONLY -c application_name=cwh3-console"
+			exec "$RUNUSER" -u "$NAME" -- psql -X -q -d "$NAME" -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -v SHOW_CONTEXT=never
+		)
+	}
+	set +e
+	site_psql 8>&- 9>&- <<PSQL | head -c "$MAX_OUTPUT_BYTES"
+\\getenv sql CWH3_SQL
+$BEGIN
+$STATEMENT
+$END
+PSQL
+	status=("${PIPESTATUS[@]}")
+	set -e
+	# 141: psql stopped once the output was cut off at MAX_OUTPUT_BYTES.
+	[[ ${status[0]} -eq 0 || ${status[0]} -eq 141 ]] || exit "${status[0]}"
 	;;
 *)
 	die "$USAGE" 64

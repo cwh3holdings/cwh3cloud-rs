@@ -1,3 +1,4 @@
+import { Link } from '@inertiajs/react';
 import { Search } from 'lucide-react';
 import { type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -512,6 +513,14 @@ export default function Database({ site, database, tables }: Props) {
                     <span className="font-mono">{site.name}</span>
                     {` · ${summary(database)}`}
                 </>
+            }
+            actions={
+                // The Console's own rows hold its sign-ins, so they aren't shown.
+                site.name !== 'console' && (
+                    <Button asChild variant="outline">
+                        <Link href={`/sites/${site.name}/database/data`}>Browse data and run SQL</Link>
+                    </Button>
+                )
             }
         >
             <Schema tables={tables} />

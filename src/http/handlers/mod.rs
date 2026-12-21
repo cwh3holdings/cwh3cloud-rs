@@ -9,6 +9,7 @@ pub mod commands;
 pub mod console_queue;
 pub mod dashboard;
 pub mod database;
+pub mod database_data;
 pub mod deployments;
 pub mod domains;
 pub mod email;

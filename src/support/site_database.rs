@@ -91,7 +91,7 @@ pub async fn console_tables() -> Option<Vec<Table>> {
                FROM pg_attribute a
                JOIN pg_type ty ON ty.oid = a.atttypid
                LEFT JOIN pg_index p ON p.indrelid = c.oid AND p.indisprimary
-               WHERE a.attrelid = c.oid AND a.attnum > 0),
+               WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
              'foreign_keys', (SELECT coalesce(json_agg(json_build_object(
                  'columns', (SELECT json_agg(f.attname ORDER BY k.ord)
                              FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
