@@ -23,9 +23,10 @@ if [[ -r "$COUNTERS" ]] && read -r last_total last_idle last_steal <"$COUNTERS";
 	elapsed=$((total - last_total))
 	if ((elapsed > 0)); then
 		read -r load _ </proc/loadavg
+		# Not "load" inside awk: gawk, the server's awk, reserves that name.
 		awk -v elapsed="$elapsed" -v idle="$((idle - last_idle))" -v steal="$((steal - last_steal))" \
-			-v now="$now" -v load="$load" \
-			'BEGIN { printf "%d %.1f %.1f %s\n", now, 100 * (elapsed - idle - steal) / elapsed, 100 * steal / elapsed, load }' \
+			-v now="$now" -v loadavg="$load" \
+			'BEGIN { printf "%d %.1f %.1f %s\n", now, 100 * (elapsed - idle - steal) / elapsed, 100 * steal / elapsed, loadavg }' \
 			>>"$HISTORY"
 		chmod 644 "$HISTORY"
 	fi
