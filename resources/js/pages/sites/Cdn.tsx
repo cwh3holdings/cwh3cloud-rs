@@ -298,10 +298,15 @@ export default function Cdn({
                     </div>
 
                     <div className="max-w-2xl space-y-2">
-                        <SectionHeader title="In the Site's code" />
+                        <SectionHeader title="For the Site's app code" />
                         <Text>
-                            Put files the CDN should serve in the {public_folder}/ folder of the bucket, and link to
-                            them with the disk's url function. Everything else in the bucket stays private.
+                            There's nothing here for you to run. Setup did all of the server's part. This note is for
+                            whoever writes the Site's app, usually Claude Code, which learns it from the{' '}
+                            <TextLink href="/skills">Claude skills</TextLink>.
+                        </Text>
+                        <Text>
+                            The app puts files the CDN should serve in the {public_folder}/ folder of the bucket, and
+                            links to them with the disk's url function. Everything else in the bucket stays private.
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
                             {`storage::put("${public_folder}/ads/banner.png", bytes).await?;\nstorage::disk("s3")?.url("${public_folder}/ads/banner.png").await?; // https://${site.cdn_domain}/${public_folder}/ads/banner.png`}

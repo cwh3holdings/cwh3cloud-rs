@@ -305,15 +305,23 @@ export default function Email({
                     </div>
 
                     <div className="max-w-2xl space-y-2">
-                        <SectionHeader title="In the Site's code" />
+                        <SectionHeader title="For the Site's app code" />
                         <Text>
-                            Turn on Laravel Rust's ses feature so its mailer can send through SES. To require email
-                            verification on signup, the User model derives MustVerifyEmail and the routes use the
-                            RequireVerifiedEmail middleware.
+                            There's nothing here for you to run. Setup did all of the server's part, including the
+                            Site's .env. This note is for whoever writes the Site's app, usually Claude Code, which
+                            learns it from the <TextLink href="/skills">Claude skills</TextLink>.
+                        </Text>
+                        <Text>
+                            The app needs Laravel Rust's ses feature so its mailer can send through SES. This line adds
+                            it to the app's Cargo.toml, in the Site's repo, not on the server:
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
                             cargo add laravel-rust --features ses
                         </pre>
+                        <Text>
+                            To require email verification on signup, the User model derives MustVerifyEmail and the
+                            routes use the RequireVerifiedEmail middleware.
+                        </Text>
                     </div>
                 </>
             )}
