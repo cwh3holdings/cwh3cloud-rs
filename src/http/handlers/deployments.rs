@@ -6,7 +6,7 @@ use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site};
 use crate::support::console_update;
 
-/// Queues a Deploy of the newest Build. The Console worker runs it.
+/// Queues a Deploy of the newest Build. The queue worker runs it.
 pub async fn store(site: Site, session: Session) -> laravel::Result<Redirect> {
     queue(&site, &session, DeploymentKind::Deploy, None).await?;
 
