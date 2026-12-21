@@ -31,14 +31,64 @@ Once the Console is running you rarely need this: its Updates page brings the se
    sudo -u console sh -c 'cd /home/console/current && exec ./app users:create "Your Name" you@example.com'
    ```
 
-6. Next it offers to add an AWS access key, optional, so the Console can add each Domain's A record in Route 53 and set up a Site's Storage, Email and CDN for you. It prints a block to paste into AWS CloudShell, which creates an IAM user named after the Console's domain (`cwh3-console-<domain>`, so two Consoles in one AWS account never share one) with four customer managed policies of the same name plus `-route53`, `-storage`, `-email` and `-cdn` (managed rather than inline, because IAM allows a user only 2,048 characters of inline policy in total), and running it again updates them in place: [`iam/console-route53.json`](iam/console-route53.json) (it can only add A records), [`iam/console-storage.json`](iam/console-storage.json) (it can only make Site buckets and Site IAM users, and only under the [`iam/site-boundary.json`](iam/site-boundary.json) boundary, which the block creates if your account doesn't have it yet) and [`iam/console-email.json`](iam/console-email.json) (it can only add a Site's domains to Amazon SES and their DKIM records to Route 53) and [`iam/console-cdn.json`](iam/console-cdn.json) (it can only ask for free certificates, create CloudFront distributions without changing or removing any, let one read a Site bucket's public folder and add the CDN's records to Route 53), then prints its key. The block sits between two dashed lines and the script gives CloudShell's address. Give the script the AccessKeyId and SecretAccessKey (the secret isn't shown as you paste it). Type `skip` to skip (pressing Enter alone only repeats what to do, so a stray Enter never skips the step); you can add the key later on the Console's own Environment page or with `sudo cwh3-update`. Without a key the Console tells you which DNS records to add yourself, and Storage, Email and CDN stay off.
-   The same CloudShell block also sets up the nightly database backups in S3, by running [`iam/backups-setup.sh`](iam/backups-setup.sh), so you never make a bucket by hand. It creates a private bucket named `cwh3cloud-backups-<account>-<domain>`, labeled `cwh3-console=<domain>`, that deletes each backup 30 days after it was taken, and an IAM user `cwh3-backup-<domain>` with [`iam/backup-user.json`](iam/backup-user.json), which can add and read backups but not delete them. The bucket's policy, [`iam/backups-bucket.json`](iam/backups-bucket.json), refuses any upload from that user that would replace an existing backup. If the bucket or user already exists and isn't labeled for this Console, the block stops and changes nothing. It prints a second key, the Backup key, which the script asks for after the Console's. The script checks it can add a file to the bucket and can't replace it, then saves it for root only in `/etc/cwh3/backup-aws/` and the bucket's name in `/etc/cwh3/backups.conf`. The Console's own key can't touch the bucket. If the Console already has its key, bootstrap shows only the backup part. Type `skip` to skip; the backups then stay on the server, and `sudo cwh3-update` offers this step again. S3 charges a little each month for what is stored.
+6. Connect AWS (optional). The script offers to set up two things:
+
+   - **The Console's AWS key**, so the Console can add DNS records in Route 53 and set up Storage, Email and CDN for your Sites.
+   - **Nightly database backups in S3**, in a private bucket that keeps each backup for 30 days. S3 charges a little each month for what is stored.
+
+   To set them up:
+
+   1. Open AWS CloudShell at the address the script shows.
+   2. Copy everything between the two dashed lines, paste it into CloudShell and press Enter.
+   3. CloudShell prints two keys: the Console's key, then the Backup key. Each is an AccessKeyId and a SecretAccessKey.
+   4. Paste each one into the script when it asks. The secrets aren't shown as you paste them.
+
+   To skip either one, type `skip` (pressing Enter alone never skips). See [What the AWS step sets up](#what-the-aws-step-sets-up) for what happens if you skip, and for exactly what each key can do.
 7. Open `https://console.example.com`, sign in, and set up two-factor sign-in with an authenticator app. The Console requires it.
 8. Connect the Console to GitHub, which it needs to deploy Sites and hear about each push. In the Console, open **Shared Server → GitHub App** (`/server/github`) and press **Create GitHub App**. GitHub opens with the App already filled in (it can only read code, gets push events and isn't public), so press its Create button, changing the name first if GitHub says it's taken. A private App can only be installed on the account or organization that owns it, so if your repos belong to an organization, enter that organization on the Console's page first. The page checks the name with GitHub as you type and won't go on until GitHub confirms it's an organization. GitHub sends you back, the Console saves the App's client ID, private key and webhook secret in its `.env` and restarts, and GitHub asks where to install the App: choose each Site's repo. The Console doesn't need the App to update itself, because this repo is public: when a newer Console Build is out, the Dashboard offers **Update now**. If your account owns this repo, install the App on it too, and the Console updates itself right after each push. Until then, bootstrap ends by printing these steps.
 
 When the updates include a new kernel (a fresh Lightsail image usually needs one, such as the fix for CVE-2026-98432), the script reboots the server one minute after it finishes, which closes your SSH session. Everything starts again on its own. Pass `--no-reboot` to reboot yourself later.
 
 The SSH hardening keeps Lightsail's browser SSH working: it signs in as `ubuntu` with a certificate trusted through `/etc/ssh/lightsail_instance_ca.pub`, which key-only logins allow, and the script checks this before applying the settings. If your SSH user has no key in `~/.ssh/authorized_keys`, the script leaves password logins on and prints a warning.
+
+## What the AWS step sets up
+
+This is the detail behind step 6 above. You don't need it to set up a server.
+
+### If you skip it
+
+| Skipped | What happens | How to add it later |
+| --- | --- | --- |
+| The Console's key | The Console tells you which DNS records to add yourself. Storage, Email and CDN stay off. | The Console's own Environment page, or `sudo cwh3-update` |
+| The Backup key | Backups stay on the server only. | `sudo cwh3-update` |
+
+If the Console already has its key, the script shows only the backup part.
+
+### The Console's key
+
+The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console's domain, so two Consoles in one AWS account never share a user. The user has four policies, each named after it with the ending shown here:
+
+| Policy | What it lets the Console do |
+| --- | --- |
+| [`-route53`](iam/console-route53.json) | Add A records only. |
+| [`-storage`](iam/console-storage.json) | Make Site buckets and Site IAM users, only within the limits of [`iam/site-boundary.json`](iam/site-boundary.json). |
+| [`-email`](iam/console-email.json) | Add a Site's domains to Amazon SES and their DKIM records to Route 53. |
+| [`-cdn`](iam/console-cdn.json) | Ask for free certificates, create CloudFront distributions (but not change or remove any), let one read a Site bucket's public folder, and add the CDN's records to Route 53. |
+
+- Pasting the block again updates the policies in place.
+- The block creates the Site boundary if your account doesn't have it yet.
+- The policies are managed rather than inline because IAM allows a user only 2,048 characters of inline policy in total.
+
+### The backups
+
+The block runs [`iam/backups-setup.sh`](iam/backups-setup.sh), which creates:
+
+- **A private bucket** named `cwh3cloud-backups-<account>-<domain>`. It deletes each backup after 30 days.
+- **An IAM user** named `cwh3-backup-<domain>`, which owns the Backup key. It can add and read backups but not delete them ([`iam/backup-user.json`](iam/backup-user.json)), and the bucket refuses any upload from it that would replace one ([`iam/backups-bucket.json`](iam/backups-bucket.json)).
+
+Both are labeled `cwh3-console=<domain>`. If either name is already taken by something without that label, the block stops and leaves it alone.
+
+Before saving the Backup key, the script checks that it can add a file to the bucket and tests that it can't replace one. The key is saved in `/etc/cwh3/backup-aws/`, readable by root only, and the bucket's name in `/etc/cwh3/backups.conf`. The Console's own key can't touch the bucket.
 
 ## What's on the server
 
