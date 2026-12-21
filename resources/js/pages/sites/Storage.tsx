@@ -215,15 +215,25 @@ export default function Storage({ site, bucket, domains, can_use_storage, is_con
                     </div>
 
                     <div className="max-w-2xl space-y-2">
-                        <SectionHeader title="In the Site's code" />
+                        <SectionHeader title="For the Site's app code" />
                         <Text>
-                            Turn on Laravel Rust's s3 feature. The storage functions then use the bucket. Use
-                            storage::temporary_url to show a file and storage::temporary_upload_url to let a browser or
-                            app upload one directly.
+                            There's nothing here for you to run. Setup did all of the server's part: it made the bucket
+                            and put its settings in the Site's .env. This note is for whoever writes the Site's app,
+                            usually Claude Code, which learns it from the{' '}
+                            <TextLink href="/skills">Claude skills</TextLink>.
+                        </Text>
+                        <Text>
+                            The app needs Laravel Rust's s3 feature. This line adds it to the app's Cargo.toml, in the
+                            Site's repo, not on the server:
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
                             cargo add laravel-rust --features s3
                         </pre>
+                        <Text>
+                            The app's storage functions then save to the bucket. storage::temporary_url shows a file,
+                            and storage::temporary_upload_url lets a browser or phone app upload one straight to the
+                            bucket.
+                        </Text>
                     </div>
                 </>
             )}
