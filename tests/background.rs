@@ -23,7 +23,7 @@ async fn the_queue_page_shows_the_workers_status(app: Application) -> laravel::R
     demo_site(None).await?;
     let _processes = process::fake().with(
         "sudo -n /opt/cwh3/bin/cwh3-site-queue demo status",
-        "enabled=yes\nworker=active\nmemory=12582912\nconnection=database\nwaiting=2\nfailed=missing\n",
+        "enabled=yes\nworker=active\nwatcher=active\nmemory=12582912\nconnection=database\nwaiting=2\nfailed=missing\n",
     );
 
     app.get("/sites/demo/queue")
@@ -34,6 +34,7 @@ async fn the_queue_page_shows_the_workers_status(app: Application) -> laravel::R
         .component("sites/Queue")
         .equals("queue.enabled", true)
         .equals("queue.worker", "active")
+        .equals("queue.watched", true)
         .equals("queue.waiting", 2)
         .equals("queue.failed", Value::Null)
         // The flash message keeps its own prop: the layout shows it as text.

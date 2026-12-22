@@ -43,13 +43,15 @@ pub async fn of(
     services: Option<Services>,
     database: Option<&Database>,
 ) -> laravel::Result<Vec<ServiceRow>> {
-    let (queue_on, scheduler_on) = if site.is_console() || site.is_php() {
-        (None, None)
+    let queue_on = if site.is_console() {
+        None
     } else {
-        (
-            background::queue(site).await?.map(|queue| queue.enabled),
-            background::schedule(site).await?.map(|schedule| schedule.enabled),
-        )
+        background::queue(site).await?.map(|queue| queue.enabled)
+    };
+    let scheduler_on = if site.is_console() || site.is_php() {
+        None
+    } else {
+        background::schedule(site).await?.map(|schedule| schedule.enabled)
     };
     let facts = Facts {
         caddy_has_entry: tokio::fs::try_exists(format!("{CADDY_SITES_DIR}/{}.caddy", site.name))
@@ -128,7 +130,7 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
             "Crashed",
             "It kept crashing, so the server stopped restarting it",
         ),
-        Some(ServiceState::Stopped | ServiceState::Off) => ("red", "Stopped", runs),
+        Some(ServiceState::Stopped | ServiceState::Off | ServiceState::Idle) => ("red", "Stopped", runs),
         Some(ServiceState::Unknown) => ("zinc", "Unknown", "The server couldn't say just now"),
     };
     rows.push(row(app, color, state, detail.to_owned()));
@@ -168,15 +170,6 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
             if running { "Running" } else { "Stopped" },
             "Runs Site setup, Deployments and Reverts".to_owned(),
         ));
-    } else if site.is_php() {
-        for label in ["Queue", "Scheduler"] {
-            rows.push(row(
-                label,
-                "zinc",
-                "Not yet",
-                "Not available for PHP Sites yet".to_owned(),
-            ));
-        }
     } else {
         rows.push(ServiceRow {
             href: page("queue", set_up),
@@ -186,13 +179,22 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
                 "Runs queued jobs, such as email, when there are some",
             )
         });
-        rows.push(ServiceRow {
-            href: page("scheduler", set_up),
-            ..switch(
+        rows.push(if site.is_php() {
+            row(
                 "Scheduler",
-                facts.scheduler_on,
-                "Runs the Site's scheduled tasks every minute",
+                "zinc",
+                "Not yet",
+                "Not available for PHP Sites yet".to_owned(),
             )
+        } else {
+            ServiceRow {
+                href: page("scheduler", set_up),
+                ..switch(
+                    "Scheduler",
+                    facts.scheduler_on,
+                    "Runs the Site's scheduled tasks every minute",
+                )
+            }
         });
     }
 

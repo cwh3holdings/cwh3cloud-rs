@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Restarts the PHP Sites' services that still run a PHP, or a library, that a
-# package upgrade has replaced, so a security fix takes effect. apt runs it after
-# every package change (/etc/apt/apt.conf.d/53cwh3-php-sites, from bootstrap.sh).
+# Restarts the PHP Sites' services and queue workers that still run a PHP, or a
+# library, that a package upgrade has replaced, so a security fix takes effect.
+# apt runs it after every package change (/etc/apt/apt.conf.d/53cwh3-php-sites,
+# from bootstrap.sh).
 # Each PHP Site has its own PHP-FPM service, which the PHP packages don't know
 # about, so they don't restart it themselves.
 #
@@ -21,15 +22,27 @@ if dpkg-query -W -f='${db:Status-Abbrev}|\n' 'php*' 2>/dev/null | grep -qvE '^(i
 	exit 0
 fi
 
+# Whether UNIT is running a program or library that has been replaced since it
+# started. A running program keeps the files it started from, and Linux marks
+# those.
+runs_replaced_files() {
+	local pid
+	pid=$(systemctl show -p MainPID --value "$1")
+	((pid > 0)) && grep -qE ' /usr/.* \(deleted\)$' "/proc/$pid/maps" 2>/dev/null
+}
+
 for conf in "$SITES_CONF_DIR"/*.conf; do
 	grep -qsx 'SITE_KIND=php' "$conf" || continue
 	name=$(basename "$conf" .conf)
 	unit="cwh3-site-$name.service"
+	# A running queue worker finishes its job first; cwh3-queue-watcher starts the others.
+	worker="cwh3-site-$name-worker.service"
+	if runs_replaced_files "$worker"; then
+		echo "Restarting $name's queue worker on the new version."
+		systemctl try-restart --no-block "$worker" || true
+	fi
 	systemctl is-active --quiet "$unit" || continue
-	pid=$(systemctl show -p MainPID --value "$unit")
-	# A running program keeps the files it started from. Linux marks those that
-	# have been replaced since.
-	if grep -qE ' /usr/.* \(deleted\)$' "/proc/$pid/maps" 2>/dev/null; then
+	if runs_replaced_files "$unit"; then
 		echo "Restarting $name's PHP on the new version."
 		systemctl restart "$unit" || echo "$unit didn't restart; see: journalctl -u $unit" >&2
 	elif [[ "${1:-}" == --reload ]]; then

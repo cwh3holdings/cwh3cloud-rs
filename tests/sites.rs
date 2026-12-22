@@ -68,7 +68,11 @@ async fn a_php_site_is_set_up_with_its_placeholder_and_not_deployed(app: Applica
             "systemctl show cwh3-site-shop.service *",
             "Id=cwh3-site-shop.service\nActiveState=active\nSubState=running\nUnitFileState=enabled\nResult=success\n",
         )
-        .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8103\n");
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8103\n")
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-queue shop status",
+            "enabled=no\nworker=inactive\nwatcher=active\n",
+        );
 
     app.post("/sites")
         .acting_as(&user)
@@ -100,7 +104,11 @@ async fn a_php_site_is_set_up_with_its_placeholder_and_not_deployed(app: Applica
         .equals("can_be_deployed", false)
         .equals("service_rows.1.label", "PHP (its own service)")
         .equals("service_rows.1.state", "Running")
-        .equals("service_rows.3.state", "Not yet");
+        .equals("service_rows.3.label", "Queue")
+        .equals("service_rows.3.state", "Off")
+        .equals("service_rows.3.href", "/sites/shop/queue")
+        .equals("service_rows.4.label", "Scheduler")
+        .equals("service_rows.4.state", "Not yet");
 
     Ok(())
 }

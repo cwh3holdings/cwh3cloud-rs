@@ -26,7 +26,7 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 - The app can read its own folder but only write to `storage` (shared between Releases). Write uploads, caches and logs there.
 - Logs go to the journal. Read them on the Site's Logs page in the Console.
 - Postgres 16 runs on the same server, one database and role per Site. Use `DATABASE_URL`; don't hard-code connection details.
-- Optional Services: a database-backed queue (a new Site's `.env` already has `QUEUE_CONNECTION=database`; the worker starts only when a job is due) and a scheduler that runs `./app schedule:run` every minute. Turn them on from the Site's pages in the Console.
+- Optional Services: a database-backed queue (a new Site's `.env` already has `QUEUE_CONNECTION=database`; the worker starts within seconds of a job being due and stops when there are none left, so don't rely on it staying running, such as for `with_ticks` work) and a scheduler that runs `./app schedule:run` every minute. Turn them on from the Site's pages in the Console.
 
 ## The Site's `.env`
 
@@ -194,7 +194,7 @@ The Console has a read-only MCP server at `/mcp` on the Console's own address (t
 - `list-env-names`: the names of the settings in the Site's `.env` (never the values), to check one a feature needs is set.
 - `get-database-schema`: the tables in the Site's database with their columns and foreign keys (never rows).
 - `list-backups`: the Site's database Backups (one a night), newest first, with each one's time, size and whether it is in S3 or still on the server. Only the Console's owner can take or restore one.
-- `get-server-status`: the Site's queue (on or off, the worker's state, jobs waiting and failed), and whether the Shared Server is healthy: its services, memory, disk and load.
+- `get-server-status`: the Site's queue (on or off, the worker's state, which is `inactive` while there are no jobs, jobs waiting and failed), and whether the Shared Server is healthy: its services, memory, disk and load.
 
 It can't change anything, and it only ever answers about the one Site its token belongs to. To connect:
 

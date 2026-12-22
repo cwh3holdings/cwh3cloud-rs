@@ -17,8 +17,11 @@ const SCHEDULE_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-schedule";
 #[derive(Debug, PartialEq, Serialize)]
 pub struct QueueStatus {
     pub enabled: bool,
-    /// systemd's state for the worker: `active`, `inactive`, `failed` and so on.
+    /// systemd's state for the worker: `active`, `failed` and so on. It is `inactive` while the
+    /// queue is on and no job is due, since the worker runs only while there are jobs.
     pub worker: String,
+    /// Whether the server's queue watcher, which starts the worker, is running.
+    pub watched: bool,
     /// Bytes the worker uses, while it runs.
     pub memory: Option<u64>,
     /// `QUEUE_CONNECTION` in the Site's .env, if set.
@@ -85,6 +88,7 @@ pub fn queue_status(output: &str) -> QueueStatus {
     QueueStatus {
         enabled: values.get("enabled") == Some(&"yes"),
         worker: text(&values, "worker").unwrap_or_else(|| "unknown".to_owned()),
+        watched: values.get("watcher") == Some(&"active"),
         memory: number(&values, "memory"),
         connection: text(&values, "connection"),
         waiting: number(&values, "waiting"),
@@ -109,14 +113,16 @@ mod tests {
 
     #[test]
     fn a_queue_status_reads_every_value() {
-        let status =
-            queue_status("enabled=yes\nworker=active\nmemory=12582912\nconnection=database\nwaiting=3\nfailed=0\n");
+        let status = queue_status(
+            "enabled=yes\nworker=active\nwatcher=active\nmemory=12582912\nconnection=database\nwaiting=3\nfailed=0\n",
+        );
 
         assert_eq!(
             status,
             QueueStatus {
                 enabled: true,
                 worker: "active".to_owned(),
+                watched: true,
                 memory: Some(12_582_912),
                 connection: Some("database".to_owned()),
                 waiting: Some(3),
@@ -131,6 +137,7 @@ mod tests {
             queue_status("enabled=no\nworker=inactive\nmemory=\nconnection=\nwaiting=missing\nfailed=missing\n");
 
         assert!(!status.enabled);
+        assert!(!status.watched);
         assert_eq!(status.memory, None);
         assert_eq!(status.connection, None);
         assert_eq!(status.waiting, None);

@@ -76,6 +76,30 @@ async fn the_site_page_says_when_its_queue_worker_is_down(app: Application) -> l
 }
 
 #[laravel::test]
+async fn a_queue_worker_waiting_for_jobs_is_not_down(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    deployed_site().await?;
+    let _http = client::fake().with("*", 200);
+    let _processes = process::fake().with(
+        "systemctl show cwh3-site-demo.service cwh3-site-demo-worker.service cwh3-queue-watcher.service *",
+        systemctl_show(
+            "ActiveState=active\nSubState=running\nUnitFileState=enabled\nResult=success",
+            "ActiveState=inactive\nSubState=dead\nUnitFileState=enabled\nResult=success\n\n\
+             Id=cwh3-queue-watcher.service\nActiveState=active\nSubState=running\nUnitFileState=enabled",
+        ),
+    );
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sites.0.services.worker", "idle");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_site_with_nothing_deployed_has_nothing_to_run(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     create!(Site {

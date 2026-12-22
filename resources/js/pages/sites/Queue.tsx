@@ -22,6 +22,7 @@ import { formatBytes } from '@/lib/bytes';
 type Status = {
     enabled: boolean;
     worker: string;
+    watched: boolean;
     memory: number | null;
     connection: string | null;
     waiting: number | null;
@@ -29,7 +30,7 @@ type Status = {
 };
 
 type Props = {
-    site: { name: string };
+    site: { name: string; kind: 'rust' | 'php' };
     queue: Status | null;
 };
 
@@ -38,32 +39,49 @@ function WorkerBadge({ status }: { status: Status }) {
         return <Badge variant="zinc">Off</Badge>;
     }
     if (status.worker === 'active') {
-        return <Badge variant="green">Running</Badge>;
+        return <Badge variant="green">Running jobs</Badge>;
     }
     if (status.worker === 'failed') {
         return <Badge variant="red">Crashed</Badge>;
     }
 
-    return <Badge variant="amber">Starting</Badge>;
+    if (status.worker !== 'inactive') {
+        return <Badge variant="amber">Starting</Badge>;
+    }
+    if (!status.watched) {
+        return <Badge variant="red">Not running</Badge>;
+    }
+
+    return <Badge variant="green">On, waiting for jobs</Badge>;
 }
 
-function describe(status: Status): string {
+function describe(status: Status, isPhp: boolean): string {
     if (!status.enabled) {
         return 'Jobs the Site queues wait in its database until the worker is turned on.';
     }
     if (status.worker === 'active') {
-        return status.memory !== null ? `Running, using ${formatBytes(status.memory)} of memory.` : 'Running.';
+        const running =
+            status.memory !== null ? `Running now, using ${formatBytes(status.memory)} of memory.` : 'Running now.';
+
+        return `${running} It stops ${isPhp ? 'after 5 minutes without a job' : 'when there are no jobs left'}.`;
     }
     if (status.worker === 'failed') {
-        return "The worker keeps stopping. The Site's Logs page shows why.";
+        return "The worker kept crashing, so the server stopped it and tries again every few minutes. The Site's Logs page shows why.";
+    }
+    if (status.worker !== 'inactive') {
+        return "The worker is starting. If this doesn't change, the Site's Logs page shows why.";
+    }
+    if (!status.watched) {
+        return "The server's queue checker, which starts the worker when there are jobs, isn't running. Update server on the Updates page starts it again.";
     }
 
-    return "The worker isn't running yet. It starts once the Site has a live Deployment.";
+    return 'Not running, so it uses no memory. It starts within a few seconds of a job being queued.';
 }
 
 export default function Queue({ site, queue: status }: Props) {
     const [switching, setSwitching] = useState(false);
     const enabled = status?.enabled ?? false;
+    const isPhp = site.kind === 'php';
 
     useEffect(() => {
         if (!enabled) {
@@ -102,8 +120,8 @@ export default function Queue({ site, queue: status }: Props) {
                 <Alert variant="destructive">
                     <AlertTitle>Couldn't read the queue from the Shared Server</AlertTitle>
                     <AlertDescription>
-                        If the server was just updated, it may not have the queue scripts yet. Run sudo cwh3-update on
-                        the server.
+                        If the Console was just updated, the server may not have the queue scripts yet: press Update
+                        server on the <TextLink href="/server/updates">Updates page</TextLink>.
                     </AlertDescription>
                 </Alert>
             ) : (
@@ -115,7 +133,7 @@ export default function Queue({ site, queue: status }: Props) {
                                 <WorkerBadge status={status} />
                             </span>
                         </div>
-                        <Text>{describe(status)}</Text>
+                        <Text>{describe(status, isPhp)}</Text>
                         <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
                             <div>
                                 <dt className="text-zinc-500 dark:text-zinc-400">Jobs waiting</dt>
@@ -164,8 +182,9 @@ export default function Queue({ site, queue: status }: Props) {
                         <Alert>
                             <AlertTitle>The Site's database has no jobs table</AlertTitle>
                             <AlertDescription>
-                                New apps create it in their create_jobs_table migration. Add one with
-                                laravel::queue::tables!() and deploy.
+                                {isPhp
+                                    ? "New Laravel apps come with one. Otherwise add it to the Site's code with php artisan make:queue-table, then deploy."
+                                    : 'New apps create it in their create_jobs_table migration. Add one with laravel::queue::tables!() and deploy.'}
                             </AlertDescription>
                         </Alert>
                     )}
@@ -194,8 +213,10 @@ export default function Queue({ site, queue: status }: Props) {
                         <SectionHeader title="How it works" />
                         <Text>
                             Jobs wait in the Site's own Postgres database (QUEUE_CONNECTION=database), so the queue
-                            costs nothing extra. The worker runs queue:work as the Site's own user and starts again if
-                            it stops. A Deployment, a Revert or a saved .env restarts it on the new code and settings.
+                            costs nothing extra and is backed up with the database each night. The server checks every
+                            few seconds for jobs and starts the worker, as the Site's own user, only when there are
+                            some; it stops {isPhp ? 'after 5 minutes without one' : 'when there are none left'}. A
+                            Deployment, a Revert or a saved .env restarts it on the new code and settings.
                         </Text>
                     </div>
                 </>
