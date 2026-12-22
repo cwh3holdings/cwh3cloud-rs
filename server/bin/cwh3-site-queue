@@ -53,6 +53,7 @@ count_rows() {
 
 case "$ACTION" in
 on)
+	require_rust_site "the queue worker"
 	write_site_background_units "$NAME"
 	systemctl enable --now "$SITE_WORKER_UNIT" >/dev/null 2>&1
 	echo "Turned on $NAME's queue worker."

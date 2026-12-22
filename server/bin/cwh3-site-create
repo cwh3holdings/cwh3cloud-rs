@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
 # Creates a Site on the Shared Server: its Linux user and folders, Postgres role
 # and database, .env, systemd service and Caddy entry for its Domain. The Site
-# answers on its own port on 127.0.0.1, which Caddy proxies to.
+# answers on its own port on 127.0.0.1.
+#
+# KIND is rust (the default) or php (docs/adr/0009). A Rust Site's service runs
+# its binary, which Caddy proxies to. A PHP Site's service is its own PHP-FPM,
+# and it serves a placeholder page until its first Deployment, so its Domain can
+# be checked. A Site keeps the kind it was created with.
 #
 # Safe to run again for an existing Site: it keeps the port and never rewrites
 # the .env. The Console runs it through sudo (server/sudoers/cwh3-console), so
 # it checks every argument and only ever works on Sites it made itself.
 #
-# Usage (as root): cwh3-site-create NAME DOMAIN
+# Usage (as root): cwh3-site-create NAME DOMAIN [KIND]
 # Prints `port=N` on success.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
 require_root
-[[ $# -eq 2 ]] || die "Usage: $0 NAME DOMAIN" 64
+[[ $# -eq 2 || $# -eq 3 ]] || die "Usage: $0 NAME DOMAIN [rust|php]" 64
 NAME="$1"
 DOMAIN="$2"
+KIND="${3:-}"
+[[ "$KIND" =~ ^(rust|php)?$ ]] || die "A Site is either rust or php, not '$KIND'." 65
 check_site_name "$NAME"
 check_domain "$DOMAIN"
 
@@ -38,6 +45,8 @@ fi
 if [[ -f "$conf" ]]; then
 	load_site "$NAME"
 	port="$SITE_PORT"
+	[[ -z "$KIND" || "$KIND" == "$SITE_KIND" ]] || die "'$NAME' is already a $SITE_KIND Site, which can't be changed." 65
+	KIND="$SITE_KIND"
 	# The Console's Domains page may have made another of the Site's Domains its main one;
 	# cwh3-site-domains changes it on the server, so this keeps the one the server has.
 	if [[ "$SITE_DOMAIN" != "$DOMAIN" ]] && [[ "$(domain_owner "$DOMAIN" || true)" != "$NAME" ]]; then
@@ -56,6 +65,13 @@ else
 	[[ -n "$port" ]] || die "No free port left for a new Site."
 fi
 
+KIND="${KIND:-rust}"
+
+# Checked before anything is made, so nothing is left half set up.
+if [[ "$KIND" == php && ! -x "/usr/sbin/php-fpm$PHP_VERSION" ]]; then
+	die "PHP $PHP_VERSION isn't on the Shared Server yet. The Console installs it with its next server update, which its Updates page shows. Once that has finished, press Try again."
+fi
+
 echo "Creating Site '$NAME' for $DOMAIN on port $port"
 
 # Linux user. Nobody logs in as a Site; the Console works on it through these scripts.
@@ -64,6 +80,30 @@ if ! id "$NAME" >/dev/null 2>&1; then
 fi
 chmod 0750 "$home"
 install -d -o "$NAME" -g "$NAME" -m 0755 "$home/releases" "$home/shared" "$home/shared/storage"
+
+if [[ "$KIND" == php ]]; then
+	# Caddy reads a PHP Site's public files itself, so it may enter the home
+	# folder too. Nobody else can, and .env stays readable only by the Site.
+	chown "$NAME:caddy" "$home"
+	# The folders Laravel expects in storage/, which every Release shares.
+	(
+		cd "$home/shared/storage"
+		install -d -o "$NAME" -g "$NAME" -m 0755 app app/public framework framework/cache \
+			framework/cache/data framework/sessions framework/views logs
+	)
+	if [[ ! -e "$home/current" ]]; then
+		placeholder="$home/releases/$PLACEHOLDER_RELEASE"
+		install -d -o "$NAME" -g "$NAME" -m 0755 "$placeholder" "$placeholder/public"
+		cat >"$placeholder/public/index.php" <<PHP
+<?php
+header('Content-Type: text/plain');
+echo "$NAME is set up. Nothing has been deployed yet.\\n";
+PHP
+		chown "$NAME:$NAME" "$placeholder/public/index.php"
+		chmod 0644 "$placeholder/public/index.php"
+		switch_current "$home" "$PLACEHOLDER_RELEASE" "$NAME"
+	fi
+fi
 
 # Postgres role and database, both named after the Site. The Site connects over
 # the Unix socket with peer authentication, so there is no password to keep.
@@ -77,7 +117,33 @@ sudo -u postgres psql -q -v ON_ERROR_STOP=1 -c "REVOKE ALL ON DATABASE \"$NAME\"
 
 # .env lives only on the server and is written once.
 env_file="$home/shared/.env"
-if [[ ! -f "$env_file" ]]; then
+if [[ ! -f "$env_file" && "$KIND" == php ]]; then
+	# Laravel PHP's own names. An empty password: the socket needs none.
+	install -o "$NAME" -g "$NAME" -m 600 /dev/null "$env_file"
+	cat >"$env_file" <<ENV
+APP_NAME=$NAME
+APP_ENV=production
+APP_KEY=base64:$(openssl rand -base64 32)
+APP_DEBUG=false
+APP_URL=https://$DOMAIN
+
+LOG_CHANNEL=daily
+LOG_LEVEL=warning
+
+DB_CONNECTION=pgsql
+DB_HOST=/var/run/postgresql
+DB_PORT=5432
+DB_DATABASE=$NAME
+DB_USERNAME=$NAME
+DB_PASSWORD=
+
+CACHE_STORE=database
+SESSION_DRIVER=database
+QUEUE_CONNECTION=database
+FILESYSTEM_DISK=local
+MAIL_MAILER=log
+ENV
+elif [[ ! -f "$env_file" ]]; then
 	install -o "$NAME" -g "$NAME" -m 600 /dev/null "$env_file"
 	cat >"$env_file" <<ENV
 APP_NAME=$NAME
@@ -102,11 +168,14 @@ MAIL_MAILER=log
 ENV
 fi
 
-write_site_conf "$NAME" "$port" "$DOMAIN"
+write_site_conf "$NAME" "$port" "$DOMAIN" "$KIND"
 
-# The service runs the live Release as the Site's user. It is enabled now and
-# started by the first Deployment.
-cat >"/etc/systemd/system/cwh3-site-$NAME.service" <<UNIT
+# The service runs the live Release as the Site's user. It is enabled now. A
+# Rust Site's is started by the first Deployment, a PHP Site's below.
+if [[ "$KIND" == php ]]; then
+	write_php_site_service "$NAME"
+else
+	cat >"/etc/systemd/system/cwh3-site-$NAME.service" <<UNIT
 [Unit]
 Description=CWH3 Site $NAME
 After=network.target postgresql.service
@@ -132,17 +201,29 @@ BindPaths=$home/shared/storage
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload
+	systemctl daemon-reload
+fi
 systemctl enable "cwh3-site-$NAME.service" >/dev/null
+if [[ "$KIND" == php ]]; then
+	systemctl start "cwh3-site-$NAME.service" ||
+		die "The Site's PHP service didn't start; see: journalctl -u cwh3-site-$NAME"
+fi
 
 # Caddy proxies the Domain to the Site, and shows a short note until the first
 # Deployment is running. An existing Site keeps the Domains it was given since
 # (cwh3-site-domains).
 if [[ ! -f "$CADDY_SITES_DIR/$NAME.caddy" ]]; then
-	write_site_caddy "$NAME" "$port" "$DOMAIN" ""
+	write_site_caddy "$NAME" "$port" "$DOMAIN" "" "$KIND"
 fi
 validate_caddy ||
 	die "Caddy rejected the new config; see: caddy validate --config /etc/caddy/Caddyfile"
 systemctl reload caddy
+
+# The whole way through: Caddy, the socket and the Site's own PHP. Only while the
+# placeholder is live, since a deployed app may be down for reasons of its own.
+if [[ "$KIND" == php && "$(current_release "$home")" == "$PLACEHOLDER_RELEASE" ]]; then
+	wait_until_up "$port" ||
+		die "The Site is set up, but its PHP doesn't answer; see: journalctl -u cwh3-site-$NAME"
+fi
 
 echo "port=$port"

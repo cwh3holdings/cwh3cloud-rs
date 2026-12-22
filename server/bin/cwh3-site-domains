@@ -75,7 +75,7 @@ backup=$(mktemp)
 trap 'rm -f "$backup"' EXIT
 cp -p "$caddy_file" "$backup"
 
-write_site_caddy "$NAME" "$SITE_PORT" "$served" "$redirected"
+write_site_caddy "$NAME" "$SITE_PORT" "$served" "$redirected" "$SITE_KIND"
 if ! validate_caddy; then
 	cp -p "$backup" "$caddy_file"
 	die "Caddy rejected the new config, so the Domains are unchanged."
@@ -83,7 +83,7 @@ fi
 # Only once Caddy has taken the new config, so the Site file and the Caddy
 # file never disagree about the main Domain.
 if [[ "$main" != "$SITE_DOMAIN" ]]; then
-	write_site_conf "$NAME" "$SITE_PORT" "$main"
+	write_site_conf "$NAME" "$SITE_PORT" "$main" "$SITE_KIND"
 	echo "The main Domain is now $main (it was $SITE_DOMAIN)."
 fi
 systemctl reload caddy

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Restarts the PHP Sites' services that still run a PHP, or a library, that a
+# package upgrade has replaced, so a security fix takes effect. apt runs it after
+# every package change (/etc/apt/apt.conf.d/53cwh3-php-sites, from bootstrap.sh).
+# Each PHP Site has its own PHP-FPM service, which the PHP packages don't know
+# about, so they don't restart it themselves.
+#
+# Usage (as root): cwh3-php-restart [--reload]
+# With --reload it also reloads the PHP Sites that are up to date, so they read
+# PHP's settings again (bootstrap.sh does).
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 0 || ($# -eq 1 && "$1" == --reload) ]] || die "Usage: $0 [--reload]" 64
+
+# In the middle of an upgrade PHP could start without an extension that isn't
+# in place yet. apt runs this again when it has finished.
+if dpkg-query -W -f='${db:Status-Abbrev}|\n' 'php*' 2>/dev/null | grep -qvE '^(ii |un |rc )\|$'; then
+	exit 0
+fi
+
+for conf in "$SITES_CONF_DIR"/*.conf; do
+	grep -qsx 'SITE_KIND=php' "$conf" || continue
+	name=$(basename "$conf" .conf)
+	unit="cwh3-site-$name.service"
+	systemctl is-active --quiet "$unit" || continue
+	pid=$(systemctl show -p MainPID --value "$unit")
+	# A running program keeps the files it started from. Linux marks those that
+	# have been replaced since.
+	if grep -qE ' /usr/.* \(deleted\)$' "/proc/$pid/maps" 2>/dev/null; then
+		echo "Restarting $name's PHP on the new version."
+		systemctl restart "$unit" || echo "$unit didn't restart; see: journalctl -u $unit" >&2
+	elif [[ "${1:-}" == --reload ]]; then
+		systemctl reload "$unit" || echo "$unit didn't reload; see: journalctl -u $unit" >&2
+	fi
+done

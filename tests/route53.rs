@@ -160,6 +160,7 @@ async fn a_domain_already_pointed_here_is_left_as_it_is(app: Application) -> lar
         .from("/sites/create")
         .form([
             ("name", "demo"),
+            ("kind", "rust"),
             ("repository", "example/demo"),
             ("branch", "main"),
             ("domain", "demo.example.com"),

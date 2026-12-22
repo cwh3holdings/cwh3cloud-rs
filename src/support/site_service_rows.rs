@@ -1,6 +1,6 @@
 //! The rows of the Site page's Services card: what the Site runs on, with live state, then its
 //! optional Services, in the order and words the PHP Console's card uses. PHP's "PHP (its own
-//! PHP-FPM pool)" row is the Site's own app service here, since Sites here are Rust apps.
+//! PHP-FPM pool)" row is the Site's own service here: its app's, or its own PHP-FPM.
 
 use serde::Serialize;
 
@@ -43,7 +43,7 @@ pub async fn of(
     services: Option<Services>,
     database: Option<&Database>,
 ) -> laravel::Result<Vec<ServiceRow>> {
-    let (queue_on, scheduler_on) = if site.is_console() {
+    let (queue_on, scheduler_on) = if site.is_console() || site.is_php() {
         (None, None)
     } else {
         (
@@ -103,30 +103,35 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
         )
     });
 
-    let runs = "Runs the live Release as its own service".to_owned();
-    rows.push(match facts.services.map(|services| services.app) {
-        None => row(
+    // A PHP Site has its own PHP-FPM, which starts PHP processes when requests come in.
+    let (app, runs, waiting, waits_for) = if site.is_php() {
+        (
+            "PHP (its own service)",
+            "Its own PHP-FPM, capped at 192 MB; PHP processes start when requests come in",
+            "Not set up",
+            "Starts once the Site is set up",
+        )
+    } else {
+        (
             "App (its own service)",
-            "zinc",
+            "Runs the live Release as its own service",
             "Not deployed",
-            "Starts with the first Deployment".to_owned(),
-        ),
-        Some(ServiceState::Running) => row("App (its own service)", "green", "Running", runs),
-        Some(ServiceState::Restarting) => row("App (its own service)", "amber", "Restarting", runs),
-        Some(ServiceState::Failed) => row(
-            "App (its own service)",
+            "Starts with the first Deployment",
+        )
+    };
+    let (color, state, detail) = match facts.services.map(|services| services.app) {
+        None => ("zinc", waiting, waits_for),
+        Some(ServiceState::Running) => ("green", "Running", runs),
+        Some(ServiceState::Restarting) => ("amber", "Restarting", runs),
+        Some(ServiceState::Failed) => (
             "red",
             "Crashed",
-            "It kept crashing, so the server stopped restarting it".to_owned(),
+            "It kept crashing, so the server stopped restarting it",
         ),
-        Some(ServiceState::Stopped | ServiceState::Off) => row("App (its own service)", "red", "Stopped", runs),
-        Some(ServiceState::Unknown) => row(
-            "App (its own service)",
-            "zinc",
-            "Unknown",
-            "The server couldn't say just now".to_owned(),
-        ),
-    });
+        Some(ServiceState::Stopped | ServiceState::Off) => ("red", "Stopped", runs),
+        Some(ServiceState::Unknown) => ("zinc", "Unknown", "The server couldn't say just now"),
+    };
+    rows.push(row(app, color, state, detail.to_owned()));
 
     rows.push(match facts.database {
         Some(database) => {
@@ -163,6 +168,15 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
             if running { "Running" } else { "Stopped" },
             "Runs Site setup, Deployments and Reverts".to_owned(),
         ));
+    } else if site.is_php() {
+        for label in ["Queue", "Scheduler"] {
+            rows.push(row(
+                label,
+                "zinc",
+                "Not yet",
+                "Not available for PHP Sites yet".to_owned(),
+            ));
+        }
     } else {
         rows.push(ServiceRow {
             href: page("queue", set_up),

@@ -7,7 +7,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::jobs::SetUpSite;
-use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site};
+use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site, SiteKind};
 use crate::support::{domain_check, github, postgres, shared_server, site_service_rows, site_services};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
@@ -26,6 +26,8 @@ pub struct StoreSite {
         unique(Site::name)
     )]
     name: String,
+    #[validate(required.message("Choose what the Site runs."))]
+    kind: SiteKind,
     #[validate(
         required,
         regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Use owner/name, like example/my-app.")
@@ -62,6 +64,7 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
     // The port comes from cwh3-site-create, which SetUpSite runs.
     let mut site = create!(Site {
         name: form.name,
+        kind: form.kind,
         repository: form.repository,
         branch: form.branch,
         domain: form.domain,
@@ -126,6 +129,7 @@ pub async fn connect(Valid(form): Valid<ConnectSite>) -> laravel::Result<Redirec
 
     let mut site = create!(Site {
         name: form.name,
+        kind: found.kind,
         repository: form.repository,
         branch: form.branch,
         domain: found.domain,
@@ -144,6 +148,7 @@ pub async fn connect(Valid(form): Valid<ConnectSite>) -> laravel::Result<Redirec
 #[derive(Debug, PartialEq)]
 pub(crate) struct ServerSite {
     port: i32,
+    kind: SiteKind,
     domain: String,
     serve: Vec<String>,
     redirect: Vec<String>,
@@ -154,9 +159,11 @@ impl ServerSite {
     /// `None` unless the output has a port and a main Domain.
     pub(crate) fn parse(output: &str) -> Option<Self> {
         let (mut port, mut domain, mut serve, mut redirect, mut release) = (None, None, vec![], vec![], None);
+        let mut kind = SiteKind::Rust;
         for line in output.lines() {
             match line.trim().split_once('=') {
                 Some(("port", value)) => port = value.parse().ok(),
+                Some(("kind", "php")) => kind = SiteKind::Php,
                 Some(("domain", value)) => domain = Some(value.to_owned()),
                 Some(("serve", value)) => serve.push(value.to_owned()),
                 Some(("redirect", value)) => redirect.push(value.to_owned()),
@@ -166,6 +173,7 @@ impl ServerSite {
         }
         Some(Self {
             port: port?,
+            kind,
             domain: domain?,
             serve,
             redirect,
@@ -180,7 +188,7 @@ impl ServerSite {
 
 #[cfg(test)]
 mod tests {
-    use super::ServerSite;
+    use super::{ServerSite, SiteKind};
 
     #[test]
     fn reads_what_the_server_has_for_a_site() {
@@ -194,6 +202,14 @@ mod tests {
         assert_eq!(site.serve, ["www.demo.example.com"]);
         assert_eq!(site.redirect, ["old.example.com"]);
         assert_eq!(site.release.as_deref(), Some("20261217T010000Z-abc"));
+        assert_eq!(site.kind, SiteKind::Rust);
+    }
+
+    #[test]
+    fn reads_what_a_site_on_the_server_runs() {
+        let site = ServerSite::parse("port=8104\nkind=php\ndomain=demo.example.com\n").unwrap();
+
+        assert_eq!(site.kind, SiteKind::Php);
     }
 
     #[test]
@@ -332,6 +348,7 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
             service_rows,
             database,
             is_console => site.is_console(),
+            can_be_deployed => site.can_be_deployed(),
             site,
             deployments => rows,
             is_busy,

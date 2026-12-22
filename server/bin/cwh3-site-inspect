@@ -27,10 +27,12 @@
 #       What the Shared Server knows about a Site, for connecting one that was
 #       created on the server by hand to the Console, one per line:
 #         port=PORT             its port on 127.0.0.1
+#         kind=rust|php         what it runs
 #         domain=DOMAIN         its main Domain
 #         serve=DOMAIN          each extra Domain that serves it
 #         redirect=DOMAIN       each extra Domain that redirects to the main one
-#         release=RELEASE       its live Release, when it has one
+#         release=RELEASE       its live Release, when it has one (not a PHP
+#                               Site's placeholder)
 #
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
 # safe with any arguments. Database reads and the binary run as the Site's own
@@ -67,6 +69,7 @@ case "$ACTION" in
 site)
 	[[ $# -eq 2 ]] || usage
 	echo "port=$SITE_PORT"
+	echo "kind=$SITE_KIND"
 	echo "domain=$SITE_DOMAIN"
 	# The Site's Caddy file, as write_site_caddy writes it: the first block's
 	# address line lists the Domains that serve the Site, main Domain first,
@@ -88,7 +91,7 @@ site)
 	fi
 	if [[ -L "$SITE_HOME/current" ]]; then
 		release=$(basename "$(readlink "$SITE_HOME/current")")
-		if [[ "$release" =~ ^[A-Za-z0-9._-]+$ ]]; then
+		if [[ "$release" =~ ^[A-Za-z0-9._-]+$ && "$release" != "$PLACEHOLDER_RELEASE" ]]; then
 			echo "release=$release"
 		fi
 	fi

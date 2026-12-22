@@ -21,6 +21,7 @@ require_root
 [[ $# -eq 1 ]] || die "Usage: $0 NAME < build.tar.gz" 64
 check_site_name "$1"
 load_site "$1"
+require_rust_site "deploying"
 
 # One Deployment or Revert per Site at a time.
 exec 9>"/run/lock/cwh3-site-$SITE_NAME.lock"

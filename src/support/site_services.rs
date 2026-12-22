@@ -5,7 +5,7 @@
 use laravel::process;
 use serde::Serialize;
 
-use crate::models::Site;
+use crate::models::{SetupStatus, Site};
 
 /// How one of a Site's services is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -52,10 +52,11 @@ pub fn units(site: &Site) -> (String, String) {
     }
 }
 
-/// How the Site's services are doing, or `None` while nothing is deployed, since then there is
-/// nothing to run.
+/// How the Site's services are doing, or `None` while there is nothing to run: until a Rust Site's
+/// first Deployment, or until a PHP Site, which starts with a placeholder page, is set up.
 pub async fn of(site: &Site) -> Option<Services> {
-    if site.live_release.is_none() && !site.is_console() {
+    let shows_placeholder = site.is_php() && site.setup_status == Some(SetupStatus::Succeeded);
+    if site.live_release.is_none() && !site.is_console() && !shows_placeholder {
         return None;
     }
     let (app, worker) = units(site);

@@ -20,6 +20,11 @@ CONSOLE_USER=console
 CONSOLE_HOME=/home/$CONSOLE_USER
 CONSOLE_PORT=8001
 RELEASES_KEPT=5
+# The PHP version every PHP Site runs (docs/adr/0009); keep it in step with lib/cwh3-site.sh.
+PHP_VERSION=8.5
+# The lowest PHP patch a server may run. 8.5.14 (2026-12-17) fixes 15 security holes, 5 of them
+# critical (https://www.php.net/ChangeLog-8.php). Raise it whenever PHP ships a security release.
+PHP_MIN_PATCH=8.5.14
 
 CONSOLE_DOMAIN=""
 ACME_EMAIL=""
@@ -127,19 +132,61 @@ else
 	log "Leaving pending Ubuntu updates to the Console's Install updates"
 fi
 
-log "Checking for PHP"
-# Sites are Laravel Rust only (ADR 0008), so nothing here needs PHP. An image or an earlier setup
-# may have left it installed, and an out-of-date PHP is a security hole, so bring it up to date.
-# CVE-2026-109618 and CVE-2026-109619 are fixed in php8.3 8.3.6-0ubuntu0.24.04.13 (checked
-# 2026-12-11 at https://ubuntu.com/security/CVE-2026-109618 and .../CVE-2026-109619).
-mapfile -t php_packages < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*' 2>/dev/null | awk '$1 == "ii" { print $2 }')
-if ((${#php_packages[@]} == 0)); then
-	echo "PHP is not installed."
-else
-	echo "Upgrading ${#php_packages[@]} PHP packages: ${php_packages[*]}"
-	apt-get install -y -q --only-upgrade "${php_packages[@]}"
-	echo "Nothing on this server uses PHP. To remove it: apt-get purge 'php*' && apt-get autoremove"
+log "Installing PHP $PHP_VERSION"
+# PHP Sites run on it (docs/adr/0009). Their Builds come with their Composer packages and assets,
+# so there is no Composer here. It comes from Ondřej Surý's packages.sury.org repo, which ships
+# every PHP patch release; Ubuntu 24.04's own PHP is 8.3. The ondrej/php PPA is frozen, but its
+# debsuryorg-repository-php package sets that repo up with its signing key, so the trust comes
+# from the PPA's key. Then the PPA is removed.
+if ! grep -rqs packages.sury.org/php /etc/apt/sources.list.d/; then
+	apt-get install -y -q software-properties-common
+	grep -rqs ondrej/php /etc/apt/sources.list.d/ || add-apt-repository -y --no-update ppa:ondrej/php
+	apt-get update -q --allow-releaseinfo-change-label
+	apt-get install -y -q debsuryorg-repository-php
+	# Unattended upgrades remove packages nothing needs, and the repo's key would look like one.
+	apt-mark manual 'debsuryorg-*' >/dev/null
 fi
+if grep -rqs ondrej/php /etc/apt/sources.list.d/; then
+	add-apt-repository -y --no-update --remove ppa:ondrej/php
+fi
+# Each PHP Site has its own PHP-FPM service, so the package's shared one would only use memory.
+# Masked before PHP is installed, so it never starts, and no upgrade starts it either.
+systemctl disable --now "php$PHP_VERSION-fpm.service" >/dev/null 2>&1 || true
+systemctl mask "php$PHP_VERSION-fpm.service" >/dev/null 2>&1
+apt-get update -q
+apt-get install -y -q \
+	"php$PHP_VERSION-fpm" "php$PHP_VERSION-cli" "php$PHP_VERSION-pgsql" \
+	"php$PHP_VERSION-mbstring" "php$PHP_VERSION-xml" "php$PHP_VERSION-curl" \
+	"php$PHP_VERSION-zip" "php$PHP_VERSION-intl" "php$PHP_VERSION-bcmath" "php$PHP_VERSION-gd"
+# Any other PHP an image or an earlier setup left here is brought up to date too, since an old
+# PHP is a security hole.
+mapfile -t php_packages < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*' 2>/dev/null | awk '$1 == "ii" { print $2 }')
+apt-get install -y -q --only-upgrade "${php_packages[@]}"
+installed_php=$("php$PHP_VERSION" -r 'echo PHP_VERSION;')
+if dpkg --compare-versions "$installed_php" lt "$PHP_MIN_PATCH"; then
+	echo "PHP $installed_php is installed, but at least $PHP_MIN_PATCH is needed for its security fixes." >&2
+	echo "packages.sury.org may not have published it yet. Try again later." >&2
+	exit 1
+fi
+echo "PHP $installed_php (at least $PHP_MIN_PATCH)"
+# The same settings the PHP Console gives its Sites, but for memory: a Site's whole PHP-FPM has
+# 192 MB (write_php_site_service in lib/cwh3-site.sh), so one request may use 128 MB, and each
+# Site's own store of compiled code 64 MB.
+cat >"/etc/php/$PHP_VERSION/fpm/conf.d/90-cwh3.ini" <<'INI'
+memory_limit = 128M
+upload_max_filesize = 64M
+post_max_size = 64M
+max_execution_time = 60
+expose_php = Off
+; Hardening from PHP's October 2026 advisory (CVE-2026-109619). Laravel keeps
+; sessions itself, so PHP's own session upload progress is never needed.
+session.upload_progress.enabled = 0
+fatal_error_backtraces = 0
+opcache.enable = 1
+opcache.memory_consumption = 64
+opcache.max_accelerated_files = 20000
+opcache.validate_timestamps = 0
+INI
 
 log "Installing Caddy"
 if ! gpg --show-keys "$caddy_keyring" >/dev/null 2>&1; then
@@ -226,11 +273,12 @@ else
 fi
 
 log "Enabling automatic security updates"
-# Ubuntu's security updates (and Caddy's) install daily. A kernel update needs a reboot to take
+# Ubuntu's security updates (and Caddy's and PHP's) install daily. A kernel update needs a reboot to take
 # effect, so the server reboots itself at 10:00 UTC (2 or 3 AM Pacific) when one is waiting.
 cat >/etc/apt/apt.conf.d/52cwh3-unattended-upgrades <<'UU'
 Unattended-Upgrade::Origins-Pattern {
 	"site=dl.cloudsmith.io,label=caddy-stable";
+	"origin=deb.sury.org";
 };
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
@@ -242,6 +290,11 @@ APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 UU
 systemctl enable --now unattended-upgrades >/dev/null
+# After any package changes, PHP Sites still running an old PHP or library are restarted on the
+# new one. The PHP package only restarts its own service, which no Site uses. It never fails apt.
+cat >/etc/apt/apt.conf.d/53cwh3-php-sites <<'APT'
+DPkg::Post-Invoke { "[ ! -x /opt/cwh3/bin/cwh3-php-restart ] || /opt/cwh3/bin/cwh3-php-restart || true"; };
+APT
 
 log "Starting Postgres"
 systemctl enable --now postgresql >/dev/null
@@ -567,6 +620,13 @@ for _ in $(seq 1 30); do
 done
 curl -fs -o /dev/null "http://127.0.0.1:$CONSOLE_PORT/up" ||
 	{ echo "The Console didn't answer on /up. See: journalctl -u cwh3-console" >&2; exit 1; }
+
+log "Bringing PHP Sites onto this setup"
+# PHP reads its settings when it starts. A Site on an old PHP is restarted; the rest only reload,
+# which lets running requests finish.
+if [[ -x /opt/cwh3/bin/cwh3-php-restart ]]; then
+	/opt/cwh3/bin/cwh3-php-restart --reload
+fi
 
 log "Listing the Console as a Site"
 (cd "$release" && sudo -u "$CONSOLE_USER" ./app sites:register-console "$CONSOLE_DOMAIN" "$CONSOLE_PORT" "$REPO")
