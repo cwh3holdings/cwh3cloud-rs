@@ -1,11 +1,11 @@
 # CWH3 Cloud (Rust)
 
-A small, cheap cloud that hosts many low-traffic [Laravel Rust](https://laravel.com/rust) apps on one server, and the Console that manages them.
+A small, cheap cloud that hosts many low-traffic Laravel apps, [Laravel Rust](https://laravel.com/rust) or Laravel PHP, on one server, and the Console that manages them.
 
 ## Language
 
 **Site**:
-One Laravel Rust app together with its own database, its own environment and one or more Domains. The unit everything else is created, isolated and billed around.
+One Laravel app, either a Rust Site (Laravel Rust) or a PHP Site (Laravel PHP), together with its own database, its own environment and one or more Domains. The unit everything else is created, isolated and billed around.
 _Avoid_: App, project, tenant, instance
 
 **Domain**:
@@ -43,7 +43,7 @@ _Avoid_: Add-on, extension, dependency
 ### Shipping code
 
 **Build**:
-The compiled binary and frontend assets that a Site's GitHub Actions workflow makes from one commit and attaches to a GitHub release. The Shared Server never compiles anything.
+What a Site's GitHub Actions workflow makes from one commit and attaches to a GitHub release: the compiled binary for a Rust Site, or the app with its installed dependencies for a PHP Site, plus frontend assets. The Shared Server never builds anything.
 _Avoid_: Artifact, package, image
 
 **Deployment**:
