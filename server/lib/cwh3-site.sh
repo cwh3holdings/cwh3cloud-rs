@@ -111,6 +111,116 @@ current_release() {
 	basename "$target"
 }
 
+# site_php UNIT DIR ARGUMENT...
+# Runs PHP in the Release in DIR as the Site's user, for at most
+# $SITE_PHP_TIME_LIMIT (2 minutes if unset), in the systemd scope UNIT. It gets a
+# memory limit of its own, because a Deployment runs inside the Console's queue
+# worker, whose limit it could otherwise use up and take the Console's jobs down.
+site_php() {
+	local unit="$1" dir="$2"
+	shift 2
+	(cd "$dir" && systemd-run --scope --quiet --collect --unit "$unit" -p MemoryMax=512M -- \
+		runuser -u "$SITE_NAME" -- env -i \
+		HOME="$SITE_HOME" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 NO_COLOR=1 \
+		timeout --kill-after=10s "${SITE_PHP_TIME_LIMIT:-2m}" \
+		"/usr/bin/php$PHP_VERSION" "$@" </dev/null)
+}
+
+# site_artisan DIR COMMAND [ARGUMENT...]
+site_artisan() {
+	local dir="$1"
+	shift
+	site_php "cwh3-site-$SITE_NAME-artisan-$$-$RANDOM" "$dir" artisan --no-interaction "$@"
+}
+
+# php_release_works DIR
+# Asks the PHP Release in DIR for /up before it goes live, on PHP's built-in web
+# server, so visitors never see a Release that only answers with errors. Returns 1
+# on a server error, after printing the error the app logged. Anything else lets
+# it go on: wait_for_site checks it again once it is live.
+php_release_works() {
+	local dir="$1" port=$((SITE_PORT + 10000)) unit="cwh3-site-$SITE_NAME-check" status=000 started
+	local router=vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php
+	[[ -f "$dir/$router" && -z "$(ss -Hltn "sport = :$port")" ]] || return 0
+	started=$(mktemp)
+	# In public/, as Laravel's own `artisan serve` starts it.
+	SITE_PHP_TIME_LIMIT=45s site_php "$unit" "$dir/public" -S "127.0.0.1:$port" "../$router" >/dev/null 2>&1 9>&- &
+	for _ in $(seq 1 20); do
+		status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "http://127.0.0.1:$port/up" 2>/dev/null || true)
+		[[ "$status" == 000 ]] || break
+		sleep 0.5
+	done
+	systemctl stop "$unit.scope" 2>/dev/null || true
+	wait
+	if [[ "$status" == 5?? ]]; then
+		echo "It answers /up with a server error ($status)." >&2
+		find "$SITE_HOME/shared/storage/logs" -maxdepth 1 -name 'laravel*.log' -newer "$started" \
+			-exec runuser -u "$SITE_NAME" -- grep -hE '^\[[^]]+\] [a-z]+\.(ERROR|CRITICAL|ALERT|EMERGENCY)' {} + |
+			tail -n 1 | cut -c1-500 >&2
+		rm -f "$started"
+		return 1
+	fi
+	rm -f "$started"
+}
+
+# A deployed PHP Site runs on the copy of its settings that `artisan optimize`
+# cached, not on its .env, so a changed .env needs that copy made again. If that
+# fails, artisan has already removed the old copy, and the Site reads the .env.
+cache_php_config() {
+	local current="$SITE_HOME/current" output
+	[[ "$SITE_KIND" == php && -f "$current/artisan" ]] || return 0
+	if output=$(site_artisan "$current/" config:cache 2>&1); then
+		echo "Cached the Site's settings again."
+	else
+		echo "Caching the Site's settings failed, so it reads the .env directly until its next Deployment:" >&2
+		tail -n 5 <<<"$output" >&2
+	fi
+}
+
+# Makes the Site run the live Release with its current settings. A Rust Site
+# restarts. A PHP Site reloads, which lets requests that are running finish; new
+# ones wait for the new PHP-FPM.
+reload_site() {
+	if [[ "$SITE_KIND" == php ]]; then
+		systemctl reload-or-restart "$SITE_UNIT" || return 1
+		# The signal is only sent by now, so the old PHP-FPM could still answer.
+		sleep 1
+	else
+		systemctl restart "$SITE_UNIT"
+	fi
+}
+
+# Waits up to 30 seconds for the Site to answer, and returns 1 when it doesn't.
+# A Rust Site has to answer /up with a success. The PHP Console never asked for
+# /up, so a PHP app without that page still counts as up when Laravel answers.
+# Three server errors in a row settle it sooner: unlike a Rust app, PHP has no
+# start to wait for, and visitors would see the same errors meanwhile.
+wait_for_site() {
+	local status errors=0
+	if [[ "$SITE_KIND" != php ]]; then
+		wait_until_up "$SITE_PORT"
+		return
+	fi
+	for _ in $(seq 1 30); do
+		status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$SITE_PORT/up" 2>/dev/null || true)
+		case "$status" in
+		2??) return 0 ;;
+		3?? | 4??)
+			echo "/up answers $status instead of 200, so the Console will show this Site as not answering. Laravel's health page is at /up when bootstrap/app.php has health: '/up'."
+			return 0
+			;;
+		# Caddy's own answers while PHP-FPM is starting.
+		000 | 502 | 503 | 504) errors=0 ;;
+		5??)
+			errors=$((errors + 1))
+			((errors < 3)) || return 1
+			;;
+		esac
+		sleep 1
+	done
+	return 1
+}
+
 # A Console Release is named after its Build: build-<12 hex>, or local-<timestamp> for one
 # bootstrap.sh installed from a file.
 check_console_release() {

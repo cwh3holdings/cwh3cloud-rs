@@ -252,7 +252,6 @@ export default function Show({
     is_busy,
     server_ip,
     is_console,
-    can_be_deployed,
     domain_statuses,
     services,
     service_rows,
@@ -264,7 +263,6 @@ export default function Show({
     is_busy: boolean;
     server_ip: string | null;
     is_console: boolean;
-    can_be_deployed: boolean;
     domain_statuses: DomainStatus[];
     services: Services;
     service_rows: ServiceRow[];
@@ -314,7 +312,7 @@ export default function Show({
             }
             actions={
                 <Button
-                    disabled={is_busy || !can_be_deployed || !(github_is_configured || is_console)}
+                    disabled={is_busy || !(github_is_configured || is_console)}
                     onClick={() => router.post(`/sites/${site.name}/deployments`)}
                 >
                     Deploy
@@ -326,16 +324,6 @@ export default function Show({
                     <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
                     <AlertDescription>
                         <TextLink href="/server/github">Set up the GitHub App</TextLink>
-                    </AlertDescription>
-                </Alert>
-            )}
-
-            {!can_be_deployed && site.setup_status === 'succeeded' && (
-                <Alert>
-                    <AlertTitle>The Console can't deploy PHP Sites yet.</AlertTitle>
-                    <AlertDescription>
-                        This Site is set up and shows a placeholder page. You don't need to do anything: the Deploy
-                        button turns on once the Console can deploy PHP Sites.
                     </AlertDescription>
                 </Alert>
             )}
@@ -551,7 +539,6 @@ export default function Show({
                 <Switch
                     id="auto-deploy"
                     checked={site.auto_deploy}
-                    disabled={!can_be_deployed}
                     onCheckedChange={() => router.put(`/sites/${site.name}/auto-deploy`, {}, { preserveScroll: true })}
                 />
                 <div>

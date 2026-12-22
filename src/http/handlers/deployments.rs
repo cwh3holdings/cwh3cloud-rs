@@ -72,10 +72,6 @@ pub async fn revert(site: Site, session: Session, Params(params): Params<RevertP
 }
 
 async fn queue(site: &Site, session: &Session, kind: DeploymentKind, release: Option<String>) -> laravel::Result<()> {
-    if !site.can_be_deployed() {
-        session.flash("status", "The Console can't deploy PHP Sites yet.".to_owned());
-        return Ok(());
-    }
     if RunDeployment::queue(site, kind, DeploymentTrigger::Manual, release)
         .await?
         .is_none()

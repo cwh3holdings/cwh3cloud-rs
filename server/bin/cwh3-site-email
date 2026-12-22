@@ -108,9 +108,10 @@ echo "Set MAIL_MAILER=ses, MAIL_FROM_ADDRESS=$FROM, MAIL_FROM_DOMAINS=$FROM_DOMA
 
 # A running Site read its .env when it started, so restart it. A Site that
 # isn't running yet reads the new one when its first Deployment starts it.
+cache_php_config
 if systemctl is-active --quiet "$SITE_UNIT"; then
-	systemctl restart "$SITE_UNIT"
-	if wait_until_up "$SITE_PORT"; then
+	reload_site || true
+	if wait_for_site; then
 		echo "Restarted the Site."
 	else
 		echo "Restarted the Site, but it isn't answering /up yet." >&2

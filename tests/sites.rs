@@ -61,15 +61,36 @@ const PHP_FORM: [(&str, &str); 5] = [
 ];
 
 #[laravel::test]
-async fn a_php_site_is_set_up_with_its_placeholder_and_not_deployed(app: Application) -> laravel::Result<()> {
+async fn a_php_site_is_set_up_and_deployed(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = fake_repository(true, false);
+    let assets = "https://api.github.com/repos/example/shop/releases/assets";
+    let digest = "a".repeat(64);
+    let _http = fake_repository(true, false)
+        .with("releases/assets/2", format!("{digest}  site-build.tar.gz\n"))
+        .with("releases/assets/1", "the build")
+        .with(
+            "api.github.com/repos/example/shop/releases*",
+            json!([{
+                "tag_name": "build-bbbbbbbbbbbb",
+                "body": "branch=main",
+                "published_at": "2026-12-22T09:00:00Z",
+                "assets": [
+                    { "name": "site-build.tar.gz", "url": format!("{assets}/1") },
+                    { "name": "site-build.tar.gz.sha256", "url": format!("{assets}/2") },
+                ],
+            }]),
+        );
     let processes = process::fake()
+        .with("sha256sum", format!("{digest}  -\n"))
         .with(
             "systemctl show cwh3-site-shop.service *",
             "Id=cwh3-site-shop.service\nActiveState=active\nSubState=running\nUnitFileState=enabled\nResult=success\n",
         )
-        .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8103\n");
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8103\n")
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-deploy shop",
+            "release=20261222090000-bbbbbbbbbbbb\n",
+        );
 
     app.post("/sites")
         .acting_as(&user)
@@ -79,18 +100,13 @@ async fn a_php_site_is_set_up_with_its_placeholder_and_not_deployed(app: Applica
         .assert_redirect_to("/sites/shop");
 
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-create shop shop.example.com php");
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-deploy shop");
     let site = Site::query().filter(Site::name.eq("shop")).first_or_fail().await?;
     assert_eq!(site.kind, SiteKind::Php);
     assert_eq!(site.port, 8103);
     assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
-    assert!(site.setup_output.contains("shows a placeholder page"));
-
-    // Neither the Deploy button nor its own setup deploys it until the Console can.
-    app.post("/sites/shop/deployments")
-        .acting_as(&user)
-        .await
-        .assert_redirect_to("/sites/shop");
-    assert_eq!(Deployment::query().count().await?, 0);
+    assert_eq!(site.live_release.as_deref(), Some("20261222090000-bbbbbbbbbbbb"));
+    assert_eq!(site.live_commit.as_deref(), Some("bbbbbbbbbbbb"));
 
     app.get("/sites/shop")
         .acting_as(&user)
@@ -98,7 +114,7 @@ async fn a_php_site_is_set_up_with_its_placeholder_and_not_deployed(app: Applica
         .assert_ok()
         .assert_inertia()
         .equals("site.kind", "php")
-        .equals("can_be_deployed", false)
+        .equals("deployments.0.status", "succeeded")
         .equals("service_rows.1.label", "PHP (its own service)")
         .equals("service_rows.1.state", "Running")
         .equals("service_rows.3.state", "Not yet");
