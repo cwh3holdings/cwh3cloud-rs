@@ -13,18 +13,25 @@ use serde_json::{Value, json};
 use crate::models::{Deployment, SetupStatus, Site};
 use crate::support::{
     background, caddy, domain_check, shared_server, site_access_log, site_database, site_environment, site_inspect,
-    site_logs,
+    site_log_files, site_logs,
 };
 
-/// What the server tells an agent when it connects.
-pub const INSTRUCTIONS: &str = "CWH3 Cloud hosts this Site: a Laravel Rust app on a shared Ubuntu \
-server (Postgres 16, Caddy), managed from the CWH3 Cloud Console. This server answers questions \
+/// What the server tells an agent when it connects to one Site.
+pub fn instructions(site: &Site) -> String {
+    format!(
+        "CWH3 Cloud hosts this Site: a {} app on a shared Ubuntu server (Postgres 16, Caddy), {INSTRUCTIONS}",
+        site.kind.label()
+    )
+}
+
+const INSTRUCTIONS: &str = "managed from the CWH3 Cloud Console. This server answers questions \
 about this one Site only, and only reads: it can't change, deploy or set up anything.
 
 - get-site: the Site's Domains, GitHub repository and branch, its live Release, whether it answers, \
 and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up.
 - list-deployments and get-deployment: recent Deployments, and the full output of one, such as why it failed.
-- read-logs: the newest entries the Site's web process, queue worker and scheduler wrote.
+- read-logs: the newest entries the Site's web process, queue worker and scheduler wrote, or, for a \
+Laravel PHP Site, those in its log files.
 - get-requests: what the web server answered over the last hour or day, per Domain: 4xx and 5xx \
 counts, failing paths and the slowest paths.
 - list-failed-jobs: the newest failed queue jobs, with their job and error.
@@ -41,9 +48,10 @@ from the Site's page in the Console (the console_url in get-site).";
 /// What the server tells an app the owner approved in the browser, which reads every Site.
 pub const SERVER_INSTRUCTIONS: &str = "CWH3 Cloud runs every Site on one shared Ubuntu server \
 (Postgres 16, Caddy), managed from the CWH3 Cloud Console. The owner approved read-only access to \
-every Site: this server only reads, and can't change, deploy or set up anything.
+every Site: this server only reads, and can't change, deploy or set up anything. A Site is a \
+Laravel Rust app or a Laravel PHP app; its kind says which.
 
-- list-sites: every Site with its main Domain, live Release, last Deployment and whether it answers.
+- list-sites: every Site with its kind, main Domain, live Release, last Deployment and whether it answers.
 - get-certificates: every Domain with the certificate Caddy serves for it, the last error Caddy logged, and the Console's last answer when Caddy asked whether it may get one.
 - get-server-status: whether the shared server is healthy: its services, memory, disk and load. \
 Give a Site's name to also get its queue: whether its worker runs, jobs waiting and failed.
@@ -64,6 +72,10 @@ pub enum Scope {
 
 /// The most log lines an agent can ask for at once.
 const MAX_LOG_LINES: u64 = 2000;
+/// The `file` that reads a PHP Site's journal, as a Rust Site's is read.
+const JOURNAL: &str = "journal";
+/// An entry of a log file is cut to this many characters, so one stack trace can't crowd out the rest.
+const MAX_ENTRY_CHARS: usize = 8000;
 /// A Deployment's output is cut to its last this many characters, which hold why it failed.
 const MAX_OUTPUT_CHARS: usize = 20_000;
 
@@ -97,7 +109,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "The Site's Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
+            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
             json!({}),
             &[],
         ),
@@ -118,8 +130,14 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "read-logs",
             "Read the logs",
-            "The newest entries the Site's web process, queue worker and scheduler wrote, newest first.",
-            json!({ "lines": { "type": "integer", "minimum": 1, "maximum": MAX_LOG_LINES, "description": "How many journal lines to read, 200 if left out." } }),
+            "The newest entries the Site's web process, queue worker and scheduler wrote, newest first. A Rust Site writes them all to the server's journal. A PHP Site's app logs warnings and errors to one Laravel file per day, such as laravel-2026-12-22.log, with their stack traces, and PHP itself to php-fpm.log: without a file, this reads the one written to last, and it lists the files there are.",
+            json!({
+                "file": { "type": "string", "description": "PHP Sites only: a log file's name, from the files this tool lists, or \"journal\" for what PHP-FPM, the queue worker and the scheduler printed." },
+                "level": { "type": "string", "enum": ["all", "warning", "error"], "default": "all", "description": "\"warning\" for warnings and errors, \"error\" for errors only." },
+                "search": { "type": "string", "description": "Only entries containing this text, ignoring case." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "The most entries to give, newest first. 30 from a log file if left out." },
+                "lines": { "type": "integer", "minimum": 1, "maximum": MAX_LOG_LINES, "description": "How many of the journal's lines to read, 200 if left out." },
+            }),
             &[],
         ),
         tool(
@@ -139,7 +157,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-migrations",
             "Get the migrations",
-            "Which migrations have run on the Site's live database, with their batch, compared with the migrations compiled into its live Deployment: pending ones (in the code, not run) and ones that ran but are no longer in the code. Each Deployment runs migrate --force.",
+            "Which migrations have run on the Site's live database, with their batch, compared with the migrations in its live Deployment: pending ones (in the code, not run) and ones that ran but are no longer in the code. Each Deployment runs migrate --force.",
             json!({}),
             &[],
         ),
@@ -243,10 +261,7 @@ async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::R
             Some(id) => deployment(site, id).await?,
             None => Err("Give the Deployment's id, from list-deployments.".to_owned()),
         },
-        "read-logs" => {
-            let lines = number(arguments, "lines", 200, MAX_LOG_LINES)?;
-            read_logs(site, lines).await?
-        }
+        "read-logs" => read_logs(site, arguments).await?,
         "get-requests" => match arguments.get("period") {
             None | Some(Value::Null) => requests(site, Period::Day).await?,
             Some(period) if period == "day" => requests(site, Period::Day).await?,
@@ -381,7 +396,7 @@ async fn services(site: &Site) -> laravel::Result<Value> {
             "state": scheduler,
             "last_run": schedule.as_ref().and_then(|schedule| schedule.last_run),
             "last_exit_code": schedule.as_ref().and_then(|schedule| schedule.last_exit),
-            "note": "When on, the server runs app schedule:run as the Site at the start of every minute. last_run is when the last one started (UTC); an exit code other than 0 means a task failed, and read-logs shows why.",
+            "note": "When on, the server runs the app's schedule:run as the Site at the start of every minute. last_run is when the last one started (UTC); an exit code other than 0 means a task failed, and read-logs shows why.",
         },
         "storage": {
             "state": setup_state(site.storage_status),
@@ -524,7 +539,63 @@ fn output_end(output: &str) -> &str {
     }
 }
 
-async fn read_logs(site: &Site, lines: u64) -> laravel::Result<Result<Value, String>> {
+/// Which entries an agent asked for.
+struct LogFilter {
+    level: String,
+    search: String,
+    limit: Option<usize>,
+}
+
+impl LogFilter {
+    fn from(arguments: &Value) -> Result<Self, String> {
+        let level = match &arguments["level"] {
+            Value::Null => "all",
+            Value::String(level) if ["all", "warning", "error"].contains(&level.as_str()) => level,
+            _ => return Err("level must be \"all\", \"warning\" (warnings and errors) or \"error\".".to_owned()),
+        };
+        let limit = match &arguments["limit"] {
+            Value::Null => None,
+            limit => match limit.as_u64().filter(|limit| (1..=200).contains(limit)) {
+                Some(limit) => Some(limit as usize),
+                None => return Err("limit must be a whole number from 1 to 200.".to_owned()),
+            },
+        };
+
+        Ok(Self {
+            level: level.to_owned(),
+            search: arguments["search"].as_str().unwrap_or_default().trim().to_lowercase(),
+            limit,
+        })
+    }
+
+    fn apply(&self, mut entries: Vec<site_logs::Entry>) -> Vec<site_logs::Entry> {
+        entries.retain(|entry| {
+            (self.level == "all" || site_log_files::is_at_least(entry.level, &self.level))
+                && (self.search.is_empty() || entry.text.to_lowercase().contains(&self.search))
+        });
+        entries.truncate(self.limit.unwrap_or(usize::MAX));
+        entries
+    }
+}
+
+/// The journal, or, for a PHP Site unless it asks for the journal, one of its log files, as PHP's
+/// read-logs gives them.
+async fn read_logs(site: &Site, arguments: &Value) -> laravel::Result<Result<Value, String>> {
+    let filter = match LogFilter::from(arguments) {
+        Ok(filter) => filter,
+        Err(message) => return Ok(Err(message)),
+    };
+    let file = arguments["file"].as_str().filter(|file| !file.is_empty());
+    if site.is_php() && file != Some(JOURNAL) {
+        return read_log_file(site, file, filter).await;
+    }
+    if file.is_some_and(|file| file != JOURNAL) {
+        return Ok(Err(
+            "This is a Rust Site, which has no log files: leave file out.".to_owned()
+        ));
+    }
+
+    let lines = number(arguments, "lines", 200, MAX_LOG_LINES)?;
     let result = Process::new([
         "sudo",
         "-n",
@@ -539,7 +610,68 @@ async fn read_logs(site: &Site, lines: u64) -> laravel::Result<Result<Value, Str
         return Ok(Err("The server didn't hand over the logs just now.".to_owned()));
     }
 
-    Ok(Ok(json!({ "entries": site_logs::entries(&result.output()) })))
+    Ok(Ok(
+        json!({ "entries": filter.apply(site_logs::entries(&result.output())) }),
+    ))
+}
+
+async fn read_log_file(site: &Site, name: Option<&str>, filter: LogFilter) -> laravel::Result<Result<Value, String>> {
+    let Some(files) = site_log_files::list(site).await? else {
+        return Ok(Err("The server didn't hand over the logs just now.".to_owned()));
+    };
+    // Only ever a file the server listed, never a path the agent made up.
+    let file = match name {
+        Some(name) => files.iter().find(|file| file.name == name),
+        None => files.first(),
+    };
+    let listed: Vec<Value> = files
+        .iter()
+        .map(|file| json!({ "name": file.name, "bytes": file.size, "last_written_at": file.modified_at }))
+        .collect();
+    let Some(file) = file else {
+        return Ok(match name {
+            Some(name) if !files.is_empty() => {
+                let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+                Err(format!(
+                    "There is no log file called {name}. The files are: {}, and journal.",
+                    names.join(", ")
+                ))
+            }
+            _ => Ok(json!({
+                "files": [],
+                "file": null,
+                "entries": [],
+                "note": "There are no log files yet. Laravel makes one the first time the Site logs something. file: \"journal\" reads what PHP-FPM, the queue worker and the scheduler printed.",
+            })),
+        });
+    };
+
+    let Some(entries) = site_log_files::read(site, file, site_log_files::FIRST_BYTES).await? else {
+        return Ok(Err(format!(
+            "The server couldn't read {}. Try again in a moment.",
+            file.name
+        )));
+    };
+    let filter = LogFilter {
+        limit: filter.limit.or(Some(30)),
+        ..filter
+    };
+    let mut entries = filter.apply(entries);
+    for entry in &mut entries {
+        if let Some((end, _)) = entry.text.char_indices().nth(MAX_ENTRY_CHARS) {
+            entry.text.truncate(end);
+            entry.text.push_str("\n[cut: the entry goes on]");
+        }
+    }
+    let read = if file.size <= site_log_files::FIRST_BYTES {
+        "the whole file".to_owned()
+    } else {
+        format!("the last {} bytes of the file", site_log_files::FIRST_BYTES)
+    };
+
+    Ok(Ok(
+        json!({ "files": listed, "file": file.name, "read": read, "entries": entries }),
+    ))
 }
 
 #[derive(Clone, Copy)]

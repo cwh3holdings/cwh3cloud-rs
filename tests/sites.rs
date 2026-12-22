@@ -92,6 +92,10 @@ async fn a_php_site_is_set_up_and_deployed(app: Application) -> laravel::Result<
             "enabled=no\nworker=inactive\nwatcher=active\n",
         )
         .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-schedule shop status",
+            "enabled=yes\nstate=inactive\nlast_run=\nlast_exit=\n",
+        )
+        .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-deploy shop",
             "release=20261222090000-bbbbbbbbbbbb\n",
         );
@@ -125,7 +129,8 @@ async fn a_php_site_is_set_up_and_deployed(app: Application) -> laravel::Result<
         .equals("service_rows.3.state", "Off")
         .equals("service_rows.3.href", "/sites/shop/queue")
         .equals("service_rows.4.label", "Scheduler")
-        .equals("service_rows.4.state", "Not yet");
+        .equals("service_rows.4.state", "On")
+        .equals("service_rows.4.href", "/sites/shop/scheduler");
 
     Ok(())
 }

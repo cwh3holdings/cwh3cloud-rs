@@ -1,4 +1,4 @@
-use app::models::{Site, User};
+use app::models::{Site, SiteKind, User};
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -171,6 +171,114 @@ async fn an_access_log_the_server_wont_hand_over_shows_as_unreadable(app: Applic
         .assert_inertia()
         .equals("entries", serde_json::Value::Null)
         .equals("log_size", serde_json::Value::Null);
+
+    Ok(())
+}
+
+const FILES: &str = "900000\t1797181300\tlaravel-2026-12-13.log\n285\t1797181200\tphp-fpm.log\n";
+
+const LARAVEL_LOG: &str = concat!(
+    "[2026-12-13 17:00:00] production.WARNING: Slow query  \n",
+    "[2026-12-13 17:00:01] production.ERROR: Payment failed {\"order\":42} \n",
+);
+
+async fn php_site() -> laravel::Result<Site> {
+    create!(Site {
+        name: "shop",
+        kind: SiteKind::Php,
+        repository: "example/shop",
+        domain: "shop.example.com",
+        port: 8102
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_php_sites_logs_open_on_the_file_written_to_last(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    php_site().await?;
+    let processes = process::fake()
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-logs shop files", FILES)
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-logs shop file laravel-2026-12-13.log *",
+            LARAVEL_LOG,
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-logs shop file php-fpm.log 262144",
+            "[13-Dec-2026 17:00:00 UTC] PHP Fatal error:  Out of memory\n",
+        );
+
+    app.get("/sites/shop/logs")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("sites/Logs")
+        .equals("log", "file")
+        .equals("file.name", "laravel-2026-12-13.log")
+        .equals("files.1.name", "php-fpm.log")
+        .equals("entries.0.level", "error")
+        .equals("entries.0.summary", "Payment failed")
+        .equals("entries.0.time", "2026-12-13T17:00:01Z")
+        .equals("is_whole", false);
+
+    app.get("/sites/shop/logs?file=php-fpm.log")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("file.name", "php-fpm.log")
+        .equals("entries.0.level", "critical")
+        .equals("is_whole", true);
+
+    // A file the server didn't list never reaches it.
+    app.get("/sites/shop/logs?file=../../.env&bytes=99999999")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("file.name", "laravel-2026-12-13.log")
+        .equals("bytes", 4194304);
+    assert!(!processes.ran().iter().any(|process| process.command().contains(".env")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_php_sites_journal_is_one_of_its_logs(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    php_site().await?;
+    let _processes = process::fake()
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-logs shop files", FILES)
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-logs shop 1000", JOURNAL);
+
+    app.get("/sites/shop/logs?log=journal")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("log", "journal")
+        .equals("files.0.name", "laravel-2026-12-13.log")
+        .equals("entries.0.summary", "app: Payment failed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_php_site_without_log_files_shows_its_journal(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    php_site().await?;
+    let _processes = process::fake()
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-logs shop files", "")
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-logs shop 1000", JOURNAL);
+
+    app.get("/sites/shop/logs")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("log", "journal")
+        .equals("entries.0.level", "error");
 
     Ok(())
 }

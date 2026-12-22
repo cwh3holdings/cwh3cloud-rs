@@ -1,4 +1,4 @@
-use app::models::{Site, SiteCommand, SiteCommandStatus, User};
+use app::models::{Site, SiteCommand, SiteCommandStatus, SiteKind, User};
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -179,6 +179,57 @@ async fn the_page_lists_the_history_and_on_request_the_sites_commands(app: Appli
         .await
         .missing("available");
     assert_eq!(processes.ran().len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_php_site_runs_and_lists_artisan_commands(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    create!(Site {
+        name: "shop",
+        kind: SiteKind::Php,
+        repository: "example/shop",
+        domain: "shop.example.com",
+        port: 8102
+    })
+    .await?;
+    let processes = process::fake()
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-command shop -", "Invited ada@example.com\n")
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-command shop list *json*",
+            r#"{"application":{},"commands":[{"name":"migrate","description":"Run the migrations","hidden":false},{"name":"users:invite","description":"Invite someone","hidden":false}]}"#,
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-command shop --app-commands",
+            "\n[\"users:invite\"]\n",
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-command shop help users:invite *json*",
+            r#"{"name":"users:invite","description":"Invite someone","usage":["users:invite [--admin] [--] <email>"],"definition":{"arguments":{"email":{"name":"email","is_required":true,"description":"Their address"}},"options":{"admin":{"name":"--admin","shortcut":"","accept_value":false,"description":"Make them an admin","default":false}}}}"#,
+        );
+
+    app.post("/sites/shop/commands")
+        .acting_as(&user)
+        .form([("command", "users:invite ada@example.com --admin")])
+        .await
+        .assert_redirect_to("/sites/shop/commands");
+    processes
+        .assert_ran_where(|process| process.input() == Some(b"users:invite\0ada@example.com\0--admin\0".as_slice()));
+
+    app.get("/sites/shop/commands?list=true&help=users:invite")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("history.0.output", "Invited ada@example.com\n")
+        .equals("available.0.namespace", "This app's own commands")
+        .equals("available.0.commands.0.name", "users:invite")
+        .equals("available.1.commands.0.name", "migrate")
+        .reload_only(&["command_help"])
+        .await
+        .equals("command_help.help.arguments.0.name", "<email>")
+        .equals("command_help.help.options.0.flag", "--admin");
 
     Ok(())
 }

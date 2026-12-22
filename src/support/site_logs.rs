@@ -139,7 +139,16 @@ fn time(record: &Value) -> Option<String> {
         .map(|time| time.to_string())
 }
 
-/// The level and message of a line Laravel wrote, in the text or the JSON format.
+/// The levels PHP-FPM writes in front of its messages.
+const PHP_FPM_LEVELS: [(&str, &str); 5] = [
+    ("[ALERT] ", "error"),
+    ("[ERROR] ", "error"),
+    ("[WARNING] ", "warning"),
+    ("[NOTICE] ", "info"),
+    ("[DEBUG] ", "debug"),
+];
+
+/// The level and message of a line Laravel or PHP wrote.
 fn parse(message: &str) -> Option<(&'static str, String)> {
     if message.starts_with('{')
         && let Ok(Value::Object(json)) = serde_json::from_str::<Value>(message)
@@ -151,6 +160,9 @@ fn parse(message: &str) -> Option<(&'static str, String)> {
             .map(|(_, level)| *level)?;
         let text = json.get("message").and_then(Value::as_str).unwrap_or_default();
         return Some((level, text.to_owned()));
+    }
+    if let Some(entry) = parse_php(message) {
+        return Some(entry);
     }
 
     let mut rest = message.trim_start();
@@ -169,6 +181,36 @@ fn parse(message: &str) -> Option<(&'static str, String)> {
         .map(|(_, level)| (*level, after.trim_start().to_owned()))
 }
 
+/// The lines a PHP Site's service, worker and scheduler print: PHP-FPM's own, a fatal error, and the
+/// one Laravel PHP writes as a job or a scheduled task starts and ends, such as
+/// `2026-12-22 19:51:07 App\Jobs\SendWelcome ........ 2.06ms FAIL`.
+fn parse_php(message: &str) -> Option<(&'static str, String)> {
+    if let Some((mark, level)) = PHP_FPM_LEVELS.iter().find(|(mark, _)| message.starts_with(mark)) {
+        return Some((level, message[mark.len()..].to_owned()));
+    }
+    if message.starts_with("PHP Fatal error") || message.starts_with("PHP Parse error") {
+        return Some(("error", message.to_owned()));
+    }
+
+    let line = message.trim();
+    let (date, time, rest) = (line.get(..10)?, line.get(10..20)?, line.get(20..)?);
+    let digits = |text: &str, separators: &[u8]| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || separators.contains(&byte))
+    };
+    if !digits(date, b"-") || date.as_bytes()[4] != b'-' || !digits(time, b": ") || time.as_bytes()[3] != b':' {
+        return None;
+    }
+    let level = if rest.ends_with(" FAIL") { "error" } else { "info" };
+    // The dots only line the results up.
+    let summary: Vec<&str> = rest
+        .split_whitespace()
+        .filter(|word| word.len() < 2 || word.bytes().any(|byte| byte != b'.'))
+        .collect();
+
+    Some((level, summary.join(" ")))
+}
+
 /// A line with no level of its own: a panic is an error, otherwise the journal's priority says.
 fn priority_level(record: &Value, message: &str) -> Option<&'static str> {
     if message.contains("panicked at") {
@@ -183,7 +225,8 @@ fn priority_level(record: &Value, message: &str) -> Option<&'static str> {
     }
 }
 
-fn summarize(message: &str) -> String {
+/// The first line of a message, cut to the length a list of entries shows.
+pub fn summarize(message: &str) -> String {
     let first = message.lines().next().unwrap_or_default().trim();
     if first.chars().count() <= SUMMARY_CHARS {
         return first.to_owned();
@@ -261,6 +304,60 @@ mod tests {
 
         assert_eq!(entries[0].level, Some("error"));
         assert_eq!(entries[0].summary, "Payment failed");
+    }
+
+    #[test]
+    fn reads_what_a_php_sites_service_worker_and_scheduler_print() {
+        let worker = r#","_SYSTEMD_UNIT":"cwh3-site-demo-worker.service""#;
+        let output = [
+            line("[NOTICE] fpm is running, pid 7", "7", ""),
+            line(
+                "[WARNING] [demo] server reached pm.max_children setting (5), consider raising it",
+                "7",
+                "",
+            ),
+            line(
+                "  2026-12-22 19:51:07 App\\Jobs\\SendWelcome ................................. RUNNING",
+                "9",
+                worker,
+            ),
+            line(
+                "  2026-12-22 19:51:07 App\\Jobs\\SendWelcome ............................. 2.06ms FAIL",
+                "9",
+                worker,
+            ),
+            line(
+                "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted",
+                "9",
+                worker,
+            ),
+        ]
+        .join("\n");
+
+        let entries = entries(&output);
+
+        let read: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.level.unwrap(), entry.source, entry.summary.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (
+                    "error",
+                    Some("worker"),
+                    "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted"
+                ),
+                ("error", Some("worker"), "App\\Jobs\\SendWelcome 2.06ms FAIL"),
+                ("info", Some("worker"), "App\\Jobs\\SendWelcome RUNNING"),
+                (
+                    "warning",
+                    None,
+                    "[demo] server reached pm.max_children setting (5), consider raising it"
+                ),
+                ("info", None, "fpm is running, pid 7"),
+            ]
+        );
     }
 
     #[test]

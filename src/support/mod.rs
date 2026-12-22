@@ -1,4 +1,5 @@
 pub mod agent_tools;
+pub mod artisan;
 pub mod aws;
 pub mod background;
 pub mod caddy;
@@ -26,6 +27,7 @@ pub mod site_email;
 pub mod site_environment;
 pub mod site_inspect;
 pub mod site_kind;
+pub mod site_log_files;
 pub mod site_logs;
 pub mod site_main_domain;
 pub mod site_query;

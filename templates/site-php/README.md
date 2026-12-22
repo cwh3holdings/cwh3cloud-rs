@@ -16,6 +16,8 @@ The app needs:
 
 Vite writes the settings whose names start with `VITE_` into the frontend while it builds, and the Site's `.env` is only on the server. Add the ones the app needs in the repo on GitHub, under Settings > Secrets and variables > Actions > Variables. Anyone who visits the Site can read them, so never put a secret there. After changing one, push a new commit: a commit that already has a Build keeps it.
 
+A Claude session in the app's repo can learn the rest, such as how the queue, the scheduler, Storage and Email work, from the `cwh3-cloud-rust-site-setup` skill, which covers both kinds of Site: ask it to install the skills from the Console's `/skills` page.
+
 ## What a Build holds
 
 `site-build.tar.gz` and its `site-build.tar.gz.sha256`. Inside, at the top level:

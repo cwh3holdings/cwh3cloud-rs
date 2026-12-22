@@ -42,7 +42,7 @@ type CommandHelp = {
 };
 
 type Props = {
-    site: { name: string };
+    site: { name: string; kind: 'rust' | 'php' };
     history: SiteCommand[];
     is_busy: boolean;
     listed: boolean;
@@ -344,6 +344,7 @@ function Available({
 }
 
 export default function Commands({ site, history, is_busy, listed, available }: Props) {
+    const isPhp = site.kind === 'php';
     const form = useForm({ command: '' });
     const box: RefObject<HTMLInputElement | null> = useRef(null);
 
@@ -406,7 +407,9 @@ export default function Commands({ site, history, is_busy, listed, available }: 
             description={
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
-                    {" · Runs one of the Site's console commands in its live Deployment, as the Site's own Linux user."}
+                    {isPhp
+                        ? " · Runs an artisan command in the Site's live Deployment, as the Site's own Linux user."
+                        : " · Runs one of the Site's console commands in its live Deployment, as the Site's own Linux user."}
                 </>
             }
         >
@@ -417,7 +420,8 @@ export default function Commands({ site, history, is_busy, listed, available }: 
                     run();
                 }}
             >
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
+                    {isPhp && <span className="shrink-0 font-mono text-sm text-zinc-500">php artisan</span>}
                     <Input
                         ref={box}
                         value={form.data.command}
@@ -452,8 +456,9 @@ export default function Commands({ site, history, is_busy, listed, available }: 
                     and press Tab to go to the next.
                 </Text>
                 <Text>
-                    A command can't ask questions here, so give it everything as arguments or options. It is stopped
-                    after 10 minutes.
+                    A command can't ask questions here, so give it everything as arguments or options.{' '}
+                    {isPhp && 'It runs with --no-interaction and may use 512 MB of memory. '}It is stopped after 10
+                    minutes.
                 </Text>
                 <Text>
                     Commands and their output are kept below, so don't type passwords or keys into them. Have the

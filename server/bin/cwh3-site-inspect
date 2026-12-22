@@ -5,18 +5,19 @@
 #   cwh3-site-inspect NAME failed-jobs [LIMIT]
 #       The newest failed queue jobs (20 if left out, at most 50), as one JSON
 #       array of {id, queue, failed_at, job, error}: job is the payload's
-#       display_name, or its job when it has none, and error the first 4,000
-#       characters of the error. Prints "missing" when the Site's database
-#       has no failed_jobs table.
+#       display_name (displayName in Laravel PHP), or its job when it has
+#       none, and error the first 4,000 characters of the error. Prints
+#       "missing" when the Site's database has no failed_jobs table.
 #   cwh3-site-inspect NAME migrations
 #       Which migrations have run on the Site's database, and which its live
 #       Deployment has, one per line:
 #         ran<TAB>BATCH<TAB>MIGRATION   from the migrations table
-#         file<TAB>MIGRATION            compiled into the live Deployment
+#         file<TAB>MIGRATION            in the live Deployment
 #       or "table=missing" in place of the ran lines when there is no
-#       migrations table. A Site's migrations are compiled into its binary,
-#       so the file lines come from the binary's own migrate:status, which
-#       only reads. No live Deployment means no file lines.
+#       migrations table. A Rust Site's migrations are compiled into its
+#       binary, so the file lines come from the binary's own migrate:status,
+#       which only reads. A PHP Site's are the files in database/migrations.
+#       No live Deployment means no file lines.
 #   cwh3-site-inspect NAME access-log BYTES
 #       The end of the Site's Caddy access log (/var/log/caddy/NAME.log, one
 #       JSON object per request), at most its last BYTES bytes (up to 4 MB),
@@ -104,13 +105,21 @@ failed-jobs)
 		echo missing
 		exit 0
 	fi
+	# Laravel PHP's own names for the same things.
+	display_name=display_name
+	error=error
+	if [[ "$SITE_KIND" == php ]]; then
+		display_name=displayName
+		error=exception
+	fi
 	# The job's name is read from the payload's text, not parsed as JSON, so
-	# one payload that isn't valid JSON can't break the list...
+	# one payload that isn't valid JSON can't break the list. JSON doubles the
+	# backslashes in a PHP class's name.
 	site_sql "SELECT coalesce(json_agg(j ORDER BY j.failed_at DESC, j.id DESC), '[]') FROM (
 		SELECT id, queue, failed_at,
-			coalesce(substring(payload FROM '\"display_name\":\"([^\"]*)\"'),
-				substring(payload FROM '\"job\":\"([^\"]*)\"')) AS job,
-			left(error, 4000) AS error
+			replace(coalesce(substring(payload FROM '\"$display_name\":\"([^\"]*)\"'),
+				substring(payload FROM '\"job\":\"([^\"]*)\"')), '\\\\', '\\') AS job,
+			left($error, 4000) AS error
 		FROM public.failed_jobs
 		ORDER BY failed_at DESC, id DESC
 		LIMIT $LIMIT
@@ -124,6 +133,12 @@ migrations)
 		echo table=missing
 	fi
 	CURRENT="$SITE_HOME/current"
+	if [[ "$SITE_KIND" == php ]]; then
+		[[ -d "$CURRENT/database/migrations" ]] || exit 0
+		runuser -u "$NAME" -- find "$CURRENT/database/migrations/" -maxdepth 1 -type f -name '*.php' \
+			-printf 'file\t%f\n' </dev/null | sed 's/\.php$//' | sort
+		exit 0
+	fi
 	[[ -x "$CURRENT/app" ]] || exit 0
 	# Every migration the binary has is listed, ran or pending, except those
 	# it marks "ran, not registered", which only the table has...

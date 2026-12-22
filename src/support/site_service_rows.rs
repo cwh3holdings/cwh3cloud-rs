@@ -48,7 +48,7 @@ pub async fn of(
     } else {
         background::queue(site).await?.map(|queue| queue.enabled)
     };
-    let scheduler_on = if site.is_console() || site.is_php() {
+    let scheduler_on = if site.is_console() {
         None
     } else {
         background::schedule(site).await?.map(|schedule| schedule.enabled)
@@ -179,22 +179,13 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
                 "Runs queued jobs, such as email, when there are some",
             )
         });
-        rows.push(if site.is_php() {
-            row(
+        rows.push(ServiceRow {
+            href: page("scheduler", set_up),
+            ..switch(
                 "Scheduler",
-                "zinc",
-                "Not yet",
-                "Not available for PHP Sites yet".to_owned(),
+                facts.scheduler_on,
+                "Runs the Site's scheduled tasks every minute",
             )
-        } else {
-            ServiceRow {
-                href: page("scheduler", set_up),
-                ..switch(
-                    "Scheduler",
-                    facts.scheduler_on,
-                    "Runs the Site's scheduled tasks every minute",
-                )
-            }
         });
     }
 

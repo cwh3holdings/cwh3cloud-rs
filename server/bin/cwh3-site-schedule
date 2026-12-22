@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Turns a Site's scheduler on or off, and reports on it, for the Console's
-# Scheduler page. The scheduler is `app schedule:run`, run at the start of
-# every minute as the Site's user by cwh3-site-NAME-schedule.timer, which runs
-# whatever the Site schedules when it is due. Nothing stays running between
-# minutes.
+# Scheduler page. The scheduler is `app schedule:run` (`php artisan schedule:run`
+# for a PHP Site), run at the start of every minute as the Site's user by
+# cwh3-site-NAME-schedule.timer, which runs whatever the Site schedules when it
+# is due. Nothing stays running between minutes.
 #
 #   cwh3-site-schedule NAME on       turns the scheduler on
 #   cwh3-site-schedule NAME off      turns it off, letting a running task finish
@@ -12,6 +12,11 @@
 #                                      state=active|inactive|failed|...
 #                                      last_run=<epoch seconds the last run started>|
 #                                      last_exit=<its exit code>|
+#   cwh3-site-schedule NAME output   prints what the runs of the last 24 hours
+#                                    printed, at most 200 lines, oldest first,
+#                                    each after its UTC time unless it starts with
+#                                    one, leaving out the minutes when nothing was
+#                                    due
 #
 # The Console lists the tasks with `cwh3-site-command NAME schedule:list`.
 # It runs this through sudo (docs/adr/0006).
@@ -22,7 +27,7 @@ set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
 require_root
-[[ $# -eq 2 ]] || die "Usage: $0 NAME on|off|status" 64
+[[ $# -eq 2 ]] || die "Usage: $0 NAME on|off|status|output" 64
 NAME="$1"
 ACTION="$2"
 check_site_name "$NAME"
@@ -30,8 +35,7 @@ load_site "$NAME"
 
 case "$ACTION" in
 on)
-	require_rust_site "the scheduler"
-	write_site_schedule_units "$NAME"
+	write_site_schedule_units "$NAME" "$SITE_KIND"
 	systemctl enable --now "$SITE_SCHEDULE_TIMER" >/dev/null 2>&1
 	echo "Turned on $NAME's scheduler. From the start of the next minute, its scheduled tasks run when they are due."
 	;;
@@ -62,7 +66,19 @@ status)
 	echo "last_run=$last_run"
 	echo "last_exit=$last_exit"
 	;;
+output)
+	# _SYSTEMD_UNIT leaves out what systemd itself logs about each run. jq drops
+	# what a program printed that isn't text.
+	journalctl --no-pager --quiet --output=json --output-fields=MESSAGE --since=-24h \
+		"_SYSTEMD_UNIT=$SITE_SCHEDULE_UNIT" |
+		jq -r 'select(.MESSAGE | type == "string") | select(.MESSAGE | test("\\S"))
+			| select(.MESSAGE | test("No scheduled (commands are ready to run|tasks are due)") | not)
+			| (.MESSAGE | sub("^\\s+"; "")) as $line
+			| if $line | test("^[0-9]{4}-[0-9]{2}-[0-9]{2} ") then $line
+				else (.__REALTIME_TIMESTAMP | tonumber / 1000000 | floor | strftime("%Y-%m-%d %H:%M:%S")) + " " + $line end' |
+		tail -n 200
+	;;
 *)
-	die "Usage: $0 NAME on|off|status" 64
+	die "Usage: $0 NAME on|off|status|output" 64
 	;;
 esac
