@@ -1,0 +1,327 @@
+# Builds this PHP Site for CWH3 Cloud on every push to the branches below, and attaches the Build to
+# a GitHub release that names the branch. The Console deploys a Site only from Builds of the Site's
+# own branch. The Shared Server never builds anything: it has PHP, but no Composer or Node.js for
+# building. Copied from the cwh3cloud-rs PHP Site template: keep the file name and the asset name.
+name: PHP template test (temporary)
+
+on:
+    push:
+        # Add every branch a Site deploys from, such as `staging`.
+        branches: [claude/php-build-workflow-p50peg]
+
+permissions:
+    contents: write
+
+concurrency:
+    group: build-${{ github.ref }}
+    cancel-in-progress: false
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    build:
+        name: Build
+        # Same Ubuntu release as the Shared Server.
+        runs-on: ubuntu-24.04
+        env:
+            RELEASE: ${{ github.workspace }}/../release
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  # Composer and npm run code from packages, so don't leave them a token.
+                  persist-credentials: false
+
+            - name: TEST ONLY - put a plain Laravel app in the repo's place
+              run: |
+                  composer create-project --no-install --no-scripts --no-interaction laravel/laravel "$RUNNER_TEMP/app"
+                  cd "$RUNNER_TEMP/app"
+                  mkdir -p packages/hello/src
+                  echo '{"name":"local/hello","version":"1.0.0","autoload":{"psr-4":{"Local\\Hello\\":"src/"}}}' > packages/hello/composer.json
+                  echo '<?php namespace Local\Hello; class Hello { const HI = "hi from a path package"; }' > packages/hello/src/Hello.php
+                  composer config repositories.hello path packages/hello
+                  composer require --no-install --no-scripts --no-interaction local/hello:1.0.0
+                  ln -s ../README.md docs-link.md && mv docs-link.md config/readme-link.md
+                  npm install --package-lock-only --no-audit --no-fund
+                  cd "$GITHUB_WORKSPACE"
+                  git rm -rfq . && git clean -fdxq
+                  cp -a "$RUNNER_TEMP/app/." .
+                  git add -A
+                  git -c user.name=test -c user.email=test@example.com commit -qm "Test app"
+                  git ls-files | head -80
+
+            - name: Unpack the committed files
+              id: source
+              run: |
+                  mkdir "$RELEASE"
+                  git archive HEAD | tar -x -C "$RELEASE"
+                  cd "$RELEASE"
+                  if [[ ! -d public ]]; then
+                      echo "::error::There is no public/ folder at the top of the repo, so there is nothing to serve."
+                      exit 1
+                  fi
+                  if [[ -e build.json ]]; then
+                      echo "::error file=build.json::The Build needs the name build.json for itself. Rename this file."
+                      exit 1
+                  fi
+                  if [[ -f composer.json ]]; then
+                      echo "composer=true" >> "$GITHUB_OUTPUT"
+                  fi
+                  if [[ -f package.json ]] && jq -e '.scripts.build // empty' package.json >/dev/null; then
+                      if [[ ! -f package-lock.json ]]; then
+                          echo "::error file=package.json::package.json has a build script but there is no package-lock.json. Commit it."
+                          exit 1
+                      fi
+                      echo "frontend=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+            # Everyone who can read the repo can download the Build, and public/ is served to anyone.
+            - name: Check for secrets and files that shouldn't be public
+              run: |
+                  cd "$RELEASE"
+                  problems=0
+                  problem() {
+                      echo "::error file=$1::$1: $2"
+                      problems=$((problems + 1))
+                  }
+
+                  while IFS= read -r file; do
+                      problem "$file" "an .env file is committed. Remove it, and change any secrets it held."
+                  done < <(find . -type f \( -name .env -o -name '.env.*' \) ! -name '*.example' ! -name '*.sample' \
+                      ! -name '*.dist' ! -name '*.template' ! -name '*.testing' -printf '%P\n')
+
+                  while IFS= read -r file; do
+                      problem "$file" "looks like a private key file. Keep keys out of the repo."
+                  done < <(find . -type f \( -name id_rsa -o -name id_dsa -o -name id_ecdsa -o -name id_ed25519 \
+                      -o -name '*.p12' -o -name '*.pfx' -o -name '*.ppk' -o -name '*.jks' -o -name '*.keystore' \) \
+                      -printf '%P\n')
+
+                  # Test folders hold fake keys, so they are skipped.
+                  committed() {
+                      grep -rlIE --exclude-dir={tests,Tests,__tests__,node_modules,vendor} -e "$1" . | sed 's#^\./##' || true
+                  }
+                  pem='-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----'
+                  while IFS= read -r file; do
+                      problem "$file" "contains a private key. Remove it, and replace the key."
+                  done < <(committed "^[[:space:]]*${pem}[[:space:]]*\$|${pem}\\\\n[A-Za-z0-9+/]")
+                  while IFS= read -r file; do
+                      problem "$file" "contains what looks like a live AWS, GitHub, Stripe or Slack credential. Revoke it, and put the new one in the Site's .env."
+                  done < <(committed '\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{50,}|\b[rs]k_live_[A-Za-z0-9]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}')
+
+                  while IFS= read -r file; do
+                      problem "$file" "hidden files in public/ are served to anyone. Move it out of public/."
+                  done < <(find public -mindepth 1 -name '.*' ! -name .gitignore ! -name .gitkeep \
+                      ! -path public/.htaccess ! -path public/.well-known ! -path 'public/.well-known/*' -prune -print)
+                  while IFS= read -r file; do
+                      problem "$file" "anyone can download dumps, backups and logs in public/. Move it out of public/."
+                  done < <(find public -type f -regextype posix-extended \
+                      -iregex '.*(\.(sql|sql\.gz|sql\.zip|dump|sqlite3?|db|bak|backup|old|orig|swp|log)|~)')
+                  while IFS= read -r file; do
+                      problem "$file" "calls phpinfo(), which shows the server's settings to anyone. Remove it."
+                  done < <(grep -rlIE --include='*.php' '\bphpinfo[[:space:]]*\(' public || true)
+                  while IFS= read -r file; do
+                      echo "::warning file=$file::$file: anyone can download archives in public/. Fine if it's meant as a download."
+                  done < <(find public -type f -regextype posix-extended -iregex '.*\.(zip|tar|tar\.gz|tgz|7z|rar)')
+
+                  if ((problems > 0)); then
+                      exit 1
+                  fi
+
+            # The PHP version and extensions the Shared Server has, and no others, so a package that
+            # needs something else fails here and not on the server.
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.5'
+                  extensions: >-
+                      none, bcmath, ctype, curl, dom, exif, fileinfo, filter, gd, iconv, intl, mbstring, opcache,
+                      openssl, pdo, pdo_pgsql, pgsql, phar, posix, readline, simplexml, sockets, sodium, tokenizer,
+                      xml, xmlreader, xmlwriter, xsl, zip
+                  tools: composer:v2
+                  coverage: none
+
+            # To accept an advisory that has no fix yet, list its ID under config.audit.ignore in composer.json.
+            - name: Audit PHP packages
+              if: steps.source.outputs.composer
+              run: |
+                  cd "$RELEASE"
+                  if [[ ! -f composer.lock ]]; then
+                      echo "::warning file=composer.json::There is no composer.lock, so the PHP packages weren't checked for security holes. Commit it."
+                      exit 0
+                  fi
+                  audit=$(composer audit --locked --no-dev --abandoned=report --ignore-unreachable --format=json --no-interaction) || true
+                  if ! jq -e 'type == "object"' <<<"$audit" >/dev/null; then
+                      echo "::warning::composer audit didn't run, so the PHP packages weren't checked for security holes."
+                      exit 0
+                  fi
+                  # Low and medium advisories only warn. High, critical and unrated ones stop the Build.
+                  jq -r '
+                      ((.advisories // {}) | to_entries[] | .key as $package | .value[]
+                          | (if .severity == "low" or .severity == "medium" then "warning" else "error" end)
+                              + "::PHP package \($package): \(.title // "advisory" | gsub("[\r\n]+"; " "))"
+                              + " (\(.severity // "unrated") severity, \(.cve // .advisoryId // "no ID")) \(.link // "")"),
+                      ((.abandoned // {}) | to_entries[]
+                          | "warning::PHP package \(.key) is abandoned and gets no more security fixes."),
+                      ((.["unreachable-repositories"] // [])[]
+                          | "warning::Could not check \(.) for security advisories.")
+                  ' <<<"$audit" | sed 's/^/::/' | tee "$RUNNER_TEMP/advisories"
+                  if grep -q '^::error::' "$RUNNER_TEMP/advisories"; then
+                      exit 1
+                  fi
+
+            # Composer's scripts and some Vite plugins start the app, which has no .env or database here.
+            # These settings only exist while building: none of them end up in the Build.
+            - name: Set up the app for building
+              run: |
+                  {
+                      echo "APP_ENV=production"
+                      echo "APP_KEY=base64:$(openssl rand -base64 32)"
+                      echo "CACHE_STORE=array"
+                      echo "SESSION_DRIVER=array"
+                      echo "LOG_CHANNEL=stderr"
+                  } >> "$GITHUB_ENV"
+                  mkdir -p "$RELEASE"/bootstrap/cache "$RELEASE"/storage/{app/public,logs} \
+                      "$RELEASE"/storage/framework/{cache/data,sessions,views}
+
+            - name: Install PHP packages
+              if: steps.source.outputs.composer
+              env:
+                  # Copies packages kept in the repo itself into vendor/ instead of linking to them.
+                  COMPOSER_MIRROR_PATH_REPOS: 1
+              run: |
+                  cd "$RELEASE"
+                  composer install --no-dev --no-interaction --no-progress --prefer-dist --optimize-autoloader
+
+            - uses: actions/setup-node@v7
+              if: steps.source.outputs.frontend
+              with:
+                  node-version: 26
+                  cache: npm
+
+            - name: Build frontend
+              if: steps.source.outputs.frontend
+              env:
+                  # Vite writes VITE_ settings into the assets, and the Site's .env isn't here. Add the ones
+                  # the app needs in the repo's Settings > Secrets and variables > Actions > Variables.
+                  VARIABLES: ${{ toJSON(vars) }}
+              run: |
+                  cd "$RELEASE"
+                  set -a
+                  # shellcheck source=/dev/null
+                  . <(jq -r 'to_entries[] | select(.key | test("^VITE_[A-Z0-9_]+$")) | "\(.key)=\(.value | @sh)"' <<<"$VARIABLES")
+                  set +a
+                  npm ci --no-audit --no-fund
+                  npm run build
+                  # npm packages only build the assets and none run on the server, so holes in them only warn.
+                  if ! audit=$(npm audit --audit-level=high 2>&1); then
+                      echo "::warning::npm audit found high or critical advisories in the build tools, or couldn't run."
+                      tail -n 20 <<<"$audit"
+                  fi
+
+            - name: Package the Build
+              run: |
+                  cd "$RELEASE"
+                  # The server links the Site's own storage/ and .env into each Release and caches the config
+                  # there, so nothing from this machine may come along.
+                  rm -rf storage node_modules .env
+                  if [[ -L public/storage ]]; then
+                      rm public/storage
+                  fi
+                  find bootstrap/cache -name '*.php' ! -name packages.php ! -name services.php -delete
+
+                  # The Shared Server refuses links, so put a copy of what each one points to in its place.
+                  root=$(pwd -P)
+                  mapfile -d '' -t links < <(find . -type l -printf '%P\0')
+                  for link in "${links[@]}"; do
+                      target=$(realpath -e "$link") || target=""
+                      if [[ "$target" != "$root"/* || "$root/$link" == "$target"/* ]]; then
+                          echo "::error::$link links to something that isn't in the Build. Refusing to publish it."
+                          exit 1
+                      fi
+                      rm "$link"
+                      cp -RL "$target" "$link"
+                  done
+
+                  jq -n --arg commit "$GITHUB_SHA" --arg built_at "$(date -u +%FT%TZ)" \
+                      '{commit: $commit, built_at: $built_at, kind: "php"}' > build.json
+                  cd "$GITHUB_WORKSPACE"
+                  tar -czf site-build.tar.gz --hard-dereference -C "$RELEASE" .
+                  sha256sum site-build.tar.gz > site-build.tar.gz.sha256
+
+            - name: Publish the Build as a release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  tag="build-${GITHUB_SHA::12}"
+                  # The Console deploys a Site only from Builds whose notes name the Site's branch.
+                  line="branch=$GITHUB_REF_NAME"
+                  if notes=$(gh release view "$tag" --json body --jq .body 2>/dev/null); then
+                      # The same commit was already built from another branch: add this one.
+                      if ! grep -qxF "$line" <<<"$notes"; then
+                          gh release edit "$tag" --notes "$notes"$'\n'"$line"
+                      fi
+                  else
+                      gh release create "$tag" site-build.tar.gz site-build.tar.gz.sha256 \
+                          --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::12}" \
+                          --notes "Built from $GITHUB_SHA on $GITHUB_REF_NAME."$'\n\n'"$line" --prerelease
+                  fi
+
+    deploy:
+        name: Run the Build like a Deployment
+        needs: build
+        runs-on: ubuntu-24.04
+        services:
+            postgres:
+                image: postgres:16
+                env:
+                    POSTGRES_PASSWORD: password
+                    POSTGRES_DB: demo
+                ports: ['5432:5432']
+                options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        steps:
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.5'
+                  extensions: none, bcmath, ctype, curl, dom, exif, fileinfo, filter, gd, iconv, intl, mbstring, opcache, openssl, pdo, pdo_pgsql, pgsql, phar, posix, readline, simplexml, sockets, sodium, tokenizer, xml, xmlreader, xmlwriter, xsl, zip
+                  tools: none
+            - name: Deploy it
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  php -m | tr '\n' ' '
+                  gh release download "build-${GITHUB_SHA::12}" -R "$GITHUB_REPOSITORY"
+                  gh release view "build-${GITHUB_SHA::12}" -R "$GITHUB_REPOSITORY"
+                  sha256sum --check site-build.tar.gz.sha256
+                  if tar -tvzf site-build.tar.gz | grep -vE '^[-d]'; then echo "links"; exit 1; fi
+                  mkdir -p site/shared site/releases/r1
+                  tar -xzf site-build.tar.gz -C site/releases/r1 --no-same-owner --no-same-permissions
+                  cd site/releases/r1
+                  cat build.json; ls -A . vendor/local/hello config bootstrap/cache public
+                  test ! -e storage && test ! -e .env && test ! -e node_modules && test ! -e vendor/phpunit
+                  mkdir -p ../../shared/storage/{app/public,framework/{cache/data,sessions,views},logs}
+                  ln -s ../../shared/storage storage
+                  ln -s ../../shared/.env .env
+                  cat > ../../shared/.env <<ENV
+                  APP_ENV=production
+                  APP_DEBUG=false
+                  APP_KEY=base64:$(openssl rand -base64 32)
+                  APP_URL=http://127.0.0.1:8000
+                  DB_CONNECTION=pgsql
+                  DB_HOST=127.0.0.1
+                  DB_DATABASE=demo
+                  DB_USERNAME=postgres
+                  DB_PASSWORD=password
+                  CACHE_STORE=database
+                  SESSION_DRIVER=database
+                  QUEUE_CONNECTION=database
+                  ENV
+                  php artisan migrate --force --no-interaction
+                  php artisan optimize --no-interaction
+                  php artisan storage:link --no-interaction
+                  php artisan about
+                  php -r 'require "vendor/autoload.php"; echo Local\Hello\Hello::HI, PHP_EOL;'
+                  (cd public && php -S 127.0.0.1:8000 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php >/tmp/serve.log 2>&1 &)
+                  sleep 2
+                  curl -fsS -o /dev/null -w 'up %{http_code}\n' http://127.0.0.1:8000/up
+                  curl -fsS -o page.html -w 'home %{http_code}\n' http://127.0.0.1:8000/
+                  grep -o 'build/assets/[^"]*' page.html | sort -u | while read -r a; do curl -fsS -o /dev/null -w "$a %{http_code} %{size_download}\n" "http://127.0.0.1:8000/$a"; done
