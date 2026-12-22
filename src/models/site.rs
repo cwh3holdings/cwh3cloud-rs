@@ -2,6 +2,18 @@ use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
+/// What a Site runs. It is chosen when the Site is created and never changes. The Shared Server's
+/// scripts keep it too, as `SITE_KIND` (`server/lib/cwh3-site.sh`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteKind {
+    /// A Laravel Rust app: one binary.
+    #[default]
+    Rust,
+    /// A Laravel PHP app, in a PHP-FPM service of its own.
+    Php,
+}
+
 /// Where setting a Site up stands: DNS, `cwh3-site-create`, then its first Deployment.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
 #[serde(rename_all = "snake_case")]
@@ -12,11 +24,13 @@ pub enum SetupStatus {
     Failed,
 }
 
-/// A Laravel Rust app hosted on the Shared Server, with its own user, database and port.
+/// A Laravel app hosted on the Shared Server, with its own user, database and port.
 #[model(route_key = "name")]
 pub struct Site {
     pub id: u64,
     pub name: String,
+    #[default]
+    pub kind: SiteKind,
     /// The GitHub repository it builds from, as `owner/name`.
     pub repository: String,
     #[default]
@@ -163,6 +177,16 @@ impl Site {
             ]))
             .exists()
             .await
+    }
+
+    pub fn is_php(&self) -> bool {
+        self.kind == SiteKind::Php
+    }
+
+    /// Whether the Console can deploy the Site. PHP Sites can be created, but
+    /// `cwh3-site-deploy` only takes a Rust Site's Builds so far.
+    pub fn can_be_deployed(&self) -> bool {
+        !self.is_php()
     }
 
     /// Whether this is the Console itself, which bootstrap.sh installs and its own scripts deploy.

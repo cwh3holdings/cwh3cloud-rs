@@ -30,6 +30,7 @@ load_site "$NAME"
 
 case "$ACTION" in
 on)
+	require_rust_site "the scheduler"
 	write_site_background_units "$NAME"
 	systemctl enable --now "$SITE_SCHEDULE_TIMER" >/dev/null 2>&1
 	echo "Turned on $NAME's scheduler. From the start of the next minute, its scheduled tasks run when they are due."

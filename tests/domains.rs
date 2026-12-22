@@ -121,6 +121,7 @@ async fn a_new_site_cannot_take_another_sites_extra_domain(app: Application) -> 
         .from("/sites/create")
         .form([
             ("name", "demo"),
+            ("kind", "rust"),
             ("repository", "example/demo"),
             ("branch", "main"),
             ("domain", "demo.example.com"),

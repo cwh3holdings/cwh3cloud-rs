@@ -11,6 +11,7 @@ require_root
 [[ $# -eq 2 ]] || die "Usage: $0 NAME RELEASE" 64
 check_site_name "$1"
 load_site "$1"
+require_rust_site "reverting"
 RELEASE="$2"
 [[ "$RELEASE" =~ ^[0-9]{14}-[0-9a-z]{1,12}$ ]] || die "Not a Release: $RELEASE" 65
 [[ -x "$SITE_HOME/releases/$RELEASE/app" ]] || die "'$SITE_NAME' has no Release $RELEASE." 65

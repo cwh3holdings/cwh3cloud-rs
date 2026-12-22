@@ -78,7 +78,11 @@ impl SetUpSite {
             }
         }
 
-        let result = process::run(["sudo", "-n", "/opt/cwh3/bin/cwh3-site-create", &site.name, &site.domain]).await?;
+        let mut command = vec!["sudo", "-n", "/opt/cwh3/bin/cwh3-site-create", &site.name, &site.domain];
+        if site.is_php() {
+            command.push("php");
+        }
+        let result = process::run(command).await?;
         let output = format!("{}{}", result.output(), result.error_output());
         let port = result.successful().then(|| parse_port(&output)).flatten();
         let Some(port) = port else {
@@ -140,6 +144,15 @@ impl SetUpSite {
                 &mut site,
                 SetupStatus::Succeeded,
                 &format!("Done. The Site is already running {release}, so it wasn't deployed again."),
+            )
+            .await;
+        }
+
+        if !site.can_be_deployed() {
+            return finish(
+                &mut site,
+                SetupStatus::Succeeded,
+                "Done. The Site shows a placeholder page. The Console can't deploy PHP Sites yet.",
             )
             .await;
         }

@@ -10,6 +10,14 @@ SITE_PORT_MIN=8101
 SITE_PORT_MAX=8999
 RELEASES_KEPT=5
 
+# The one PHP version every PHP Site runs (docs/adr/0009). bootstrap.sh installs
+# it; keep this in step with PHP_VERSION there.
+PHP_VERSION=8.5
+PHP_FPM_CONF_DIR=/etc/cwh3/php-fpm
+# What a PHP Site serves until its first Deployment. It sorts before every real
+# Release, so it is the first one cleaned up.
+PLACEHOLDER_RELEASE=000000-placeholder
+
 # The Console is a Site too, but bootstrap.sh installs it, so it has its own
 # user, service and port. Keep these in step with bootstrap.sh.
 CONSOLE_USER=console
@@ -52,6 +60,9 @@ load_site() {
 	SITE_HOME="/home/$1"
 	SITE_PORT=$(sed -n 's/^SITE_PORT=\([0-9]*\)$/\1/p' "$conf")
 	SITE_DOMAIN=$(sed -n 's/^SITE_DOMAIN=\(.*\)$/\1/p' "$conf")
+	# rust or php. Sites made before PHP Sites existed have no SITE_KIND.
+	SITE_KIND=$(sed -n 's/^SITE_KIND=\(rust\|php\)$/\1/p' "$conf")
+	SITE_KIND="${SITE_KIND:-rust}"
 	SITE_UNIT="cwh3-site-$1.service"
 	SITE_WORKER_UNIT="cwh3-site-$1-worker.service"
 	SITE_SCHEDULE_UNIT="cwh3-site-$1-schedule.service"
@@ -59,12 +70,17 @@ load_site() {
 	[[ -n "$SITE_PORT" && -n "$SITE_DOMAIN" ]] || die "$conf is incomplete." 1
 }
 
-# write_site_conf NAME PORT DOMAIN
+# Stops a script that only works on Rust Sites so far. WHAT names what it does.
+require_rust_site() {
+	[[ "$SITE_KIND" == rust ]] || die "'$SITE_NAME' is a PHP Site, and $1 isn't available for PHP Sites yet." 65
+}
+
+# write_site_conf NAME PORT DOMAIN KIND
 # Writes /etc/cwh3/sites/NAME.conf, which load_site reads, in one rename.
 write_site_conf() {
 	local conf="$SITES_CONF_DIR/$1.conf"
 	install -d -m 755 "$SITES_CONF_DIR"
-	printf 'SITE_PORT=%s\nSITE_DOMAIN=%s\n' "$2" "$3" >"$conf.new"
+	printf 'SITE_PORT=%s\nSITE_DOMAIN=%s\nSITE_KIND=%s\n' "$2" "$3" "$4" >"$conf.new"
 	mv "$conf.new" "$conf"
 }
 
@@ -185,21 +201,63 @@ ensure_on_demand_ask() {
 	rm -f "$CADDYFILE.before-on-demand"
 }
 
-# write_site_caddy NAME PORT SERVED REDIRECTED
+# php_site_caddy_body NAME
+# How Caddy serves a PHP Site: files in public/ itself, everything else through
+# the Site's own PHP-FPM socket. Bots probe for /.env, /.git/config and the
+# like, so hidden files are never served; /.well-known/ stays reachable (app
+# links use it).
+php_site_caddy_body() {
+	cat <<CADDY
+	root * /home/$1/current/public
+	@hidden {
+		path */.*
+		not path /.well-known/*
+	}
+	respond @hidden 404
+	encode zstd gzip
+	php_fastcgi unix/$(php_site_socket "$1")
+	file_server
+CADDY
+}
+
+# write_site_caddy NAME PORT SERVED REDIRECTED KIND
 # Writes the Site's Caddy file: SERVED (space-separated, the main Domain
-# first) proxy to the Site, and REDIRECTED (maybe empty) redirect to the main
-# Domain, keeping the path. Caddy shows a short note until the Site runs, and
-# logs each request to /var/log/caddy/NAME.log (JSON, one per line), which
-# cwh3-site-inspect reads for the Console's MCP server. Each Domain gets its
-# certificate on demand, at the first HTTPS visit the Console allows (see
-# on_demand_tls_block), rather than when Caddy reloads.
+# first) go to the Site, and REDIRECTED (maybe empty) redirect to the main
+# Domain, keeping the path. Caddy shows a short note while the Site isn't
+# running, and logs each request to /var/log/caddy/NAME.log (JSON, one per
+# line), which cwh3-site-inspect reads for the Console's MCP server. Each
+# Domain gets its certificate on demand, at the first HTTPS visit the Console
+# allows (see on_demand_tls_block), rather than when Caddy reloads.
+#
+# A Rust Site answers HTTP on its port itself. PHP-FPM doesn't speak HTTP, so
+# for a PHP Site Caddy also answers on 127.0.0.1:PORT, which the Console and
+# wait_until_up ask for /up like any other Site's.
 write_site_caddy() {
-	local name="$1" port="$2" served="$3" redirected="$4" main
+	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main redirect_status=permanent
 	main="${served%% *}"
 	ensure_on_demand_ask
 	install -d -m 755 "$CADDY_SITES_DIR"
 	{
-		cat <<CADDY
+		if [[ "$kind" == php ]]; then
+			# As the PHP Console does: a redirected POST stays a POST, and the
+			# app's own headers are left alone.
+			redirect_status=308
+			cat <<CADDY
+${served// /, } {
+	tls {
+		on_demand
+	}
+$(php_site_caddy_body "$name")
+	log {
+		output file /var/log/caddy/$name.log
+	}
+	handle_errors 502 503 {
+		respond "$name isn't running. Check it in the Console." 503
+	}
+}
+CADDY
+		else
+			cat <<CADDY
 ${served// /, } {
 	tls {
 		on_demand
@@ -219,6 +277,7 @@ ${served// /, } {
 	}
 }
 CADDY
+		fi
 		if [[ -n "$redirected" ]]; then
 			cat <<CADDY
 
@@ -226,7 +285,16 @@ ${redirected// /, } {
 	tls {
 		on_demand
 	}
-	redir https://$main{uri} permanent
+	redir https://$main{uri} $redirect_status
+}
+CADDY
+		fi
+		if [[ "$kind" == php ]]; then
+			cat <<CADDY
+
+http://127.0.0.1:$port {
+	bind 127.0.0.1
+$(php_site_caddy_body "$name")
 }
 CADDY
 		fi
@@ -259,6 +327,70 @@ ProtectHome=tmpfs
 BindReadOnlyPaths=$home
 BindPaths=$home/shared/storage
 UNIT
+}
+
+# The PHP-FPM socket Caddy sends a PHP Site's requests to.
+php_site_socket() {
+	echo "/run/cwh3-site-$1/php.sock"
+}
+
+# write_php_site_service NAME
+# Writes a PHP Site's own PHP-FPM service, cwh3-site-NAME.service, and its
+# PHP-FPM config. It has a service to itself, rather than a pool in one shared
+# PHP-FPM, so systemd can cap its memory like a Rust Site's (docs/adr/0009).
+# PHP processes start when requests arrive and stop 10 seconds after the last.
+#
+# PHP-FPM runs as the Site's user from the start, so it can't give its socket to
+# Caddy. The socket's folder lets in only the Site and Caddy instead. It isn't a
+# RuntimeDirectory, because systemd gives those back to the Site's own group.
+#
+# PHP never re-checks its cached code (opcache.validate_timestamps=0, set by
+# bootstrap.sh), so a new Release needs `systemctl reload` of this service,
+# which lets requests that are running finish.
+write_php_site_service() {
+	local name="$1" home="/home/$1" socket
+	socket=$(php_site_socket "$name")
+	install -d -m 755 "$PHP_FPM_CONF_DIR"
+	cat >"$PHP_FPM_CONF_DIR/$name.conf" <<CONF
+; Written by cwh3-site-create.
+[global]
+error_log = syslog
+syslog.ident = cwh3-site-$name
+daemonize = no
+process_control_timeout = 10s
+
+[$name]
+listen = $socket
+listen.mode = 0666
+pm = ondemand
+pm.max_children = 5
+pm.process_idle_timeout = 10s
+pm.max_requests = 500
+php_admin_value[error_log] = $home/shared/storage/logs/php-fpm.log
+CONF
+	cat >"/etc/systemd/system/cwh3-site-$name.service" <<UNIT
+[Unit]
+Description=CWH3 Site $name (PHP $PHP_VERSION)
+After=network.target postgresql.service
+ConditionPathExists=$home/current/public/index.php
+
+[Service]
+Type=notify
+$(site_unit_sandbox "$name")
+ExecStartPre=+/usr/bin/install -d -o $name -g caddy -m 0750 ${socket%/*}
+ReadWritePaths=-${socket%/*}
+ExecStart=/usr/sbin/php-fpm$PHP_VERSION --nodaemonize --fpm-config $PHP_FPM_CONF_DIR/$name.conf
+ExecReload=/bin/kill -USR2 \$MAINPID
+Restart=on-failure
+RestartSec=2
+MemoryMax=192M
+# A request that runs into the limit loses its own PHP process, not the whole Site.
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	systemctl daemon-reload
 }
 
 # write_site_background_units NAME

@@ -1,4 +1,4 @@
-use app::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, SetupStatus, Site, User};
+use app::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, SetupStatus, Site, SiteKind, User};
 use laravel::http::client;
 use laravel::model::create;
 use laravel::process;
@@ -7,8 +7,9 @@ use serde_json::json;
 
 const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
-const FORM: [(&str, &str); 4] = [
+const FORM: [(&str, &str); 5] = [
     ("name", "demo"),
+    ("kind", "rust"),
     ("repository", "example/demo"),
     ("branch", "main"),
     ("domain", "Demo.Example.com"),
@@ -30,6 +31,7 @@ async fn creating_a_site_runs_the_server_script_and_saves_it(app: Application) -
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-create demo demo.example.com");
     let site = Site::query().filter(Site::name.eq("demo")).first_or_fail().await?;
     assert_eq!(site.port, 8102);
+    assert_eq!(site.kind, SiteKind::Rust);
     assert_eq!(site.domain, "demo.example.com");
     assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
     assert!(
@@ -45,6 +47,81 @@ async fn creating_a_site_runs_the_server_script_and_saves_it(app: Application) -
         .component("sites/Show")
         .equals("site.repository", "example/demo")
         .equals("database", serde_json::Value::Null);
+
+    Ok(())
+}
+
+const PHP_FORM: [(&str, &str); 5] = [
+    ("name", "shop"),
+    ("kind", "php"),
+    ("repository", "example/shop"),
+    ("branch", "main"),
+    ("domain", "shop.example.com"),
+];
+
+#[laravel::test]
+async fn a_php_site_is_set_up_with_its_placeholder_and_not_deployed(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake().with("api.github.com/repos/example/shop", 200);
+    let processes = process::fake()
+        .with(
+            "systemctl show cwh3-site-shop.service *",
+            "Id=cwh3-site-shop.service\nActiveState=active\nSubState=running\nUnitFileState=enabled\nResult=success\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8103\n");
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(PHP_FORM)
+        .await
+        .assert_redirect_to("/sites/shop");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-create shop shop.example.com php");
+    let site = Site::query().filter(Site::name.eq("shop")).first_or_fail().await?;
+    assert_eq!(site.kind, SiteKind::Php);
+    assert_eq!(site.port, 8103);
+    assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
+    assert!(site.setup_output.contains("shows a placeholder page"));
+
+    // Neither the Deploy button nor its own setup deploys it until the Console can.
+    app.post("/sites/shop/deployments")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/sites/shop");
+    assert_eq!(Deployment::query().count().await?, 0);
+
+    app.get("/sites/shop")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("site.kind", "php")
+        .equals("can_be_deployed", false)
+        .equals("service_rows.1.label", "PHP (its own service)")
+        .equals("service_rows.1.state", "Running")
+        .equals("service_rows.3.state", "Not yet");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_a_site_runs_has_to_be_chosen(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let _http = client::fake();
+    let processes = process::fake();
+
+    for kind in [None, Some(("kind", "node"))] {
+        let fields = FORM.into_iter().filter(|(name, _)| *name != "kind").chain(kind);
+        app.post("/sites")
+            .acting_as(&user)
+            .from("/sites/create")
+            .form(fields.collect::<Vec<_>>())
+            .await
+            .assert_redirect_back_with_errors(&["kind"]);
+    }
+
+    processes.assert_nothing_ran();
 
     Ok(())
 }
@@ -130,6 +207,7 @@ async fn reserved_and_badly_formed_names_are_rejected(app: Application) -> larav
             .from("/sites/create")
             .form([
                 ("name", name),
+                ("kind", "rust"),
                 ("repository", "example/demo"),
                 ("branch", "main"),
                 ("domain", "demo.example.com"),
@@ -318,7 +396,7 @@ async fn a_site_made_on_the_server_by_hand_can_be_connected(app: Application) ->
     let processes = process::fake()
         .with(
             "sudo -n /opt/cwh3/bin/cwh3-site-inspect demo site",
-            "port=8104\ndomain=demo.example.com\nserve=www.demo.example.com\nredirect=old.example.com\nrelease=20261217T010000Z-abc\n",
+            "port=8104\nkind=rust\ndomain=demo.example.com\nserve=www.demo.example.com\nredirect=old.example.com\nrelease=20261217T010000Z-abc\n",
         )
         .with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8104\n")
         .with("sudo *", "");

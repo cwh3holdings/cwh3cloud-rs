@@ -26,9 +26,10 @@ require_root
 
 # site_caddy_blocks FILE
 # Prints the site addresses of each top-level block in FILE, one block per
-# line, separated by single spaces.
+# line, separated by single spaces. Leaves out a PHP Site's local block
+# (http://127.0.0.1:PORT), which has no Domain.
 site_caddy_blocks() {
-	grep -E '^[^[:space:]#].*\{[[:space:]]*$' "$1" | sed 's/{[[:space:]]*$//; s/,/ /g' |
+	grep -E '^[^[:space:]#].*\{[[:space:]]*$' "$1" | { grep -v '^http://127\.0\.0\.1:' || true; } | sed 's/{[[:space:]]*$//; s/,/ /g' |
 		tr -s ' \t' ' ' | sed 's/^ //; s/ $//'
 }
 
@@ -81,7 +82,7 @@ for conf in "$SITES_CONF_DIR"/*.conf; do
 	fi
 
 	cp -p "$file" "$backups/$name.caddy"
-	write_site_caddy "$name" "$SITE_PORT" "$served" "$redirected"
+	write_site_caddy "$name" "$SITE_PORT" "$served" "$redirected" "$SITE_KIND"
 	if cmp -s "$file" "$backups/$name.caddy"; then
 		rm -f "$backups/$name.caddy"
 	else

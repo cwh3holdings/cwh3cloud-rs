@@ -292,6 +292,7 @@ async fn list_sites() -> laravel::Result<Vec<Value>> {
             .await?;
         rows.push(json!({
             "name": site.name,
+            "kind": site.kind,
             "main_domain": site.domain,
             "repository": site.repository,
             "branch": site.branch,
@@ -334,6 +335,7 @@ async fn get_site(site: &Site) -> laravel::Result<Value> {
 
     Ok(json!({
         "name": site.name,
+        "kind": site.kind,
         "domains": site.all_domains().collect::<Vec<_>>(),
         "main_domain": site.domain,
         "aliases": site.aliases.0,

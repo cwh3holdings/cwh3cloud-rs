@@ -1,6 +1,6 @@
 # Shared Server setup
 
-`bootstrap.sh` turns a fresh Ubuntu 24.04 server into the Shared Server and installs the Console. It installs every pending update, then Postgres 16, Caddy (from Caddy's own repo, with automatic HTTPS), 2 GB of swap and the `ufw` firewall. It hardens the server: SSH takes keys only and refuses root, the kernel's network settings are tightened, and security updates install daily, with an automatic reboot at 10:00 UTC (2 or 3 AM Pacific) when a kernel update needs one. If PHP is already installed, it is upgraded, since an old PHP is a security hole; nothing on the server uses it. Then it downloads the newest Console Build from this repo's GitHub releases, checks its SHA-256, and runs it as the `console` user under systemd. Nothing is compiled on the server ([ADR-0007](../docs/adr/0007-sites-are-built-in-github-actions.md)).
+`bootstrap.sh` turns a fresh Ubuntu 24.04 server into the Shared Server and installs the Console. It installs every pending update, then Postgres 16, Caddy (from Caddy's own repo, with automatic HTTPS), PHP 8.5 (for PHP Sites, from Ondřej Surý's packages.sury.org repo), 2 GB of swap and the `ufw` firewall. It hardens the server: SSH takes keys only and refuses root, the kernel's network settings are tightened, and security updates install daily, with an automatic reboot at 10:00 UTC (2 or 3 AM Pacific) when a kernel update needs one. It stops if PHP is older than `PHP_MIN_PATCH` in the script (now 8.5.14, which fixes the critical holes of December 2026); raise that number whenever PHP ships a security release. Then it downloads the newest Console Build from this repo's GitHub releases, checks its SHA-256, and runs it as the `console` user under systemd. Nothing is compiled on the server ([ADR-0007](../docs/adr/0007-sites-are-built-in-github-actions.md)).
 
 The script is safe to run again. Each run installs the newest Console Build, runs its migrations and restarts the Console, but you don't need to download it again: bootstrap installs `cwh3-update`, which fetches the newest script and runs it with the domain and email you gave the first time (kept in `/etc/cwh3/console.conf`). To update the server and the Console, run:
 
@@ -113,10 +113,15 @@ A Site's Domains get their HTTPS certificates on demand, at the first visit, and
 
 Each Site's Caddy file is written from one template (`write_site_caddy` in `lib/cwh3-site.sh`). Whenever the Console deploys a new Build of itself, and on every run of `bootstrap.sh` (so `sudo cwh3-update` and the Updates page too), `cwh3-site-caddy-refresh` rewrites every Site's Caddy file from that template, keeping its Domains, so a Site created before a change to the template (such as logging its requests) gets the change without anyone touching it. Caddy checks the whole config first; if it rejects it, every file is put back and Caddy keeps running as it was. A file the Console didn't write is left alone, and the script names it.
 
-Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and its own Caddy file. You can run the scripts by hand as root:
+Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and its own Caddy file.
+
+A PHP Site's service is its own PHP-FPM (`/etc/cwh3/php-fpm/<name>.conf`), run as the Site's user with a 192 MB memory limit. Its PHP processes start when requests arrive and stop 10 seconds after the last one. Caddy serves the files in `current/public` itself and sends everything else to the socket `/run/cwh3-site-<name>/php.sock`, whose folder only the Site and Caddy can enter. PHP doesn't speak HTTP, so on the Site's port it is Caddy that answers, on `127.0.0.1` only. Until its first Deployment, `current` is a placeholder Release that says nothing has been deployed yet. The PHP settings for every PHP Site are in `/etc/php/8.5/fpm/conf.d/90-cwh3.ini`, and the package's own shared `php8.5-fpm` service is masked, since no Site uses it. PHP's updates install with the other automatic ones, and apt then runs `cwh3-php-restart`, which restarts each PHP Site that still runs the old PHP.
+
+You can run the scripts by hand as root:
 
 ```
 sudo /opt/cwh3/bin/cwh3-site-create demo demo.example.com
+sudo /opt/cwh3/bin/cwh3-site-create shop shop.example.com php
 sudo /opt/cwh3/bin/cwh3-site-deploy demo < build.tar.gz
 sudo /opt/cwh3/bin/cwh3-site-revert demo <release>
 sudo /opt/cwh3/bin/cwh3-site-command demo migrate:status
@@ -130,6 +135,7 @@ sudo /opt/cwh3/bin/cwh3-site-logs demo 50
 sudo /opt/cwh3/bin/cwh3-site-queue demo status
 sudo /opt/cwh3/bin/cwh3-site-schedule demo on
 sudo /opt/cwh3/bin/cwh3-site-caddy-refresh
+sudo /opt/cwh3/bin/cwh3-php-restart
 ```
 
 ## Trying the script in a container
