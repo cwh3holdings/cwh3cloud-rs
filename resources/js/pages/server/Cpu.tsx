@@ -1,7 +1,8 @@
 import { Link, router } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { type ReactNode, useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { ServerUpdateFix } from '@/components/server-update';
 import { Heading, panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -135,12 +136,20 @@ function Stat({ label, value, hint }: { label: string; value: string; hint: stri
 }
 
 /** Why the server isn't recording, as systemd and the history file tell it. */
-function notRecordingReason({ state, exit_code }: Recording): string {
+function notRecordingReason({ state, exit_code }: Recording): ReactNode {
     switch (state) {
         case 'not_installed':
-            return "The server doesn't have the every-minute CPU timer yet. Run sudo cwh3-update on the Shared Server.";
+            return (
+                <>
+                    The server doesn't have the every-minute CPU timer yet. <ServerUpdateFix />
+                </>
+            );
         case 'stopped':
-            return "The every-minute CPU timer isn't running. Run sudo cwh3-update on the Shared Server.";
+            return (
+                <>
+                    The every-minute CPU timer isn't running. <ServerUpdateFix />
+                </>
+            );
         case 'failing':
             return `The every-minute CPU sample fails${exit_code !== null ? ` (exit code ${exit_code})` : ''}. See journalctl -u cwh3-cpu-history on the Shared Server.`;
         case 'unreadable':

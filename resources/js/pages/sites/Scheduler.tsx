@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { ServerUpdateFix } from '@/components/server-update';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import {
     AlertDialog,
@@ -81,8 +82,7 @@ export default function Scheduler({ site, scheduler: status, tasks, recent }: Pr
                 <Alert variant="destructive">
                     <AlertTitle>Couldn't read the scheduler from the Shared Server</AlertTitle>
                     <AlertDescription>
-                        If the server was just updated, it may not have the scheduler scripts yet. Run sudo cwh3-update
-                        on the server.
+                        <ServerUpdateFix />
                     </AlertDescription>
                 </Alert>
             ) : (

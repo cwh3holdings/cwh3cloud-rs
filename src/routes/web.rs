@@ -74,6 +74,7 @@ pub fn routes(route: &mut Router) {
             route.delete("/server/packages/{package}", server_packages::destroy);
             route.get("/server/postgres", server_postgres::show);
             route.get("/server/updates", server_updates::show);
+            route.get("/server/updates/updating", server_updates::updating);
             route.post("/server/updates", server_updates::store);
             route.post("/server/updates/ubuntu", server_updates::install_ubuntu);
             route.get("/sites/create", sites::create);

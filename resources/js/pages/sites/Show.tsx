@@ -23,7 +23,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
-import { type Services, ServicesProblem, isDown } from '@/components/site-services';
+import { useServerUpdating } from '@/components/server-update';
+import { type Services, ServicesProblem, isDown, isWorkerDown } from '@/components/site-services';
 import { formatBytes } from '@/lib/bytes';
 import { cn } from '@/lib/utils';
 
@@ -293,7 +294,7 @@ export default function Show({
     }, []);
 
     const appIsDown = services !== null && isDown(services.app);
-    const workerIsDown = services !== null && isDown(services.worker);
+    const workerIsDown = isWorkerDown(services, useServerUpdating());
 
     return (
         <AppLayout
@@ -485,7 +486,7 @@ export default function Show({
                             <dt className="text-zinc-500 dark:text-zinc-400">Size</dt>
                             <dd>
                                 {database.size === null
-                                    ? 'Hidden until sudo cwh3-update runs'
+                                    ? 'Hidden until the server is updated'
                                     : formatBytes(database.size)}
                             </dd>
                             <dt className="text-zinc-500 dark:text-zinc-400">Connections</dt>

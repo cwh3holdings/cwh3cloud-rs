@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::models::{Deployment, SetupStatus, Site};
 use crate::support::{
-    background, caddy, domain_check, shared_server, site_access_log, site_database, site_environment, site_inspect,
-    site_log_files, site_logs,
+    background, caddy, domain_check, server_updates, shared_server, site_access_log, site_database, site_environment,
+    site_inspect, site_log_files, site_logs,
 };
 
 /// What the server tells an agent when it connects to one Site.
@@ -185,7 +185,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-server-status",
             "Get the server's status",
-            "The Site's queue (whether it is on, the worker's state, QUEUE_CONNECTION in its .env, jobs waiting and failed; the worker runs only while there are jobs, so inactive is normal while it is on), and whether the shared server it runs on is healthy: its services, memory, disk and load.",
+            "The Site's queue (whether it is on, its state in words, the worker's systemd state, QUEUE_CONNECTION in its .env, jobs waiting and failed; the worker runs only while there are jobs, so go by state: worker inactive is normal while the queue is on), and whether the shared server it runs on is healthy: its services, memory, disk and load.",
             json!({}),
             &[],
         ),
@@ -446,6 +446,7 @@ async fn site_queue(site: &Site) -> laravel::Result<Value> {
     Ok(match background::queue(site).await? {
         Some(queue) => json!({
             "on": queue.enabled,
+            "state": queue.describe(server_updates::is_updating().await),
             "worker": queue.worker,
             "queue_connection_in_env": queue.connection,
             "jobs_waiting": queue.waiting,

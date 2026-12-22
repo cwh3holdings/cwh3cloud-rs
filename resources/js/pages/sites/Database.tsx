@@ -25,7 +25,7 @@ function summary(database: Props['database']): string {
     }
 
     return [
-        database.size === null ? 'size hidden until sudo cwh3-update runs' : formatBytes(database.size),
+        database.size === null ? 'size hidden until the server is updated' : formatBytes(database.size),
         database.connections === 1 ? '1 connection' : `${database.connections} connections`,
         `owned by ${database.owner}`,
     ].join(' · ');

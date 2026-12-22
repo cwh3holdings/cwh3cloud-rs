@@ -2,6 +2,7 @@ import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { ServerUpdateFix } from '@/components/server-update';
 import { Text, TextLink } from '@/components/typography';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { formatBytes } from '@/lib/bytes';
@@ -64,7 +65,7 @@ export default function Postgres({ postgres: status }: Props) {
                         <Alert>
                             <AlertTitle>Some sizes are hidden</AlertTitle>
                             <AlertDescription>
-                                Run sudo cwh3-update on the Shared Server to let the Console read every database's size.
+                                The Console isn't allowed to read every database's size yet. <ServerUpdateFix />
                             </AlertDescription>
                         </Alert>
                     )}

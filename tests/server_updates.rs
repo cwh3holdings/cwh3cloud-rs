@@ -1,4 +1,6 @@
+use app::jobs::UpdateServerIfChanged;
 use app::models::User;
+use app::support::console_queue;
 use laravel::process;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -29,6 +31,45 @@ async fn the_updates_page_lists_the_waiting_ubuntu_updates(app: Application) -> 
         .equals("ubuntu_run", Value::Null)
         .equals("automatic_log", "2026-12-16 06:12:01,334 INFO All upgrades installed\n")
         .equals("can_update", false);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn pages_say_whether_a_server_update_is_under_way(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+
+    // The test machine isn't a Shared Server, so no update can be under way.
+    app.get("/server/updates/updating")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("updating", false);
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("server_updating", false);
+    app.get("/server/updates/updating").await.assert_redirect_to("/login");
+
+    Ok(())
+}
+
+fn app_with_a_queue() -> Application {
+    app::testing::configure()
+        .with_env("QUEUE_CONNECTION", "database")
+        .create()
+}
+
+#[laravel::test(app = app_with_a_queue)]
+async fn an_update_about_to_start_is_found_in_the_queue(_app: Application) -> laravel::Result<()> {
+    assert!(!console_queue::has_job("UpdateServerIfChanged").await?);
+
+    UpdateServerIfChanged.dispatch().delay(1.minutes()).await?;
+
+    assert!(console_queue::has_job("UpdateServerIfChanged").await?);
+    assert!(!console_queue::has_job("Deployment").await?);
 
     Ok(())
 }

@@ -10,6 +10,7 @@ use laravel::process;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::support::console_queue;
 use crate::support::site_environment::sha256;
 
 /// Written by bootstrap.sh each time it runs.
@@ -90,6 +91,26 @@ pub async fn is_running(unit: &str) -> bool {
     crate::support::shared_server::unit_status(unit)
         .await
         .is_some_and(|status| status.state == "active" || status.state == "activating")
+}
+
+/// The job that starts a server update after the Console deploys a Build that changes the setup.
+const UPDATE_JOB: &str = "UpdateServerIfChanged";
+
+/// Whether a server update is running, or is about to start by itself because this Build changed
+/// the server's setup. Until it ends, what this Build added to the server isn't there yet, which
+/// needs nothing from anyone. When the setup is behind and no update is coming, this is false.
+pub async fn is_updating() -> bool {
+    let is_recorded_as_running = tokio::fs::read_to_string(STATUS_PATH)
+        .await
+        .is_ok_and(|status| field(&status, "state") == Some("running"));
+    if is_recorded_as_running && is_running(UNIT).await {
+        return true;
+    }
+
+    let recorded = tokio::fs::read_to_string(SETUP_PATH).await.ok();
+    let own_bootstrap = tokio::fs::read_to_string("server/bootstrap.sh").await.ok();
+    setup(recorded.as_deref(), own_bootstrap.as_deref()).matches_console == Some(false)
+        && console_queue::has_job(UPDATE_JOB).await.unwrap_or(false)
 }
 
 /// The last run recorded in a status file, with the end of its output.

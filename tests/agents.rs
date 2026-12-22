@@ -288,6 +288,10 @@ async fn agents_read_services_the_queue_and_backups(app: Application) -> laravel
         .assert_json_path("result.structuredContent.site.queue.on", true)
         .assert_json_path("result.structuredContent.site.queue.worker", "active")
         .assert_json_path(
+            "result.structuredContent.site.queue.state",
+            "Healthy: running jobs now.",
+        )
+        .assert_json_path(
             "result.structuredContent.site.queue.queue_connection_in_env",
             "database",
         )

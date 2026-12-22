@@ -74,6 +74,11 @@ pub async fn jobs() -> laravel::Result<Vec<QueuedJob>> {
         .collect())
 }
 
+/// Whether a job of this type, named as in [`QueuedJob::job`], is waiting, delayed or running.
+pub async fn has_job(job: &str) -> laravel::Result<bool> {
+    Ok(jobs().await?.iter().any(|queued| queued.job == job))
+}
+
 /// The newest failed jobs, newest first.
 pub async fn failed(limit: i64) -> laravel::Result<Vec<FailedJob>> {
     let rows = db::query!("SELECT id, payload, error, failed_at FROM failed_jobs ORDER BY id DESC LIMIT {limit}")

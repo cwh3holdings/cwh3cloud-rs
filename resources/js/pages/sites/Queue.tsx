@@ -1,7 +1,8 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { ServerUpdateFix, useServerUpdating } from '@/components/server-update';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import {
     AlertDialog,
@@ -34,7 +35,7 @@ type Props = {
     queue: Status | null;
 };
 
-function WorkerBadge({ status }: { status: Status }) {
+function WorkerBadge({ status, serverUpdating }: { status: Status; serverUpdating: boolean }) {
     if (!status.enabled) {
         return <Badge variant="zinc">Off</Badge>;
     }
@@ -49,13 +50,17 @@ function WorkerBadge({ status }: { status: Status }) {
         return <Badge variant="amber">Starting</Badge>;
     }
     if (!status.watched) {
-        return <Badge variant="red">Not running</Badge>;
+        return serverUpdating ? (
+            <Badge variant="blue">Server updating</Badge>
+        ) : (
+            <Badge variant="red">Not running</Badge>
+        );
     }
 
     return <Badge variant="green">On, waiting for jobs</Badge>;
 }
 
-function describe(status: Status, isPhp: boolean): string {
+function describe(status: Status, isPhp: boolean, serverUpdating: boolean): ReactNode {
     if (!status.enabled) {
         return 'Jobs the Site queues wait in its database until the worker is turned on.';
     }
@@ -72,16 +77,24 @@ function describe(status: Status, isPhp: boolean): string {
         return "The worker is starting. If this doesn't change, the Site's Logs page shows why.";
     }
     if (!status.watched) {
-        return "The server's queue checker, which starts the worker when there are jobs, isn't running. Update server on the Updates page starts it again.";
+        return serverUpdating ? (
+            'The worker is on. The server is being updated, and jobs run by themselves once that ends.'
+        ) : (
+            <>
+                The server's queue checker, which starts the worker when there are jobs, isn't running.{' '}
+                <ServerUpdateFix />
+            </>
+        );
     }
 
-    return 'Not running, so it uses no memory. It starts within a few seconds of a job being queued.';
+    return 'The worker is on. It starts within a few seconds of a job being queued, and uses no memory in between.';
 }
 
 export default function Queue({ site, queue: status }: Props) {
     const [switching, setSwitching] = useState(false);
     const enabled = status?.enabled ?? false;
     const isPhp = site.kind === 'php';
+    const serverUpdating = useServerUpdating();
 
     useEffect(() => {
         if (!enabled) {
@@ -120,8 +133,7 @@ export default function Queue({ site, queue: status }: Props) {
                 <Alert variant="destructive">
                     <AlertTitle>Couldn't read the queue from the Shared Server</AlertTitle>
                     <AlertDescription>
-                        If the Console was just updated, the server may not have the queue scripts yet: press Update
-                        server on the <TextLink href="/server/updates">Updates page</TextLink>.
+                        <ServerUpdateFix />
                     </AlertDescription>
                 </Alert>
             ) : (
@@ -130,10 +142,10 @@ export default function Queue({ site, queue: status }: Props) {
                         <div className="flex flex-wrap items-center gap-3">
                             <h2 className="font-medium">Queue worker</h2>
                             <span className="ms-auto">
-                                <WorkerBadge status={status} />
+                                <WorkerBadge status={status} serverUpdating={serverUpdating} />
                             </span>
                         </div>
-                        <Text>{describe(status, isPhp)}</Text>
+                        <Text>{describe(status, isPhp, serverUpdating)}</Text>
                         <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
                             <div>
                                 <dt className="text-zinc-500 dark:text-zinc-400">Jobs waiting</dt>

@@ -1,6 +1,7 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::process;
+use serde_json::{Value, json};
 
 use crate::models::running_console_release;
 use crate::support::server_updates::{
@@ -42,6 +43,12 @@ pub async fn show() -> laravel::Result<Page> {
             release,
         },
     ))
+}
+
+/// Whether a server update is running or about to start, for pages that wait for it. A plain
+/// request, since it can fail while the update restarts the Console.
+pub async fn updating() -> Json<Value> {
+    Json(json!({ "updating": server_updates::is_updating().await }))
 }
 
 /// Starts a server update in the background through its whitelisted root script (docs/adr/0006).
