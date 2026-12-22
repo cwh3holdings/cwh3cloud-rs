@@ -27,9 +27,10 @@ type Status = {
 };
 
 type Props = {
-    site: { name: string };
+    site: { name: string; kind: 'rust' | 'php' };
     scheduler: Status | null;
-    tasks: string | null;
+    tasks: { output: string; failed: boolean } | null;
+    recent: string | null;
 };
 
 function LastRun({ status }: { status: Status }) {
@@ -50,7 +51,8 @@ function LastRun({ status }: { status: Status }) {
     );
 }
 
-export default function Scheduler({ site, scheduler: status, tasks }: Props) {
+export default function Scheduler({ site, scheduler: status, tasks, recent }: Props) {
+    const isPhp = site.kind === 'php';
     const [switching, setSwitching] = useState(false);
 
     const switchScheduler = (action: 'on' | 'off') => {
@@ -131,10 +133,32 @@ export default function Scheduler({ site, scheduler: status, tasks }: Props) {
                 {tasks === null ? (
                     <Text>The tasks show here once the Site has a live Deployment.</Text>
                 ) : (
-                    <pre className="overflow-auto rounded-lg bg-zinc-100 p-3 text-xs whitespace-pre-wrap dark:bg-zinc-900">
-                        {tasks}
-                    </pre>
+                    <>
+                        {isPhp && (
+                            <Text>
+                                From php artisan schedule:list. Times are in the Site's own timezone, which is UTC
+                                unless its config/app.php says otherwise.
+                            </Text>
+                        )}
+                        {tasks.failed && <Text>The live Deployment couldn't list its tasks:</Text>}
+                        <pre className="overflow-auto rounded-lg bg-zinc-100 p-3 text-xs whitespace-pre-wrap dark:bg-zinc-900">
+                            {tasks.output || 'Nothing was printed.'}
+                        </pre>
+                    </>
                 )}
+            </div>
+
+            <div className="space-y-3">
+                <SectionHeader title="Recent runs" />
+                <Text>
+                    What the scheduler printed in the last 24 hours, newest last, in UTC. Minutes when nothing was due
+                    are left out.
+                </Text>
+                <pre className="overflow-auto rounded-lg bg-zinc-100 p-3 text-xs whitespace-pre-wrap dark:bg-zinc-900">
+                    {recent === null
+                        ? "The server couldn't say just now."
+                        : recent || 'No task has run in the last 24 hours.'}
+                </pre>
             </div>
 
             <div className="max-w-2xl space-y-2">
@@ -142,9 +166,24 @@ export default function Scheduler({ site, scheduler: status, tasks }: Props) {
                 <Text>
                     At the start of every minute the server runs schedule:run as the Site's own user, which runs the
                     tasks that are due. Nothing stays running between minutes, and each run uses the live Release. A run
-                    is stopped after an hour; schedule a queued job for longer work.
+                    may use {isPhp ? 256 : 128} MB of memory and is stopped after an hour; schedule a queued job for
+                    longer work. While a run is still going, the next minute is skipped rather than starting a second
+                    one.
                 </Text>
             </div>
+
+            {isPhp && (
+                <div className="max-w-2xl space-y-2">
+                    <SectionHeader title="For the Site's app code" />
+                    <Text>
+                        There's nothing here for you to run. This note is for whoever writes the Site's app, usually
+                        Claude Code. Tasks go in routes/console.php, such as{' '}
+                        {"Schedule::command('app:archive-old')->daily()"}. For slow work, schedule a queued job with{' '}
+                        {'Schedule::job(new ArchiveOld)->daily()'} and turn on the Queue. runInBackground() and tasks
+                        more often than every minute aren't supported.
+                    </Text>
+                </div>
+            )}
         </AppLayout>
     );
 }

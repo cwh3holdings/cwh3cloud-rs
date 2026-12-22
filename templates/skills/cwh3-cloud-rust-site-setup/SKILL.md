@@ -1,13 +1,20 @@
 ---
 name: cwh3-cloud-rust-site-setup
-description: Prepares a Laravel Rust app so CWH3 Cloud can deploy and run it as a Site, or finds why a Site's Deployment failed. Use when starting a Site repo, getting one ready for its first Deployment, using its Domains, .env, Storage, Email, CDN, Commands page or backups, or fixing a Deployment that didn't go live.
+description: Prepares a Laravel app, Laravel Rust or Laravel PHP, so CWH3 Cloud can deploy and run it as a Site, or finds why a Site's Deployment failed. Use when starting a Site repo, getting one ready for its first Deployment, using its Domains, .env, Storage, Email, CDN, Commands page or backups, or fixing a Deployment that didn't go live.
 ---
 
-# Setting up a Laravel Rust app as a CWH3 Cloud Site
+# Setting up a Laravel app as a CWH3 Cloud Site
 
-CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that runs as its own Linux user behind Caddy on a shared Ubuntu 24.04 server. The server never compiles anything: GitHub Actions builds the app, and the Console downloads that Build from a GitHub release when you deploy.
+CWH3 Cloud runs two kinds of Laravel app, each Site as its own Linux user behind Caddy on a shared Ubuntu 24.04 server:
 
-## What the repo needs
+- A **Rust Site** is a Laravel Rust app: one compiled binary.
+- A **PHP Site** is a Laravel PHP app, on PHP 8.5 in a PHP-FPM service of its own.
+
+The Console works out which one a repo is when the Site is created, from a `Cargo.toml` that uses `laravel-rust` or a `composer.json` that requires `laravel/framework`, and it never changes after that. The server never builds anything: GitHub Actions builds the app, and the Console downloads that Build from a GitHub release when you deploy.
+
+Read the section for your kind of Site below. The rest holds for both, and says so where they differ.
+
+## What a Rust Site's repo needs
 
 1. **The build workflow.** Copy `templates/site/.github/workflows/build.yml` from the cwh3cloud-rs repo into the app's repo, unchanged. On every push to `main` it audits the Rust dependencies, builds the frontend, compiles the binary in release mode and attaches `site-build.tar.gz` to a release named `build-<first 12 characters of the commit>`, with a `branch=<name>` line in its notes. The Console deploys a Site only from Builds of the Site's branch, so add any other branch a Site deploys from to the workflow's `branches` list. Keep the file name and the asset name: the Console looks for both.
 2. **A `/up` route that answers 200.** The Laravel Rust starter has one. A Deployment waits for it before the new Release goes live, and the dashboard uses it for the Site's health.
@@ -16,11 +23,24 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 5. **`APP_DEBUG` off in production.** The Console writes `APP_DEBUG=false` into a new Site's `.env`. Leave it off, because debug pages show secrets.
 6. **A pinned framework version.** Pin `laravel-rust` to an exact version (`=0.x.y`) and upgrade it on purpose in its own pull request.
 
-## What a Build holds
+Its Build holds `app` (the binary), `public/`, `resources/views/` and `build.json` with the commit and build time. Anything the app reads at run time from other folders won't be there: embed it in the binary instead.
 
-`app` (the binary), `public/`, `resources/views/` and `build.json` with the commit and build time. Anything the app reads at run time from other folders won't be there: embed it in the binary instead.
+## What a PHP Site's repo needs
 
-## How the Site runs
+1. **The build workflow for PHP Sites.** Copy `templates/site-php/.github/workflows/build.yml` from the cwh3cloud-rs repo into the app's repo, unchanged. On every push to `main` it checks for secrets, installs the Composer packages without the dev ones, audits them, builds the frontend when `package.json` has a `build` script, and attaches `site-build.tar.gz` to a release named `build-<first 12 characters of the commit>`, with a `branch=<name>` line in its notes. The Console deploys a Site only from Builds of the Site's branch, so add any other branch a Site deploys from to the workflow's `branches` list. Keep the file name and the asset name.
+2. **The app at the top of the repo**, so `artisan`, `composer.json` and `public/` are there, with `composer.lock` committed (and `package-lock.json` when there is a frontend to build). Don't commit `vendor/` or `public/build/`.
+3. **PHP 8.5 and only the server's extensions:** PHP's built-in ones, and pgsql, mbstring, xml, curl, zip, intl, bcmath and gd. There is no Redis and no SQLite. The Build fails if a package needs another.
+4. **An app that starts without a `.env` or a database**, because Composer runs `php artisan package:discover` while building. Don't query the database in a service provider.
+5. **`env()` only inside `config/`.** A Deployment runs `php artisan optimize`, after which `env()` gives null anywhere else.
+6. **The `/up` health page**, which new Laravel apps have (`health: '/up'` in `bootstrap/app.php`). A Release whose `/up` gives a server error doesn't go live. Without the page the app still deploys, but the Console shows it as not answering.
+7. **Laravel's default migrations** for users, sessions, cache and jobs: the Site's `.env` uses the database for all of them.
+8. **No `.env`, keys or live credentials in the repo**, and nothing in `public/` that shouldn't be public. The workflow lists what it finds and publishes nothing.
+
+A Deployment unpacks the Build, links the Site's `storage/` and `.env` into it, runs `php artisan migrate --force`, `optimize` and, when `public/storage` is missing, `storage:link`, asks the new Release for `/up`, and only then makes it live. A step that fails leaves the live Release running. It stops before all that when the Site's `.env` has `APP_DEBUG` on, an `APP_ENV` other than `production`, or no `APP_KEY`.
+
+Vite writes the settings whose names start with `VITE_` into the frontend while it builds, and the Site's `.env` isn't there. Add the ones the app needs in the repo on GitHub, under Settings > Secrets and variables > Actions > Variables, and never put a secret in one: visitors can read them.
+
+## How a Rust Site runs
 
 - The service `cwh3-site-<site>` runs `current/app` on `127.0.0.1:<port>` with `APP_BASE_PATH` set to `current`, a 192 MB memory limit and `Restart=on-failure`. Keep memory use small.
 - The app can read its own folder but only write to `storage` (shared between Releases). Write uploads, caches and logs there.
@@ -28,9 +48,19 @@ CWH3 Cloud runs Laravel Rust apps only. Each Site is one compiled binary that ru
 - Postgres 16 runs on the same server, one database and role per Site. Use `DATABASE_URL`; don't hard-code connection details.
 - Optional Services: a database-backed queue (a new Site's `.env` already has `QUEUE_CONNECTION=database`; the worker starts within seconds of a job being due and stops when there are none left, so don't rely on it staying running, such as for `with_ticks` work) and a scheduler that runs `./app schedule:run` every minute. Turn them on from the Site's pages in the Console.
 
+## How a PHP Site runs
+
+- Its service `cwh3-site-<site>` is a PHP-FPM of its own with a 192 MB memory limit. PHP processes (at most 5) start when requests arrive and stop 10 seconds after the last one. One request may use 128 MB and take 60 seconds, and uploads go up to 64 MB. Send bigger files straight to S3 (see Files below).
+- Caddy serves the files in `public/` itself and sends everything else to `public/index.php`. It never serves hidden files, apart from `/.well-known/`.
+- The app can read its own folder but only write to `storage` (shared between Releases).
+- **Logs:** the `.env` has `LOG_CHANNEL=daily` and `LOG_LEVEL=warning`, so Laravel writes warnings and errors to one file per day in `storage/logs`, and PHP writes its own errors to `php-fpm.log` there. The Site's Logs page shows them all, with what the queue worker and the scheduler printed. Keep `LOG_CHANNEL=daily`: what a request writes to `stderr` is lost.
+- **Database:** Postgres 16 on the same server, one database and role per Site. Use Laravel's `pgsql` connection as it comes, and the `DB_` settings from the `.env`.
+- **Queue** (turned on from the Site's Queue page): jobs wait in the Site's database, and the server checks every 5 seconds and starts `queue:work` when one is due. It stops after 5 minutes without a job. Only one queue is worked: `default`, or the one `DB_QUEUE` names. A job may take 60 seconds, so split longer work up. A job that fails for good goes to the `failed_jobs` table; `queue:retry all` runs from the Commands page. A Deployment restarts the worker after its current job, so a job queued by the old code must still run on the new one.
+- **Scheduler** (turned on from the Site's Scheduler page): the server runs `php artisan schedule:run` at the start of every minute, with at most 256 MB of memory. Schedule tasks in `routes/console.php`; their times are in the app's timezone, UTC unless `config/app.php` says otherwise. While a run is still going the next minute is skipped, so keep tasks short and queue slow work with `Schedule::job(...)`. `runInBackground()` and tasks more often than every minute aren't supported. A task's own output is thrown away unless it is kept, such as with `->appendOutputTo(storage_path('logs/archive.log'))`, which then shows on the Logs page.
+
 ## The Site's `.env`
 
-The Console writes the `.env` once, when the Site is created, and it lives only on the server (`shared/.env`, linked into every Release):
+The Console writes the `.env` once, when the Site is created, and it lives only on the server (`shared/.env`, linked into every Release). A Rust Site's:
 
 ```
 APP_NAME=<site name>
@@ -50,14 +80,37 @@ QUEUE_CONNECTION=database
 MAIL_MAILER=log
 ```
 
-The database is reached over the Unix socket with no password, so keep using `DATABASE_URL` as it is.
+A PHP Site's:
+
+```
+APP_NAME=<site name>
+APP_ENV=production
+APP_KEY=base64:<generated>
+APP_DEBUG=false
+APP_URL=https://<main Domain>
+LOG_CHANNEL=daily
+LOG_LEVEL=warning
+DB_CONNECTION=pgsql
+DB_HOST=/var/run/postgresql
+DB_PORT=5432
+DB_DATABASE=<site>
+DB_USERNAME=<site>
+DB_PASSWORD=
+CACHE_STORE=database
+SESSION_DRIVER=database
+QUEUE_CONNECTION=database
+FILESYSTEM_DISK=local
+MAIL_MAILER=log
+```
+
+The database is reached over the Unix socket with no password, so keep using these settings as they are.
 
 **Changing it later.** Carl edits the `.env` on the Site's **Environment** page in the Console, which asks for his password again first. When he saves:
 
 - The Console refuses a file the Site couldn't read, and refuses to save over a change made on the server since he opened the page.
-- Changing `APP_KEY`, `DB_CONNECTION`, `DATABASE_URL`, `SERVER_HOST` or `SERVER_PORT` needs a second confirmation (**Save anyway**), because the Site breaks or signs everyone out without the values the Console set.
+- Changing `APP_KEY`, `DATABASE_URL`, `SERVER_HOST`, `SERVER_PORT` or one of the `DB_` connection settings needs a second confirmation (**Save anyway**), because the Site breaks or signs everyone out without the values the Console set.
 - The file it replaces is kept (the last 10), and the page can put an earlier one back.
-- A running Site is restarted at once so it reads the new values, and the Console waits for `/up` to answer. The queue worker is restarted too if it is running. No Deployment is needed. A Site that isn't running yet reads the new `.env` when its first Deployment starts it.
+- A running Site is restarted at once so it reads the new values (a PHP Site's cached config is made again, and its PHP reloaded), and the Console waits for `/up` to answer. The queue worker is restarted too if it is running. No Deployment is needed. A Site that isn't running yet reads the new `.env` when its first Deployment starts it.
 
 Setting up Storage, Email or the CDN, and making another Domain the main one, change the `.env` the same way and restart the Site the same way.
 
@@ -71,7 +124,9 @@ Setting up Storage, Email or the CDN, and making another Domain the main one, ch
 - **Make main:** the Domains page can make another of the Site's Domains the main one, once that Domain already answers over HTTPS. The old main Domain keeps serving the Site until it is removed, and redirect Domains then go to the new main Domain. `APP_URL` moves to the new Domain if it still named the old one; an `APP_URL` someone changed by hand is left alone. The setup log counts any other `.env` lines that still name the old Domain but doesn't change them. If Email is set up, its default From address stays on the old domain until Email is set up again on its page.
 - **Remove** stops an extra Domain answering for the Site. The main Domain can't be removed.
 
-What the app sees behind Caddy:
+What a PHP Site sees behind Caddy: the visitor's own address, the Domain they asked for and HTTPS, so it needs no trusted proxies. Caddy compresses responses and adds no headers of its own, so set any security headers in the app.
+
+What a Rust Site sees behind Caddy:
 
 - Caddy ends HTTPS and sends each request to `127.0.0.1:<SERVER_PORT>`. The `Host` header is the Domain the visitor asked for. Caddy sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` itself, ignoring any the visitor sent. Requests to a redirect Domain never reach the app.
 - **Trust Caddy as a proxy.** In `src/app.rs`, add `middleware.trust_proxies(["127.0.0.1", "::1"]);` inside `.with_middleware(...)`, as the Console does. Without it, `request.ip()` is always `127.0.0.1`, rate limits by IP count every visitor as one, and the URLs the app builds start with `http://`.
@@ -103,8 +158,11 @@ A Site has one AWS key for Storage and Email together. Every run of the Storage 
 
 What the app needs:
 
-- The `s3` feature of `laravel-rust` (`laravel-rust = { version = "=0.x.y", features = ["database-postgres", "s3"] }`). It reads the variables above.
-- Use the top-level functions in `laravel::storage` (`storage::put`, `storage::get`, `storage::temporary_url`, …) without naming a disk. They use `FILESYSTEM_DISK`, so the same code uses the local disk in development and the bucket on the server.
+- **Rust:** the `s3` feature of `laravel-rust` (`laravel-rust = { version = "=0.x.y", features = ["database-postgres", "s3"] }`). It reads the variables above.
+- **PHP:** `composer require league/flysystem-aws-s3-v3 "^3.0" --with-all-dependencies`, and Laravel's default `s3` disk in `config/filesystems.php` with `'retain_visibility' => false` added to it. Without that, `Storage::copy()` and `Storage::move()` ask for the file's ACL, which the Site's key may not read. `'throw' => true` makes a failed write an error rather than `false`.
+- Use the top-level functions in `laravel::storage` (`storage::put`, `storage::get`, `storage::temporary_url`, …), or PHP's `Storage::` ones (`Storage::put`, `Storage::temporaryUrl`, …), without naming a disk. They use `FILESYSTEM_DISK`, so the same code uses the local disk in development and the bucket on the server.
+
+The rest of this section names Laravel Rust's functions. PHP's are the same in camel case: `Storage::temporaryUrl($path, now()->plus(minutes: 30))`, `Storage::temporaryUploadUrl(...)` (which gives `url` and `headers`; send a `PUT`), `Storage::exists`, `Storage::size`, `Storage::url` and, in tests, `Storage::fake()`. In PHP, never ask for a public file (`storePublicly()`, `'visibility' => 'public'`): S3 refuses it.
 
 Every file is private:
 
@@ -132,7 +190,7 @@ For files anyone may load quickly (images, downloads), Carl sets up the CDN on t
 - CloudFront keeps each file for a day unless its `Cache-Control` says otherwise. Give a changed file a new name (such as a hash in the name) rather than replacing it. If files must be replaced under the same name, Carl can press **Clear CDN cache** on the CDN page; the app itself can't clear it.
 - Responses carry `Access-Control-Allow-Origin: *`, so pages on any website may load the files. Only `GET` and `HEAD` work through the CDN; uploads still use temporary upload links.
 - CloudFront charges by use, with no monthly fee. Tell Carl roughly how much the app will serve.
-- Locally, leave `AWS_URL` unset. The default local disk has no public links, so `storage::url` returns an error there; use temporary links in development, or a disk marked `.public()` (see `filesystem.md` in the `laravel-rust` docs).
+- Locally, leave `AWS_URL` unset. Laravel Rust's default local disk has no public links, so `storage::url` returns an error there; use temporary links in development, or a disk marked `.public()` (see `filesystem.md` in the `laravel-rust` docs).
 
 ## Email (the Email Service)
 
@@ -151,20 +209,21 @@ then restarts the Site. A Domain's sending domain is the Route 53 zone it is in,
 
 What the app needs:
 
-- The `ses` feature of `laravel-rust`. It reads `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
-- Send from an address at one of the `MAIL_FROM_DOMAINS`; SES refuses any other. `MAIL_FROM_ADDRESS` is the default sender. To send from another of the Site's domains, set `.from(...)` on the `Message`, and read the allowed domains from `MAIL_FROM_DOMAINS` (Laravel Rust doesn't read that variable itself) to check the address first.
+- **Rust:** the `ses` feature of `laravel-rust`. It reads `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+- **PHP:** `composer require aws/aws-sdk-php`, and Laravel's default `ses` entry in `config/services.php`, which reads the same variables.
+- Send from an address at one of the `MAIL_FROM_DOMAINS`; SES refuses any other. `MAIL_FROM_ADDRESS` is the default sender. To send from another of the Site's domains, set `.from(...)` on the `Message`, and read the allowed domains from `MAIL_FROM_DOMAINS` (Laravel doesn't read that variable itself) to check the address first. In PHP, read it inside a config file, such as `'from_domains' => explode(',', (string) env('MAIL_FROM_DOMAINS', ''))` in `config/mail.php`.
 - While the AWS account is in the SES sandbox, email only reaches addresses verified in SES. The Email page says when that applies.
 
 **Locally and in tests:** keep `MAIL_MAILER=log` so email is written to the log instead of sent, and use `mail::fake()` in tests.
 
 ## Running a command (the Commands page)
 
-The Site's **Commands** page runs one of the Site's console commands on the server, so nobody has to log in for jobs like creating the first user. **Show the available commands** lists what the Site's `list` prints, including the app's own `#[command]` commands.
+The Site's **Commands** page runs one of the Site's console commands on the server, so nobody has to log in for jobs like creating the first user. **Show the available commands** lists what the Site's `list` prints, including the app's own `#[command]` commands. For a PHP Site it lists `php artisan list`, the app's own commands first.
 
-- It runs `./app <command> <arguments>` in the live Release, as the Site's own Linux user, with the same `.env`. The line is split into arguments the way a shell would, with quotes, but no shell runs it.
-- Any command the Site's binary has can run, except `serve`. The line has to start with a command's name, such as `migrate:status` or `users:create`.
-- The command gets no input, so it can't ask questions: give it everything as arguments or options. Laravel Rust then runs in non-interactive mode, where every prompt needs a `.default(..)` or the command fails.
-- It is stopped after 10 minutes. The page keeps the last 64 KB of each command's output and shows the last 20 commands.
+- It runs `./app <command> <arguments>`, or `php artisan --no-interaction <command> <arguments>`, in the live Release, as the Site's own Linux user, with the same `.env`. The line is split into arguments the way a shell would, with quotes, but no shell runs it.
+- Any command the Site has can run, except `serve`. The line has to start with a command's name, such as `migrate:status` or `users:create`.
+- The command gets no input, so it can't ask questions: give it everything as arguments or options. Laravel Rust then runs in non-interactive mode, where every prompt needs a `.default(..)` or the command fails. In PHP, a question takes its default.
+- It is stopped after 10 minutes, and a PHP Site's when it uses more than 512 MB of memory. The page keeps the last 64 KB of each command's output and shows the last 20 commands.
 - The Site needs a live Deployment first.
 
 ## Database backups and restores
@@ -185,9 +244,9 @@ The Site's **Commands** page runs one of the Site's console commands on the serv
 
 The Console has a read-only MCP server at `/mcp` on the Console's own address (the Site's Agent access page shows the exact address). With an **Agent Token** for the Site, you can ask it about the Site you are working on, instead of asking the Console's owner to look things up:
 
-- `get-site`: the Site's Domains, repo and branch, its live Release and commit, whether auto-deploy is on, whether it answers `/up` on the server and over HTTPS on each Domain, which Services (Queue, Scheduler, Storage, CDN, Email) are set up with their bucket and sending domains, and when the scheduler last ran and its exit code.
+- `get-site`: whether it is a Rust or a PHP Site, its Domains, repo and branch, its live Release and commit, whether auto-deploy is on, whether it answers `/up` on the server and over HTTPS on each Domain, which Services (Queue, Scheduler, Storage, CDN, Email) are set up with their bucket and sending domains, and when the scheduler last ran and its exit code.
 - `list-deployments` and `get-deployment`: recent Deployments and Reverts, and the full output of one, such as why it failed.
-- `read-logs`: the newest entries the Site's web process, queue worker and scheduler wrote.
+- `read-logs`: the newest entries the Site's web process, queue worker and scheduler wrote, filtered by level or text. For a PHP Site it reads the log file written to last, or the `file` you name; `journal` is what PHP-FPM, the worker and the scheduler printed.
 - `get-requests`: what the web server answered over the last hour or day, per Domain: 2xx to 5xx counts, the failing paths and the slowest paths. It catches broken app calls that never reach the Site's own log.
 - `list-failed-jobs`: the newest failed queue jobs, with each job's name and the start of its error.
 - `get-migrations`: which migrations have run on the live database, and which are pending.
@@ -227,7 +286,8 @@ Open the Deployment's output on the Site's page, then check in this order:
 1. **No Build found:** the workflow didn't run or failed. Check the repo's Actions tab and that the release has `site-build.tar.gz`.
 2. **Build refused:** remove the `.env`, key file or symlink it names.
 3. **Migration failed:** run the migration locally against Postgres 16 and fix it. Nothing was switched.
-4. **`/up` never answered:** read the Site's Logs page. Usual causes are a missing `.env` value, binding to something other than `SERVER_PORT`, or going over the memory limit.
-5. **Works locally, not on the server:** the server is Ubuntu 24.04 and the workflow builds on the same release, so look for files the app expects outside `public/`, `resources/views/` and `storage`.
+4. **`/up` never answered, or answered with a server error:** read the Site's Logs page. Usual causes are a missing `.env` value, going over the memory limit or, on a Rust Site, binding to something other than `SERVER_PORT`.
+5. **A PHP Site's settings refused:** the output names the `.env` line to fix on the Environment page.
+6. **A Rust Site works locally, not on the server:** the server is Ubuntu 24.04 and the workflow builds on the same release, so look for files the app expects outside `public/`, `resources/views/` and `storage`.
 
 A Revert switches back to an earlier Release from the Site's page. It doesn't undo migrations.

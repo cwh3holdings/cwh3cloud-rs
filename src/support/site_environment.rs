@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 
 /// The settings `cwh3-site-create` writes, with why changing one by hand needs care.
-pub const MANAGED_KEYS: [(&str, &str); 5] = [
+pub const MANAGED_KEYS: [(&str, &str); 10] = [
     (
         "APP_KEY",
         "Encrypts the Site's sessions and data. A new key signs everyone out and makes anything already encrypted unreadable.",
@@ -16,6 +16,27 @@ pub const MANAGED_KEYS: [(&str, &str); 5] = [
     ),
     (
         "DATABASE_URL",
+        "Set when the Site was created. The Site's database only accepts these settings.",
+    ),
+    // A PHP Site's.
+    (
+        "DB_HOST",
+        "Set when the Site was created. The Site's database only accepts these settings.",
+    ),
+    (
+        "DB_PORT",
+        "Set when the Site was created. The Site's database only accepts these settings.",
+    ),
+    (
+        "DB_DATABASE",
+        "Set when the Site was created. The Site's database only accepts these settings.",
+    ),
+    (
+        "DB_USERNAME",
+        "Set when the Site was created. The Site's database only accepts these settings.",
+    ),
+    (
+        "DB_PASSWORD",
         "Set when the Site was created. The Site's database only accepts these settings.",
     ),
     (
@@ -187,6 +208,11 @@ mod tests {
             ["SERVER_PORT"]
         );
         assert!(changed_managed_keys(before, before).is_empty());
+        // A PHP Site's database settings.
+        assert_eq!(
+            changed_managed_keys("DB_HOST=/var/run/postgresql\nDB_PASSWORD=\n", "DB_HOST=127.0.0.1\n"),
+            ["DB_HOST", "DB_PASSWORD"]
+        );
     }
 
     #[test]

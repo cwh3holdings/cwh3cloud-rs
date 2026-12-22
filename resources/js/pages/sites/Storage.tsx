@@ -25,6 +25,7 @@ type Status = 'queued' | 'running' | 'succeeded' | 'failed';
 type Props = {
     site: {
         name: string;
+        kind: 'rust' | 'php';
         setup_status: Status | null;
         storage_bucket: string | null;
         storage_status: Status | null;
@@ -85,6 +86,7 @@ function SetUpButton({
 }
 
 export default function Storage({ site, bucket, domains, can_use_storage, is_configured, is_busy }: Props) {
+    const isPhp = site.kind === 'php';
     const [submitting, setSubmitting] = useState(false);
 
     useEffect(() => {
@@ -223,16 +225,20 @@ export default function Storage({ site, bucket, domains, can_use_storage, is_con
                             <TextLink href="/skills">Claude skills</TextLink>.
                         </Text>
                         <Text>
-                            The app needs Laravel Rust's s3 feature. This line adds it to the app's Cargo.toml, in the
-                            Site's repo, not on the server:
+                            {isPhp
+                                ? "The app needs Laravel's S3 package. This line adds it to the app's composer.json, in the Site's repo, not on the server:"
+                                : "The app needs Laravel Rust's s3 feature. This line adds it to the app's Cargo.toml, in the Site's repo, not on the server:"}
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
-                            cargo add laravel-rust --features s3
+                            {isPhp
+                                ? 'composer require league/flysystem-aws-s3-v3 "^3.0" --with-all-dependencies'
+                                : 'cargo add laravel-rust --features s3'}
                         </pre>
                         <Text>
-                            The app's storage functions then save to the bucket. storage::temporary_url shows a file,
-                            and storage::temporary_upload_url lets a browser or phone app upload one straight to the
-                            bucket.
+                            The app's storage functions then save to the bucket.{' '}
+                            {isPhp ? 'Storage::temporaryUrl' : 'storage::temporary_url'} shows a file, and{' '}
+                            {isPhp ? 'Storage::temporaryUploadUrl' : 'storage::temporary_upload_url'} lets a browser or
+                            phone app upload one straight to the bucket.
                         </Text>
                     </div>
                 </>

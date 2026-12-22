@@ -1,6 +1,6 @@
 # Sites can be Laravel Rust or Laravel PHP apps
 
-Supersedes [ADR-0008](0008-sites-are-laravel-rust-only.md). Running two separate clouds, one for Laravel Rust apps and one for Laravel PHP apps, means two Consoles and two sets of server scripts to keep in step. So one Console, written in Laravel Rust, hosts both kinds of Site on the same Shared Server. It is being built in steps; [docs/infrastructure.md](../infrastructure.md) says which parts exist.
+Supersedes [ADR-0008](0008-sites-are-laravel-rust-only.md). Running two separate clouds, one for Laravel Rust apps and one for Laravel PHP apps, means two Consoles and two sets of server scripts to keep in step. So one Console, written in Laravel Rust, hosts both kinds of Site on the same Shared Server. [docs/infrastructure.md](../infrastructure.md) says how each part works.
 
 ADR-0008 turned PHP down because PHP-FPM, Composer and Node.js would crowd a 1 GB server. Measured on 2026-12-21 (a fresh Laravel 13 app and a real Livewire app, PHP 8.3 and 8.5, with Postgres 16), only the build part holds up:
 

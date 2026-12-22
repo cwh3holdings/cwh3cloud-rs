@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use crate::models::SiteKind;
+
 /// Commands that can't run from the Commands page: `serve` would start a second web server.
 const REFUSED: [&str; 1] = ["serve"];
 
@@ -73,10 +75,10 @@ pub fn arguments(line: &str) -> Result<Vec<String>, LineError> {
 }
 
 /// The arguments of a command the Commands page may run: they start with a command's name.
-pub fn checked_arguments(line: &str) -> Result<Vec<String>, LineError> {
+pub fn checked_arguments(line: &str, kind: SiteKind) -> Result<Vec<String>, LineError> {
     let arguments = arguments(line)?;
     let name = arguments.first().ok_or(LineError::NoCommand)?;
-    if !is_command_name(name) {
+    if !is_command_name_for(name, kind) {
         return Err(LineError::NoCommand);
     }
     if REFUSED.contains(&name.as_str()) {
@@ -97,8 +99,24 @@ fn is_placeholder(argument: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(['<', '>']))
 }
 
-/// A command's name, such as `migrate` or `queue:retry-batch`. The server script checks the same.
-pub fn is_command_name(name: &str) -> bool {
+/// Whether a Site of this kind can have a command by this name. The server script checks the same.
+pub fn is_command_name_for(name: &str, kind: SiteKind) -> bool {
+    match kind {
+        SiteKind::Rust => is_command_name(name),
+        // Laravel PHP allows capitals, and a digit first.
+        SiteKind::Php => {
+            name.split(':').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            }) && name.starts_with(|char: char| char.is_ascii_alphanumeric())
+        }
+    }
+}
+
+/// A Rust Site's command's name, such as `migrate` or `queue:retry-batch`.
+fn is_command_name(name: &str) -> bool {
     let mut parts = name.split(':');
     let first = parts.next().unwrap_or_default();
     let is_part = |part: &str| {
@@ -499,18 +517,38 @@ mod tests {
 
     #[test]
     fn needs_a_command_name_first() {
-        assert_eq!(checked_arguments("--force"), Err(LineError::NoCommand));
-        assert_eq!(checked_arguments(""), Err(LineError::NoCommand));
-        assert_eq!(checked_arguments("Migrate"), Err(LineError::NoCommand));
-        assert_eq!(checked_arguments("serve"), Err(LineError::Refused("serve".to_owned())));
-        assert!(checked_arguments("queue:retry-batch 3").is_ok());
+        assert_eq!(checked_arguments("--force", SiteKind::Rust), Err(LineError::NoCommand));
+        assert_eq!(checked_arguments("", SiteKind::Rust), Err(LineError::NoCommand));
+        assert_eq!(checked_arguments("Migrate", SiteKind::Rust), Err(LineError::NoCommand));
         assert_eq!(
-            checked_arguments("users:create Ada <EMAIL>"),
+            checked_arguments("serve", SiteKind::Rust),
+            Err(LineError::Refused("serve".to_owned()))
+        );
+        assert!(checked_arguments("queue:retry-batch 3", SiteKind::Rust).is_ok());
+        assert_eq!(
+            checked_arguments("users:create Ada <EMAIL>", SiteKind::Rust),
             Err(LineError::Placeholder("<EMAIL>".to_owned()))
         );
-        assert!(checked_arguments("posts:publish '<b>Hi</b>'").is_ok());
+        assert!(checked_arguments("posts:publish '<b>Hi</b>'", SiteKind::Rust).is_ok());
         assert!(!is_command_name("cache:"));
         assert!(!is_command_name("a;b"));
+    }
+
+    #[test]
+    fn a_php_sites_command_may_have_capitals() {
+        assert!(checked_arguments("reports:sendAll --now", SiteKind::Php).is_ok());
+        assert!(checked_arguments("2fa:reset", SiteKind::Php).is_ok());
+        for line in ["--version", "", "cache:", "-x", "a;b", "a/b"] {
+            assert_eq!(
+                checked_arguments(line, SiteKind::Php),
+                Err(LineError::NoCommand),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            checked_arguments("serve", SiteKind::Php),
+            Err(LineError::Refused("serve".to_owned()))
+        );
     }
 
     #[test]

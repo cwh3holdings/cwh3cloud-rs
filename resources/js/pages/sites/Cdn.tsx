@@ -26,6 +26,7 @@ type Status = 'queued' | 'running' | 'succeeded' | 'failed';
 type Props = {
     site: {
         name: string;
+        kind: 'rust' | 'php';
         storage_bucket: string | null;
         cdn_domain: string | null;
         cdn_distribution_id: string | null;
@@ -313,7 +314,9 @@ export default function Cdn({
                             links to them with the disk's url function. Everything else in the bucket stays private.
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
-                            {`storage::put("${public_folder}/ads/banner.png", bytes).await?;\nstorage::disk("s3")?.url("${public_folder}/ads/banner.png").await?; // https://${site.cdn_domain}/${public_folder}/ads/banner.png`}
+                            {site.kind === 'php'
+                                ? `Storage::put('${public_folder}/ads/banner.png', $contents);\nStorage::disk('s3')->url('${public_folder}/ads/banner.png'); // https://${site.cdn_domain}/${public_folder}/ads/banner.png`
+                                : `storage::put("${public_folder}/ads/banner.png", bytes).await?;\nstorage::disk("s3")?.url("${public_folder}/ads/banner.png").await?; // https://${site.cdn_domain}/${public_folder}/ads/banner.png`}
                         </pre>
                         <Text className="text-sm">
                             CloudFront keeps each file for a day unless the file says otherwise, so give a changed file

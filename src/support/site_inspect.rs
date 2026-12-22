@@ -21,7 +21,7 @@ pub struct RanMigration {
 }
 
 /// What `cwh3-site-inspect NAME migrations` printed: the ran migrations (`None` when there is no
-/// migrations table), and the migrations compiled into the live Deployment.
+/// migrations table), and the migrations in the live Deployment.
 #[derive(Debug, Default, PartialEq)]
 pub struct Migrations {
     pub ran: Option<Vec<RanMigration>>,

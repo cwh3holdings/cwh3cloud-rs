@@ -1,4 +1,4 @@
-use app::models::{AgentToken, Deployment, DeploymentKind, DeploymentStatus, Site, User};
+use app::models::{AgentToken, Deployment, DeploymentKind, DeploymentStatus, Site, SiteKind, User};
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -303,6 +303,126 @@ async fn agents_read_services_the_queue_and_backups(app: Application) -> laravel
         .assert_json_path("result.structuredContent.backups.0.bytes", 2048)
         .assert_json_path("result.structuredContent.backups.0.in_s3", true)
         .assert_json_path("result.structuredContent.backups.1.before_restore", true);
+
+    Ok(())
+}
+
+async fn php_site() -> laravel::Result<Site> {
+    create!(Site {
+        name: "shop",
+        kind: SiteKind::Php,
+        repository: "example/shop",
+        domain: "shop.example.com",
+        port: 8102,
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_agent_is_told_what_the_site_runs(app: Application) -> laravel::Result<()> {
+    let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+
+    for (site, words) in [
+        (site("demo", 8101).await?, "a Laravel Rust app"),
+        (php_site().await?, "a Laravel PHP app"),
+    ] {
+        let (token, _) = AgentToken::issue(&site, "Laptop").await?;
+        app.post("/mcp")
+            .token(&token)
+            .json(initialize.clone())
+            .await
+            .assert_ok()
+            .assert_see(words);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_reads_a_php_sites_log_files(app: Application) -> laravel::Result<()> {
+    let (token, _) = AgentToken::issue(&php_site().await?, "Laptop").await?;
+    let processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-logs shop files",
+            "200\t1797181300\tlaravel-2026-12-13.log\n285\t1797181200\tphp-fpm.log\n",
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-logs shop file laravel-2026-12-13.log 262144",
+            concat!(
+                "[2026-12-13 17:00:00] production.INFO: Payment started\n",
+                "[2026-12-13 17:00:01] production.WARNING: Payment slow\n",
+                "[2026-12-13 17:00:02] production.CRITICAL: Payment failed {\"order\":42}\n#0 x.php\n",
+            ),
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-logs shop 200",
+            r#"{"__REALTIME_TIMESTAMP":"1797181200000000","MESSAGE":"[NOTICE] fpm is running, pid 7","PRIORITY":"5","_PID":"7"}"#,
+        );
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(1, "read-logs", json!({})))
+        .await
+        .assert_ok()
+        .assert_json_path("result.structuredContent.file", "laravel-2026-12-13.log")
+        .assert_json_path("result.structuredContent.read", "the whole file")
+        .assert_json_path("result.structuredContent.files.1.name", "php-fpm.log")
+        .assert_json_path("result.structuredContent.entries.0.level", "critical")
+        .assert_json_path(
+            "result.structuredContent.entries.0.text",
+            "[2026-12-13 17:00:02] production.CRITICAL: Payment failed {\"order\":42}\n#0 x.php",
+        )
+        .assert_json_path("result.structuredContent.entries.2.level", "info");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(
+            2,
+            "read-logs",
+            json!({ "level": "warning", "search": "PAYMENT", "limit": 1 }),
+        ))
+        .await
+        .assert_ok()
+        .assert_json_path("result.structuredContent.entries.0.level", "critical")
+        .assert_dont_see("Payment slow");
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(3, "read-logs", json!({ "file": "journal" })))
+        .await
+        .assert_ok()
+        .assert_json_path("result.structuredContent.entries.0.summary", "fpm is running, pid 7");
+
+    for arguments in [
+        json!({ "file": "../../.env" }),
+        json!({ "level": "loud" }),
+        json!({ "limit": 0 }),
+    ] {
+        app.post("/mcp")
+            .token(&token)
+            .json(call(4, "read-logs", arguments))
+            .await
+            .assert_ok()
+            .assert_json_path("result.isError", true);
+    }
+    assert!(!processes.ran().iter().any(|process| process.command().contains(".env")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rust_site_has_no_log_files_to_ask_for(app: Application) -> laravel::Result<()> {
+    let (token, _) = AgentToken::issue(&site("demo", 8101).await?, "Laptop").await?;
+    let processes = process::fake();
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(1, "read-logs", json!({ "file": "laravel.log" })))
+        .await
+        .assert_ok()
+        .assert_json_path("result.isError", true);
+
+    assert!(processes.ran().is_empty());
 
     Ok(())
 }

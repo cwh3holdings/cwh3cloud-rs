@@ -31,6 +31,7 @@ type Identity = {
 type Props = {
     site: {
         name: string;
+        kind: 'rust' | 'php';
         setup_status: Status | null;
         email_status: Status | null;
         email_output: string;
@@ -119,6 +120,7 @@ export default function Email({
     is_configured,
     is_busy,
 }: Props) {
+    const isPhp = site.kind === 'php';
     const [submitting, setSubmitting] = useState(false);
     const status = site.email_status;
     const isFinished = status === 'succeeded' || status === 'failed';
@@ -312,15 +314,17 @@ export default function Email({
                             learns it from the <TextLink href="/skills">Claude skills</TextLink>.
                         </Text>
                         <Text>
-                            The app needs Laravel Rust's ses feature so its mailer can send through SES. This line adds
-                            it to the app's Cargo.toml, in the Site's repo, not on the server:
+                            {isPhp
+                                ? "The app needs the AWS package so its mailer can send through SES. This line adds it to the app's composer.json, in the Site's repo, not on the server:"
+                                : "The app needs Laravel Rust's ses feature so its mailer can send through SES. This line adds it to the app's Cargo.toml, in the Site's repo, not on the server:"}
                         </Text>
                         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
-                            cargo add laravel-rust --features ses
+                            {isPhp ? 'composer require aws/aws-sdk-php' : 'cargo add laravel-rust --features ses'}
                         </pre>
                         <Text>
-                            To require email verification on signup, the User model derives MustVerifyEmail and the
-                            routes use the RequireVerifiedEmail middleware.
+                            {isPhp
+                                ? 'To require email verification on signup, the User model implements MustVerifyEmail and the routes use the verified middleware.'
+                                : 'To require email verification on signup, the User model derives MustVerifyEmail and the routes use the RequireVerifiedEmail middleware.'}
                         </Text>
                     </div>
                 </>

@@ -6,20 +6,27 @@
 #
 #   cwh3-site-command NAME COMMAND [ARGUMENT...]
 #   cwh3-site-command NAME -    < COMMAND\0ARGUMENT\0...
+#   cwh3-site-command NAME --app-commands
 #
 # With "-", the command and its arguments come on stdin, each ending in a NUL
 # byte, so a password among them stays out of sudo's log. The Console always
 # runs it this way.
 #
-# The arguments go to the Site's binary as they are, with no shell in
-# between, and the command gets nothing on stdin, so it can't ask questions:
-# it needs its input as arguments or options. It is stopped after 10 minutes
-# (exit code 124).
+# With --app-commands, a PHP Site's commands that its own code defines, rather
+# than Laravel or a package, are printed as a JSON array of names on the last
+# line, so the Commands page can list them first. `artisan list` doesn't say.
+#
+# The arguments go to the Site's binary, or to artisan for a PHP Site, as they
+# are, with no shell in between, and the command gets nothing on stdin, so it
+# can't ask questions: it needs its input as arguments or options. artisan runs
+# with --no-interaction. It is stopped after 10 minutes (exit code 124). A PHP
+# Site's command may use 512 MB of memory.
 #
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
-# safe with any arguments: it only runs the binary of a Site cwh3-site-create
-# made, only as that Site's user, who can already do anything the Site's own
-# code can. `serve` is refused, since it would start a second web server.
+# safe with any arguments: it only runs the binary or artisan of a Site
+# cwh3-site-create made, only as that Site's user, who can already do anything
+# the Site's own code can. `serve` is refused, since it would start a second web
+# server.
 #
 # Exit codes: 64 usage, 65 bad input, otherwise the command's own.
 set -euo pipefail
@@ -29,7 +36,7 @@ set -euo pipefail
 TIME_LIMIT=10m
 
 require_root
-[[ $# -ge 2 ]] || die "Usage: $0 NAME COMMAND [ARGUMENT...] | $0 NAME - < ARGUMENTS" 64
+[[ $# -ge 2 ]] || die "Usage: $0 NAME COMMAND [ARGUMENT...] | $0 NAME - < ARGUMENTS | $0 NAME --app-commands" 64
 NAME="$1"
 if [[ "$2" == - && $# -eq 2 ]]; then
 	mapfile -d '' -t ARGUMENTS
@@ -40,13 +47,44 @@ COMMAND="$2"
 shift 2
 check_site_name "$NAME"
 load_site "$NAME"
-require_rust_site "running commands"
 
-[[ "$COMMAND" =~ ^[a-z][a-z0-9_-]*(:[a-z0-9_-]+)*$ ]] ||
+CURRENT="$SITE_HOME/current"
+
+if [[ "$SITE_KIND" == php && "$COMMAND" == --app-commands && $# -eq 0 ]]; then
+	[[ -f "$CURRENT/artisan" ]] || die "$NAME has no live Deployment yet." 65
+	# Fixed code, run as the Site like artisan itself.
+	# shellcheck disable=SC2016
+	SITE_PHP_TIME_LIMIT=1m site_php "cwh3-site-$NAME-commands-$$-$RANDOM" "$CURRENT/" -r '
+		require "vendor/autoload.php";
+		$app = require "bootstrap/app.php";
+		$artisan = $app->make(Illuminate\Contracts\Console\Kernel::class);
+		$artisan->bootstrap();
+		$own = array_filter($artisan->all(), fn ($command) =>
+			$command instanceof Illuminate\Foundation\Console\ClosureCommand
+			|| str_starts_with($command::class, $app->getNamespace()));
+		echo "\n", json_encode(array_map("strval", array_keys($own))), "\n";
+	'
+	exit
+fi
+
+# Laravel PHP allows capitals in a command's name.
+NAME_PATTERN='^[a-z][a-z0-9_-]*(:[a-z0-9_-]+)*$'
+[[ "$SITE_KIND" != php ]] || NAME_PATTERN='^[A-Za-z0-9][A-Za-z0-9_-]*(:[A-Za-z0-9_-]+)*$'
+[[ "$COMMAND" =~ $NAME_PATTERN ]] ||
 	die "Start with the name of a command, such as migrate:status." 65
 [[ "$COMMAND" != serve ]] || die "'serve' can't run here." 65
 
-CURRENT="$SITE_HOME/current"
+if [[ "$SITE_KIND" == php ]]; then
+	# A PHP Site's placeholder Release has no artisan.
+	[[ -f "$CURRENT/artisan" ]] || die "$NAME has no live Deployment yet." 65
+	status=0
+	SITE_PHP_TIME_LIMIT="$TIME_LIMIT" site_artisan "$CURRENT/" "$COMMAND" "$@" || status=$?
+	if [[ "$status" == 137 ]]; then
+		echo "The server stopped the command: it used more than 512 MB of memory, or didn't stop after its $TIME_LIMIT were up." >&2
+	fi
+	exit "$status"
+fi
+
 [[ -x "$CURRENT/app" ]] || die "$NAME has no live Deployment yet." 65
 
 cd "$CURRENT"
