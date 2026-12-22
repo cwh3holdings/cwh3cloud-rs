@@ -1,4 +1,4 @@
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 
 import { Callout } from '@/components/callout';
@@ -98,21 +98,12 @@ function NullValue() {
     return <span className="text-xs text-zinc-400 italic">NULL</span>;
 }
 
-function Rows({
-    columns,
-    rows,
-    actions,
-}: {
-    columns: string[];
-    rows: Value[][];
-    actions?: (row: Value[]) => ReactNode;
-}) {
+function Rows({ columns, rows }: { columns: string[]; rows: Value[][] }) {
     return (
         <div className="max-h-[65vh] overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
             <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-zinc-50 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
                     <tr>
-                        {actions && <th className="w-px px-2 py-2" />}
                         {columns.map((column, index) => (
                             <th key={index} className="px-3 py-2 text-start font-mono font-medium whitespace-nowrap">
                                 {column}
@@ -123,7 +114,6 @@ function Rows({
                 <tbody className="divide-y divide-zinc-200 dark:divide-zinc-700">
                     {rows.map((row, rowIndex) => (
                         <tr key={rowIndex}>
-                            {actions && <td className="px-2 py-1 whitespace-nowrap">{actions(row)}</td>}
                             {row.map((value, index) => (
                                 <td
                                     key={index}
@@ -297,64 +287,37 @@ function SqlEditor({ site, initialSql }: { site: string; initialSql: string }) {
     );
 }
 
-type Field = { mode: 'keep' | 'null' | 'value'; value: string };
+type Field = { mode: 'default' | 'null' | 'value'; value: string };
 
-/** The form to edit a row, or to add one when `row` is null. Builds the statement it runs. */
-function RowSheet({
+/** The form to add a row. Columns left on Default get their default, such as the next id. */
+function AddRowSheet({
     site,
     table,
-    columns,
-    row,
-    open,
     onClose,
     onSaved,
 }: {
     site: string;
     table: Table;
-    columns: string[];
-    row: Value[] | null;
-    open: boolean;
     onClose: () => void;
     onSaved: (message: string) => void;
 }) {
-    const [fields, setFields] = useState<Record<string, Field>>({});
+    const columns = table.columns.map((column) => column.name);
+    const [fields, setFields] = useState<Record<string, Field>>(() =>
+        Object.fromEntries(columns.map((column) => [column, { mode: 'default', value: '' }])),
+    );
     const [error, setError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
 
-    useEffect(() => {
-        const start: Record<string, Field> = {};
-        columns.forEach((column, index) => {
-            start[column] = { mode: 'keep', value: row?.[index] ?? '' };
-        });
-        setFields(start);
-        setError(null);
-    }, [columns, row, open]);
-
-    const columnInfo = (name: string) => table.columns.find((column) => column.name === name);
-    const changed = columns.filter((column) => fields[column] && fields[column].mode !== 'keep');
+    const given = columns.filter((column) => fields[column].mode !== 'default');
     const value = (column: string): Value => (fields[column].mode === 'null' ? null : fields[column].value);
-
-    const statement = (() => {
-        if (row === null) {
-            return changed.length === 0
-                ? `INSERT INTO ${identifier(table.name)} DEFAULT VALUES`
-                : `INSERT INTO ${identifier(table.name)} (${changed.map(identifier).join(', ')}) VALUES (${changed
-                      .map((column) => literal(value(column)))
-                      .join(', ')})`;
-        }
-        if (changed.length === 0) {
-            return null;
-        }
-
-        return `UPDATE ${identifier(table.name)} SET ${changed
-            .map((column) => `${identifier(column)} = ${literal(value(column))}`)
-            .join(', ')} WHERE ${whereRow(table, columns, row)}`;
-    })();
+    const statement =
+        given.length === 0
+            ? `INSERT INTO ${identifier(table.name)} DEFAULT VALUES`
+            : `INSERT INTO ${identifier(table.name)} (${given.map(identifier).join(', ')}) VALUES (${given
+                  .map((column) => literal(value(column)))
+                  .join(', ')})`;
 
     const save = async () => {
-        if (!statement) {
-            return;
-        }
         setSaving(true);
         const answer = await runQuery(site, { sql: statement, change: true });
         setSaving(false);
@@ -362,56 +325,40 @@ function RowSheet({
             setError(answer.message);
             return;
         }
-        if (answer.kind === 'done' && /^UPDATE 0$/m.test(answer.message)) {
-            setError('No row matched. It may have been changed or deleted since the page loaded. Reload the rows.');
-            return;
-        }
-        onSaved(row === null ? 'Added the row.' : 'Saved the row.');
+        onSaved('Added the row.');
     };
 
     const set = (column: string, field: Partial<Field>) =>
         setFields((current) => ({ ...current, [column]: { ...current[column], ...field } }));
 
     return (
-        <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
+        <Sheet open onOpenChange={(next) => !next && onClose()}>
             <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
                 <SheetHeader>
                     <SheetTitle>
-                        {row === null ? 'Add a row to ' : 'Edit a row in '}
-                        <span className="font-mono">{table.name}</span>
+                        Add a row to <span className="font-mono">{table.name}</span>
                     </SheetTitle>
                     <SheetDescription>
-                        {row === null
-                            ? 'Columns you leave on Default get their default, such as the next id.'
-                            : 'Only the columns you change are saved.'}{' '}
-                        Values are typed as Postgres shows them, such as 2026-12-21 10:00:00+00 or {'{"a": 1}'}.
+                        Columns you leave on Default get their default, such as the next id. Values are typed as
+                        Postgres shows them, such as 2026-12-21 10:00:00+00 or {'{"a": 1}'}.
                     </SheetDescription>
                 </SheetHeader>
                 <div className="space-y-4 px-4">
-                    {columns.map((column) => {
-                        const info = columnInfo(column);
-                        const field = fields[column];
-                        if (!field) {
-                            return null;
-                        }
+                    {table.columns.map((column) => {
+                        const field = fields[column.name];
 
                         return (
-                            <div key={column} className="space-y-1">
+                            <div key={column.name} className="space-y-1">
                                 <div className="flex items-center gap-2 text-sm">
-                                    <span className="font-mono font-medium">{column}</span>
-                                    <span className="font-mono text-xs text-zinc-400">{info?.type}</span>
-                                    {field.mode !== 'keep' && (
+                                    <span className="font-mono font-medium">{column.name}</span>
+                                    <span className="font-mono text-xs text-zinc-400">{column.type}</span>
+                                    {field.mode !== 'default' && (
                                         <button
                                             type="button"
                                             className="ms-auto text-xs text-zinc-500 hover:underline"
-                                            onClick={() =>
-                                                set(column, {
-                                                    mode: 'keep',
-                                                    value: row?.[columns.indexOf(column)] ?? '',
-                                                })
-                                            }
+                                            onClick={() => set(column.name, { mode: 'default', value: '' })}
                                         >
-                                            {row === null ? 'Use the default' : 'Undo'}
+                                            Use the default
                                         </button>
                                     )}
                                 </div>
@@ -421,20 +368,20 @@ function RowSheet({
                                     placeholder={
                                         field.mode === 'null'
                                             ? 'NULL'
-                                            : row === null && field.mode === 'keep'
+                                            : field.mode === 'default'
                                               ? 'Default'
                                               : undefined
                                     }
                                     disabled={field.mode === 'null'}
-                                    onChange={(event) => set(column, { mode: 'value', value: event.target.value })}
+                                    onChange={(event) => set(column.name, { mode: 'value', value: event.target.value })}
                                     className="min-h-9 font-mono text-xs"
                                 />
-                                {info?.nullable !== false && (
+                                {column.nullable && (
                                     <label className="flex items-center gap-2 text-xs text-zinc-500">
                                         <Checkbox
                                             checked={field.mode === 'null'}
                                             onCheckedChange={(checked) =>
-                                                set(column, checked ? { mode: 'null' } : { mode: 'value' })
+                                                set(column.name, checked ? { mode: 'null' } : { mode: 'value' })
                                             }
                                         />
                                         NULL
@@ -443,19 +390,17 @@ function RowSheet({
                             </div>
                         );
                     })}
-                    {statement && (
-                        <div className="space-y-1">
-                            <Text className="text-xs">This runs:</Text>
-                            <pre className="overflow-x-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs whitespace-pre-wrap dark:bg-white/5">
-                                {statement}
-                            </pre>
-                        </div>
-                    )}
+                    <div className="space-y-1">
+                        <Text className="text-xs">This runs:</Text>
+                        <pre className="overflow-x-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs whitespace-pre-wrap dark:bg-white/5">
+                            {statement}
+                        </pre>
+                    </div>
                     {error && <p className="text-sm whitespace-pre-wrap text-destructive">{error}</p>}
                 </div>
                 <SheetFooter>
-                    <Button disabled={saving || !statement} onClick={() => void save()}>
-                        {saving ? 'Saving…' : row === null ? 'Add the row' : 'Save the change'}
+                    <Button disabled={saving} onClick={() => void save()}>
+                        {saving ? 'Adding…' : 'Add the row'}
                     </Button>
                     <Text className="text-xs">It changes the live database at once.</Text>
                 </SheetFooter>
@@ -482,12 +427,26 @@ function DeleteRowButton({
     onDeleted: (message: string) => void;
 }) {
     const [error, setError] = useState<string | null>(null);
+    const [open, setOpen] = useState(false);
+    const [deleting, setDeleting] = useState(false);
 
     return (
-        <AlertDialog onOpenChange={() => setError(null)}>
+        <AlertDialog
+            open={open}
+            onOpenChange={(next) => {
+                setOpen(next);
+                setError(null);
+            }}
+        >
             <AlertDialogTrigger asChild>
-                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-red-600 dark:text-red-400">
-                    Delete
+                <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label="Delete this row"
+                    title="Delete this row"
+                    className="size-7 p-0 text-zinc-400 hover:text-red-600 dark:hover:text-red-400"
+                >
+                    <X className="size-4" />
                 </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
@@ -506,18 +465,22 @@ function DeleteRowButton({
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
                     <Button
                         variant="destructive"
+                        disabled={deleting}
                         onClick={async () => {
+                            setDeleting(true);
                             const answer = await runQuery(site, { sql: statement, change: true });
+                            setDeleting(false);
                             if (answer.kind === 'failed') {
                                 setError(answer.message);
                             } else if (answer.kind === 'done' && /^DELETE 0$/m.test(answer.message)) {
                                 setError('No row matched. It may have been deleted already. Reload the rows.');
                             } else {
+                                setOpen(false);
                                 onDeleted('Deleted the row.');
                             }
                         }}
                     >
-                        Delete the row
+                        {deleting ? 'Deleting…' : 'Delete the row'}
                     </Button>
                 </AlertDialogFooter>
             </AlertDialogContent>
@@ -525,12 +488,207 @@ function DeleteRowButton({
     );
 }
 
-/** A page of the table's rows, in primary key order, with Edit and Delete when it has a primary key. */
+type CellEdit = { row: number; column: number; value: Value };
+
+/**
+ * A page of rows whose cells edit in place when the table has a primary key: a click opens the
+ * cell, Enter saves it to the live database and Esc puts it back. Each row's x, just outside the
+ * table, deletes it after asking.
+ */
+function EditableRows({
+    site,
+    table,
+    columns,
+    rows,
+    editable,
+    onChanged,
+}: {
+    site: string;
+    table: Table;
+    columns: string[];
+    rows: Value[][];
+    editable: boolean;
+    onChanged: (message: string) => void;
+}) {
+    const [editing, setEditing] = useState<CellEdit | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const last = columns.length - 1;
+
+    const open = (row: number, column: number) => {
+        if (!editable || saving || (editing?.row === row && editing.column === column)) {
+            return;
+        }
+        setEditing({ row, column, value: rows[row][column] });
+        setError(null);
+    };
+    const cancel = () => {
+        setEditing(null);
+        setError(null);
+    };
+    const save = async (edit: CellEdit) => {
+        const row = rows[edit.row];
+        if (edit.value === row[edit.column]) {
+            cancel();
+            return;
+        }
+        const column = columns[edit.column];
+        setSaving(true);
+        const answer = await runQuery(site, {
+            sql: `UPDATE ${identifier(table.name)} SET ${identifier(column)} = ${literal(edit.value)} WHERE ${whereRow(table, columns, row)}`,
+            change: true,
+        });
+        setSaving(false);
+        if (answer.kind === 'failed') {
+            setError(answer.message);
+            return;
+        }
+        if (answer.kind === 'done' && /^UPDATE 0$/m.test(answer.message)) {
+            setError('No row matched. It may have been changed or deleted since the page loaded. Reload the rows.');
+            return;
+        }
+        cancel();
+        onChanged(`Saved ${column}.`);
+    };
+    const nullable = (column: number) =>
+        table.columns.find((candidate) => candidate.name === columns[column])?.nullable !== false;
+    const cellBorders = (row: number, column: number) =>
+        cn(
+            'border-b border-zinc-200 dark:border-zinc-700',
+            column === 0 && 'border-l',
+            column === last && 'border-r',
+            row === rows.length - 1 && column === 0 && 'rounded-bl-xl',
+            row === rows.length - 1 && column === last && 'rounded-br-xl',
+        );
+
+    return (
+        <div className="space-y-2">
+            {editable && (
+                <Text className="text-xs">
+                    Click a cell to edit it. Enter saves it to the live database, Shift + Enter adds a line, Esc
+                    cancels.
+                </Text>
+            )}
+            <div className="max-h-[65vh] overflow-auto">
+                <table className="w-full border-separate border-spacing-0 text-sm">
+                    <thead className="sticky top-0 z-10 text-zinc-500 dark:text-zinc-400">
+                        <tr>
+                            {columns.map((column, index) => (
+                                <th
+                                    key={index}
+                                    className={cn(
+                                        'border-y border-zinc-200 bg-zinc-50 px-3 py-2 text-start font-mono font-medium whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900',
+                                        index === 0 && 'rounded-tl-xl border-l',
+                                        index === last && 'rounded-tr-xl border-r',
+                                    )}
+                                >
+                                    {column}
+                                </th>
+                            ))}
+                            {editable && <th className="sticky right-0 w-9 bg-background" />}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {rows.map((row, rowIndex) => (
+                            <tr key={rowIndex}>
+                                {row.map((value, index) =>
+                                    editing?.row === rowIndex && editing.column === index ? (
+                                        <td key={index} className={cn(cellBorders(rowIndex, index), 'p-1 align-top')}>
+                                            <Textarea
+                                                autoFocus
+                                                rows={1}
+                                                value={editing.value ?? ''}
+                                                placeholder={editing.value === null ? 'NULL' : undefined}
+                                                disabled={saving}
+                                                onChange={(event) =>
+                                                    setEditing({ ...editing, value: event.target.value })
+                                                }
+                                                onKeyDown={(event) => {
+                                                    if (event.key === 'Enter' && !event.shiftKey) {
+                                                        event.preventDefault();
+                                                        void save(editing);
+                                                    } else if (event.key === 'Escape') {
+                                                        event.preventDefault();
+                                                        cancel();
+                                                    }
+                                                }}
+                                                className="min-h-8 min-w-48 font-mono text-xs"
+                                            />
+                                            <div className="mt-1 flex items-center gap-1">
+                                                <Button
+                                                    size="sm"
+                                                    className="h-6 px-2 text-xs"
+                                                    disabled={saving}
+                                                    onClick={() => void save(editing)}
+                                                >
+                                                    {saving ? 'Saving…' : 'Save'}
+                                                </Button>
+                                                {nullable(index) && (
+                                                    <Button
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-6 px-2 text-xs"
+                                                        disabled={saving}
+                                                        onClick={() => void save({ ...editing, value: null })}
+                                                    >
+                                                        Set NULL
+                                                    </Button>
+                                                )}
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-6 px-2 text-xs"
+                                                    disabled={saving}
+                                                    onClick={cancel}
+                                                >
+                                                    Cancel
+                                                </Button>
+                                            </div>
+                                            {error && (
+                                                <p className="mt-1 max-w-xs text-xs whitespace-pre-wrap text-destructive">
+                                                    {error}
+                                                </p>
+                                            )}
+                                        </td>
+                                    ) : (
+                                        <td
+                                            key={index}
+                                            title={editable ? 'Click to edit' : (value ?? 'NULL')}
+                                            onClick={() => open(rowIndex, index)}
+                                            className={cn(
+                                                cellBorders(rowIndex, index),
+                                                'max-w-xs truncate px-3 py-1.5 font-mono text-xs',
+                                                editable && 'cursor-pointer hover:bg-zinc-50 dark:hover:bg-white/5',
+                                            )}
+                                        >
+                                            {value === null ? <NullValue /> : value}
+                                        </td>
+                                    ),
+                                )}
+                                {editable && (
+                                    <td className="sticky right-0 bg-background ps-1 align-middle">
+                                        <DeleteRowButton
+                                            site={site}
+                                            statement={`DELETE FROM ${identifier(table.name)} WHERE ${whereRow(table, columns, row)}`}
+                                            onDeleted={onChanged}
+                                        />
+                                    </td>
+                                )}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    );
+}
+
+/** A page of the table's rows, in primary key order. */
 function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery: (sql: string) => void }) {
     const [page, setPage] = useState(0);
     const [result, setResult] = useState<Result | null>(null);
     const [loading, setLoading] = useState(false);
-    const [editing, setEditing] = useState<{ row: Value[] | null } | null>(null);
+    const [adding, setAdding] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const keys = table.columns.filter((column) => column.primary);
     const editable = keys.length > 0;
@@ -549,7 +707,7 @@ function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery
     }, [load]);
 
     const changed = (message: string) => {
-        setEditing(null);
+        setAdding(false);
         setNotice(message);
         void load();
     };
@@ -571,7 +729,7 @@ function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery
                 >
                     Query in SQL
                 </Button>
-                <Button size="sm" onClick={() => setEditing({ row: null })}>
+                <Button size="sm" onClick={() => setAdding(true)}>
                     Add a row
                 </Button>
             </div>
@@ -588,30 +746,14 @@ function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery
             ) : rows.length === 0 ? (
                 <Text>{page === 0 ? 'No rows yet.' : 'No more rows.'}</Text>
             ) : (
-                <Rows
+                <EditableRows
+                    key={page}
+                    site={site}
+                    table={table}
                     columns={columns}
                     rows={rows}
-                    actions={
-                        editable
-                            ? (row) => (
-                                  <span className="flex">
-                                      <Button
-                                          variant="ghost"
-                                          size="sm"
-                                          className="h-7 px-2 text-xs"
-                                          onClick={() => setEditing({ row })}
-                                      >
-                                          Edit
-                                      </Button>
-                                      <DeleteRowButton
-                                          site={site}
-                                          statement={`DELETE FROM ${identifier(table.name)} WHERE ${whereRow(table, columns, row)}`}
-                                          onDeleted={changed}
-                                      />
-                                  </span>
-                              )
-                            : undefined
-                    }
+                    editable={editable}
+                    onChanged={changed}
                 />
             )}
             <div className="flex items-center gap-2">
@@ -627,17 +769,7 @@ function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery
                     </Text>
                 )}
             </div>
-            {editing && (
-                <RowSheet
-                    site={site}
-                    table={table}
-                    columns={columns.length > 0 ? columns : table.columns.map((column) => column.name)}
-                    row={editing.row}
-                    open
-                    onClose={() => setEditing(null)}
-                    onSaved={changed}
-                />
-            )}
+            {adding && <AddRowSheet site={site} table={table} onClose={() => setAdding(false)} onSaved={changed} />}
         </div>
     );
 }
