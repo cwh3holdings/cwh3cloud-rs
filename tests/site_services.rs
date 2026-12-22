@@ -174,7 +174,7 @@ async fn the_site_page_lists_its_services_as_php_does(app: Application) -> larav
         .equals("service_rows.4.state", "Off")
         .equals("service_rows.4.detail", "Optional Service")
         .equals("service_rows.5.label", "Storage (S3)")
-        .equals("service_rows.5.state", "Set up")
+        .equals("service_rows.5.state", "Setup done")
         .equals("service_rows.5.detail", "Bucket cwh3-demo")
         .equals("service_rows.6.label", "CDN (CloudFront)")
         .equals("service_rows.6.detail", "Optional Service")
