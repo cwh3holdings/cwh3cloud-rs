@@ -1,6 +1,6 @@
 # Site template
 
-Copy these files into a Laravel Rust app so CWH3 Cloud can deploy it.
+Copy these files into a Laravel Rust app so CWH3 Cloud can deploy it. For a Laravel PHP app, use [templates/site-php](../site-php).
 
 - `.github/workflows/build.yml` builds the app on every push to `main` and attaches `site-build.tar.gz` to a GitHub release named `build-<commit>`, whose notes name the branch. The Console deploys a Site only from Builds of the Site's own branch, so if a Site deploys from another branch, such as `staging`, add it to the workflow's `branches` list.
 

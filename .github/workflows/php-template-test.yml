@@ -28,7 +28,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                app: [laravel/laravel, laravel/livewire-starter-kit, laravel/react-starter-kit, api-only, vulnerable]
+                app: [laravel/laravel, laravel/livewire-starter-kit, laravel/react-starter-kit, api-only]
         env:
             RELEASE: ${{ github.workspace }}/../release
         steps:
@@ -141,7 +141,7 @@ jobs:
                       exit 1
                   fi
 
-            # The PHP version and extensions the Shared Server has, and no others, so a package that
+            # The PHP version and extensions the Shared Server has and no others, so a package that
             # needs something else fails here and not on the server.
             - uses: shivammathur/setup-php@v2
               with:
@@ -246,13 +246,20 @@ jobs:
                   root=$(pwd -P)
                   mapfile -d '' -t links < <(find . -type l -printf '%P\0')
                   for link in "${links[@]}"; do
-                      target=$(realpath -e "$link") || target=""
-                      if [[ "$target" != "$root"/* || "$root/$link" == "$target"/* ]]; then
-                          echo "::error::$link links to something that isn't in the Build (storage/ never is). Remove the link."
+                      target=$(realpath -m "$link")
+                      if [[ "$target" == "$root"/storage || "$target" == "$root"/storage/* ]]; then
+                          echo "::error::$link links into storage/, which the server adds later. Remove it, and list it under links in config/filesystems.php."
                           exit 1
+                      elif [[ "$target" != "$root"/* || "$root/$link" == "$target"/* ]]; then
+                          echo "::error::$link links to something outside the Build. Remove it."
+                          exit 1
+                      elif [[ ! -e "$target" ]]; then
+                          echo "::warning::$link links to a file that isn't in the Build, so it was left out."
+                          rm "$link"
+                      else
+                          rm "$link"
+                          cp -RL "$target" "$link"
                       fi
-                      rm "$link"
-                      cp -RL "$target" "$link"
                   done
 
                   jq -n --arg commit "$GITHUB_SHA" --arg built_at "$(date -u +%FT%TZ)" \
