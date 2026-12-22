@@ -55,6 +55,28 @@ pub fn fake_github() -> client::HttpFake {
         )
 }
 
+/// GitHub as the Create a Site form sees it, with the repository holding a Laravel PHP app, a Laravel
+/// Rust app, both or neither.
+pub fn fake_repository(has_php: bool, has_rust: bool) -> client::HttpFake {
+    let file = |is_there: bool, content: &str| {
+        if is_there {
+            client::response().body(content.to_owned())
+        } else {
+            client::response().status(404)
+        }
+    };
+
+    fake_github()
+        .with(
+            "api.github.com/repos/*/contents/composer.json*",
+            file(has_php, r#"{"require":{"laravel/framework":"^13.0"}}"#),
+        )
+        .with(
+            "api.github.com/repos/*/contents/Cargo.toml*",
+            file(has_rust, "[dependencies]\nlaravel-rust = \"=0.3.0\"\n"),
+        )
+}
+
 /// A throwaway private key for the tests' GitHub App, in the PKCS#1 form GitHub hands out, made with
 /// OpenSSL the first time it's needed so no key is ever kept in the repository.
 pub fn github_app_key() -> &'static str {
