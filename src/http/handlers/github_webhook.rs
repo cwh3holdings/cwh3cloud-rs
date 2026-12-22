@@ -66,7 +66,6 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         .await?
         .into_iter()
         .filter(|site| site.repository.to_lowercase() == repository)
-        .filter(Site::can_be_deployed)
         .filter(|site| push.reference == format!("refs/heads/{}", site.branch))
         .collect();
 

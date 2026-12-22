@@ -183,12 +183,6 @@ impl Site {
         self.kind == SiteKind::Php
     }
 
-    /// Whether the Console can deploy the Site. PHP Sites can be created, but
-    /// `cwh3-site-deploy` only takes a Rust Site's Builds so far.
-    pub fn can_be_deployed(&self) -> bool {
-        !self.is_php()
-    }
-
     /// Whether this is the Console itself, which bootstrap.sh installs and its own scripts deploy.
     pub fn is_console(&self) -> bool {
         self.name == Self::CONSOLE
