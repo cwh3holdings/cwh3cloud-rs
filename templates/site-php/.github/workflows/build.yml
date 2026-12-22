@@ -117,9 +117,9 @@ jobs:
               with:
                   php-version: '8.5'
                   extensions: >-
-                      none, bcmath, ctype, curl, dom, exif, fileinfo, filter, gd, iconv, intl, mbstring, opcache,
-                      openssl, pdo, pdo_pgsql, pgsql, phar, posix, readline, simplexml, sockets, sodium, tokenizer,
-                      xml, xmlreader, xmlwriter, xsl, zip
+                      none, bcmath, calendar, ctype, curl, dom, exif, ffi, fileinfo, ftp, gd, gettext, iconv, intl,
+                      mbstring, opcache, pdo, pdo_pgsql, pgsql, phar, posix, readline, shmop, simplexml, sockets,
+                      sodium, sysvmsg, sysvsem, sysvshm, tokenizer, xml, xmlreader, xmlwriter, xsl, zip
                   tools: composer:v2
                   coverage: none
 
@@ -218,7 +218,7 @@ jobs:
                   for link in "${links[@]}"; do
                       target=$(realpath -e "$link") || target=""
                       if [[ "$target" != "$root"/* || "$root/$link" == "$target"/* ]]; then
-                          echo "::error::$link links to something that isn't in the Build. Refusing to publish it."
+                          echo "::error::$link links to something that isn't in the Build (storage/ never is). Remove the link."
                           exit 1
                       fi
                       rm "$link"

@@ -25,6 +25,10 @@ jobs:
         name: Build
         # Same Ubuntu release as the Shared Server.
         runs-on: ubuntu-24.04
+        strategy:
+            fail-fast: false
+            matrix:
+                app: [laravel/laravel, laravel/livewire-starter-kit, laravel/react-starter-kit, api-only, vulnerable]
         env:
             RELEASE: ${{ github.workspace }}/../release
         steps:
@@ -34,8 +38,11 @@ jobs:
                   persist-credentials: false
 
             - name: TEST ONLY - put a plain Laravel app in the repo's place
+              env:
+                  SKELETON: ${{ contains(matrix.app, '/') && matrix.app || 'laravel/laravel' }}
+                  APP: ${{ matrix.app }}
               run: |
-                  composer create-project --no-install --no-scripts --no-interaction laravel/laravel "$RUNNER_TEMP/app"
+                  composer create-project --no-install --no-scripts --no-interaction "$SKELETON" "$RUNNER_TEMP/app"
                   cd "$RUNNER_TEMP/app"
                   mkdir -p packages/hello/src
                   echo '{"name":"local/hello","version":"1.0.0","autoload":{"psr-4":{"Local\\Hello\\":"src/"}}}' > packages/hello/composer.json
@@ -43,7 +50,13 @@ jobs:
                   composer config repositories.hello path packages/hello
                   composer require --no-install --no-scripts --no-interaction local/hello:1.0.0
                   ln -s ../README.md docs-link.md && mv docs-link.md config/readme-link.md
-                  npm install --package-lock-only --no-audit --no-fund
+                  if [[ $APP == vulnerable ]]; then
+                      composer config audit.block-insecure false
+                      composer config policy.advisories.block false || true
+                      composer require --no-install --no-scripts --no-interaction phpseclib/phpseclib:3.0.0
+                  fi
+                  if [[ $APP == api-only ]]; then rm -f package.json package-lock.json vite.config.js; echo '<h1>api</h1>' > resources/views/welcome.blade.php
+                  else npm install --package-lock-only --no-audit --no-fund; fi
                   cd "$GITHUB_WORKSPACE"
                   git rm -rfq . && git clean -fdxq
                   cp -a "$RUNNER_TEMP/app/." .
@@ -134,9 +147,9 @@ jobs:
               with:
                   php-version: '8.5'
                   extensions: >-
-                      none, bcmath, ctype, curl, dom, exif, fileinfo, filter, gd, iconv, intl, mbstring, opcache,
-                      openssl, pdo, pdo_pgsql, pgsql, phar, posix, readline, simplexml, sockets, sodium, tokenizer,
-                      xml, xmlreader, xmlwriter, xsl, zip
+                      none, bcmath, calendar, ctype, curl, dom, exif, ffi, fileinfo, ftp, gd, gettext, iconv, intl,
+                      mbstring, opcache, pdo, pdo_pgsql, pgsql, phar, posix, readline, shmop, simplexml, sockets,
+                      sodium, sysvmsg, sysvsem, sysvshm, tokenizer, xml, xmlreader, xmlwriter, xsl, zip
                   tools: composer:v2
                   coverage: none
 
@@ -203,7 +216,7 @@ jobs:
               env:
                   # Vite writes VITE_ settings into the assets, and the Site's .env isn't here. Add the ones
                   # the app needs in the repo's Settings > Secrets and variables > Actions > Variables.
-                  VARIABLES: ${{ toJSON(vars) }}
+                  VARIABLES: '{"VITE_APP_NAME":"It''s a $(test) app","OTHER":"no"}'
               run: |
                   cd "$RELEASE"
                   set -a
@@ -235,7 +248,7 @@ jobs:
                   for link in "${links[@]}"; do
                       target=$(realpath -e "$link") || target=""
                       if [[ "$target" != "$root"/* || "$root/$link" == "$target"/* ]]; then
-                          echo "::error::$link links to something that isn't in the Build. Refusing to publish it."
+                          echo "::error::$link links to something that isn't in the Build (storage/ never is). Remove the link."
                           exit 1
                       fi
                       rm "$link"
@@ -248,28 +261,20 @@ jobs:
                   tar -czf site-build.tar.gz --hard-dereference -C "$RELEASE" .
                   sha256sum site-build.tar.gz > site-build.tar.gz.sha256
 
-            - name: Publish the Build as a release
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: |
-                  tag="build-${GITHUB_SHA::12}"
-                  # The Console deploys a Site only from Builds whose notes name the Site's branch.
-                  line="branch=$GITHUB_REF_NAME"
-                  if notes=$(gh release view "$tag" --json body --jq .body 2>/dev/null); then
-                      # The same commit was already built from another branch: add this one.
-                      if ! grep -qxF "$line" <<<"$notes"; then
-                          gh release edit "$tag" --notes "$notes"$'\n'"$line"
-                      fi
-                  else
-                      gh release create "$tag" site-build.tar.gz site-build.tar.gz.sha256 \
-                          --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::12}" \
-                          --notes "Built from $GITHUB_SHA on $GITHUB_REF_NAME."$'\n\n'"$line" --prerelease
-                  fi
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: ${{ strategy.job-index }}
+                  path: site-build.tar.gz*
 
     deploy:
         name: Run the Build like a Deployment
         needs: build
+        if: always()
         runs-on: ubuntu-24.04
+        strategy:
+            fail-fast: false
+            matrix:
+                index: [0, 1, 2, 3]
         services:
             postgres:
                 image: postgres:16
@@ -282,15 +287,16 @@ jobs:
             - uses: shivammathur/setup-php@v2
               with:
                   php-version: '8.5'
-                  extensions: none, bcmath, ctype, curl, dom, exif, fileinfo, filter, gd, iconv, intl, mbstring, opcache, openssl, pdo, pdo_pgsql, pgsql, phar, posix, readline, simplexml, sockets, sodium, tokenizer, xml, xmlreader, xmlwriter, xsl, zip
+                  extensions: none, bcmath, calendar, ctype, curl, dom, exif, ffi, fileinfo, ftp, gd, gettext, iconv, intl, mbstring, opcache, pdo, pdo_pgsql, pgsql, phar, posix, readline, shmop, simplexml, sockets, sodium, sysvmsg, sysvsem, sysvshm, tokenizer, xml, xmlreader, xmlwriter, xsl, zip
                   tools: none
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ${{ matrix.index }}
             - name: Deploy it
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   php -m | tr '\n' ' '
-                  gh release download "build-${GITHUB_SHA::12}" -R "$GITHUB_REPOSITORY"
-                  gh release view "build-${GITHUB_SHA::12}" -R "$GITHUB_REPOSITORY"
                   sha256sum --check site-build.tar.gz.sha256
                   if tar -tvzf site-build.tar.gz | grep -vE '^[-d]'; then echo "links"; exit 1; fi
                   mkdir -p site/shared site/releases/r1
@@ -324,4 +330,4 @@ jobs:
                   sleep 2
                   curl -fsS -o /dev/null -w 'up %{http_code}\n' http://127.0.0.1:8000/up
                   curl -fsS -o page.html -w 'home %{http_code}\n' http://127.0.0.1:8000/
-                  grep -o 'build/assets/[^"]*' page.html | sort -u | while read -r a; do curl -fsS -o /dev/null -w "$a %{http_code} %{size_download}\n" "http://127.0.0.1:8000/$a"; done
+                  grep -o 'build/assets/[^"]*' page.html | sort -u > assets || true; grep -rl "It's a " public/build | head -3 || true; cat assets | while read -r a; do curl -fsS -o /dev/null -w "$a %{http_code} %{size_download}\n" "http://127.0.0.1:8000/$a"; done
