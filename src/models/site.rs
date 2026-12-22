@@ -2,9 +2,10 @@ use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
-/// What a Site runs. It is chosen when the Site is created and never changes. The Shared Server's
+/// What a Site runs. It is read from the Site's repository when the Site is created
+/// (`support::site_kind`) and never changes. The Shared Server's
 /// scripts keep it too, as `SITE_KIND` (`server/lib/cwh3-site.sh`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteKind {
     /// A Laravel Rust app: one binary.
@@ -89,6 +90,15 @@ pub struct Site {
     pub cdn_output: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl SiteKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Laravel Rust",
+            Self::Php => "Laravel PHP",
+        }
+    }
 }
 
 impl Site {

@@ -196,18 +196,40 @@ impl Repository {
         Ok(response.bytes().to_vec())
     }
 
+    /// A text file on `branch`, or `None` when the branch has no such file.
+    pub async fn file(&self, path: &str, branch: &str) -> laravel::Result<Option<String>> {
+        let response = self
+            .authenticated(request("application/vnd.github.raw+json"))
+            .get(format!("/repos/{}/contents/{path}", self.name))
+            .query([("ref", branch)])
+            .await?;
+        if response.status() == 404 {
+            return Ok(None);
+        }
+
+        Ok(Some(response.ensure_successful()?.text().to_string()))
+    }
+
     fn client(&self) -> PendingRequest {
+        self.authenticated(api())
+    }
+
+    fn authenticated(&self, request: PendingRequest) -> PendingRequest {
         match &self.token {
-            Some(token) => api().token(token),
-            None => api(),
+            Some(token) => request.token(token),
+            None => request,
         }
     }
 }
 
 fn api() -> PendingRequest {
+    request("application/vnd.github+json")
+}
+
+fn request(accept: &str) -> PendingRequest {
     client::base_url(API_URL)
         .header("user-agent", "cwh3-console")
-        .header("accept", "application/vnd.github+json")
+        .header("accept", accept)
         .timeout(30.seconds())
 }
 

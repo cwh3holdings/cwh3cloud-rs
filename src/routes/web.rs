@@ -77,6 +77,7 @@ pub fn routes(route: &mut Router) {
             route.post("/server/updates", server_updates::store);
             route.post("/server/updates/ubuntu", server_updates::install_ubuntu);
             route.get("/sites/create", sites::create);
+            route.get("/repositories/kind", sites::detect_kind);
             route.post("/sites", sites::store);
             route.post("/sites/connect", sites::connect);
             route.get("/sites/{site}", sites::show);

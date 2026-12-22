@@ -19,7 +19,7 @@ With about 500 MB free beside three Rust Sites, that leaves room for about six q
 
 ## Consequences
 
-- Each Site has a kind, Rust or PHP, chosen when it is created. Deployments, Reverts, Commands, the queue and the scheduler each run the right program for that kind (the Site's binary, or `php artisan`).
+- Each Site has a kind, Rust or PHP, read from its repo when it is created. Deployments, Reverts, Commands, the queue and the scheduler each run the right program for that kind (the Site's binary, or `php artisan`).
 - Caddy reaches a PHP Site through its PHP-FPM socket instead of a local port. The Site still has a local port, where Caddy answers for it, so health checks work the same for both kinds.
 - Bootstrap installs PHP 8.5 and its extensions, about 100 MB of disk, even before any PHP Site exists.
 - A PHP Site's Deployment can't run `composer install` on the server, so a Site repo needs the PHP workflow from this repo's Site template.

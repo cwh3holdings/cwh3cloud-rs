@@ -25,6 +25,7 @@ pub mod site_database;
 pub mod site_email;
 pub mod site_environment;
 pub mod site_inspect;
+pub mod site_kind;
 pub mod site_logs;
 pub mod site_main_domain;
 pub mod site_query;
