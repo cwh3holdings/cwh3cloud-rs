@@ -32,6 +32,26 @@ pub struct QueueStatus {
     pub failed: Option<u64>,
 }
 
+impl QueueStatus {
+    /// What the queue is doing, in words, so `inactive` isn't read as broken. `server_updating`
+    /// says whether a server update that starts the watcher is running or about to.
+    pub fn describe(&self, server_updating: bool) -> &'static str {
+        match self.worker.as_str() {
+            _ if !self.enabled => "Off: jobs wait until it is turned on.",
+            "active" => "Healthy: running jobs now.",
+            "failed" => "Broken: the worker kept crashing. The server tries it again every few minutes.",
+            "inactive" if self.watched => {
+                "Healthy: on, with no worker running because no job is due. One starts within seconds of a job being queued."
+            }
+            "inactive" if server_updating => {
+                "The server is being updated, which finishes by itself. Waiting jobs run right after it."
+            }
+            "inactive" => "Broken: the server's queue checker, which starts the worker, isn't running.",
+            _ => "The worker is starting or stopping.",
+        }
+    }
+}
+
 /// The Site's scheduler, from `cwh3-site-schedule NAME status`.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ScheduleStatus {
@@ -142,6 +162,20 @@ mod tests {
         assert_eq!(status.connection, None);
         assert_eq!(status.waiting, None);
         assert_eq!(status.failed, None);
+    }
+
+    #[test]
+    fn a_worker_that_isnt_running_is_only_broken_when_nothing_will_start_it() {
+        let asleep = queue_status("enabled=yes\nworker=inactive\nwatcher=active\n");
+        assert!(asleep.describe(false).starts_with("Healthy: on"));
+
+        // Between the Console's update and the server's, the watcher may not be there yet.
+        let unwatched = queue_status("enabled=yes\nworker=inactive\nwatcher=inactive\n");
+        assert!(unwatched.describe(true).starts_with("The server is being updated"));
+        assert!(unwatched.describe(false).starts_with("Broken"));
+
+        let off = queue_status("enabled=no\nworker=inactive\nwatcher=active\n");
+        assert!(off.describe(false).starts_with("Off"));
     }
 
     #[test]

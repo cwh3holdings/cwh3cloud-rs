@@ -1,3 +1,4 @@
+import { ServerUpdateFix, useServerUpdating } from '@/components/server-update';
 import { TextLink } from '@/components/typography';
 
 export type ServiceState = 'running' | 'restarting' | 'failed' | 'stopped' | 'idle' | 'off' | 'unknown';
@@ -9,8 +10,16 @@ export function isDown(state: ServiceState): boolean {
     return state === 'failed' || state === 'stopped';
 }
 
+/**
+ * Whether the queue worker isn't running when it should be. A server update starts what starts a
+ * Site's worker, so a stopped worker is no problem during one.
+ */
+export function isWorkerDown(services: Services, serverUpdating: boolean): boolean {
+    return services?.worker === 'failed' || (services?.worker === 'stopped' && !serverUpdating);
+}
+
 /** A short label for the Dashboard's badge when the app or its worker isn't running, or null. */
-export function servicesBadge(services: Services): ['red' | 'amber', string] | null {
+export function servicesBadge(services: Services, serverUpdating: boolean): ['red' | 'amber', string] | null {
     if (!services) {
         return null;
     }
@@ -23,7 +32,7 @@ export function servicesBadge(services: Services): ['red' | 'amber', string] | n
     if (services.app === 'restarting') {
         return ['amber', 'App restarting'];
     }
-    if (isDown(services.worker)) {
+    if (isWorkerDown(services, serverUpdating)) {
         return ['amber', 'Queue worker down'];
     }
     return null;
@@ -31,6 +40,7 @@ export function servicesBadge(services: Services): ['red' | 'amber', string] | n
 
 /** What's wrong with the Site's app or queue worker, and how to get it running, or null when nothing is. */
 export function ServicesProblem({ siteName, services }: { siteName: string; services: Services }) {
+    const serverUpdating = useServerUpdating();
     if (!services) {
         return null;
     }
@@ -55,12 +65,16 @@ export function ServicesProblem({ siteName, services }: { siteName: string; serv
             </>
         );
     }
-    if (services.worker === 'stopped') {
-        return (
+    if (isWorkerDown(services, serverUpdating)) {
+        return siteName === 'console' ? (
+            <>
+                The Console's own queue worker isn't running, so Deployments and Site setups are waiting.{' '}
+                <ServerUpdateFix />
+            </>
+        ) : (
             <>
                 The server's queue checker, which starts the worker when there are jobs, isn't running, so queued jobs
-                are waiting. <strong>Update server</strong> on the{' '}
-                <TextLink href="/server/updates">Updates page</TextLink> starts it again.
+                are waiting. <ServerUpdateFix />
             </>
         );
     }

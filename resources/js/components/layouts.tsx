@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { AppLogoIcon } from '@/components/app-logo-icon';
 import { AppSidebar } from '@/components/app-sidebar';
+import { ServerUpdatingNotice } from '@/components/server-update';
 import { Heading, Subheading } from '@/components/typography';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -96,6 +97,7 @@ export function AppLayout({
                             </div>
                             {actions}
                         </div>
+                        <ServerUpdatingNotice />
                         {children}
                     </main>
                 </SidebarInset>

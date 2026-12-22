@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 
 import { Callout } from '@/components/callout';
 import { AppLayout } from '@/components/layouts';
+import { ServerUpdateFix } from '@/components/server-update';
 import { Text, TextLink } from '@/components/typography';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -158,8 +159,8 @@ export default function Logs(props: Props) {
                     heading={isRequests ? "The access log couldn't be read" : "The logs couldn't be read"}
                 >
                     The server didn't hand {isRequests ? 'it' : 'them'} over. If{' '}
-                    {isRequests ? 'requests have' : 'logs have'} never shown here, run a Server Update (sudo
-                    cwh3-update) so the Console is allowed to read {isRequests ? 'it' : 'them'}.
+                    {isRequests ? 'requests have' : 'logs have'} never shown here, the Console may not be allowed to
+                    read {isRequests ? 'it' : 'them'} yet. <ServerUpdateFix />
                 </Callout>
             ) : (
                 <>

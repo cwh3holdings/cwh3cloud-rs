@@ -132,7 +132,7 @@ impl RunDeployment {
                 if site.is_console() {
                     console_update::forget().await;
                     // The new Build checks, once it is running, whether its server setup differs.
-                    UpdateServerIfChanged.dispatch().delay(2.minutes()).await?;
+                    UpdateServerIfChanged.dispatch().delay(1.minutes()).await?;
                 }
                 update!(deployment {
                     release: Some(live.release)

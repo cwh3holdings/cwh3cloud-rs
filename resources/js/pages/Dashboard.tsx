@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { duration, shortSha, timeAgo, timeFromNow } from '@/lib/time';
 import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
+import { useServerUpdating } from '@/components/server-update';
 import { type Services, servicesBadge } from '@/components/site-services';
 
 type Site = {
@@ -77,11 +78,11 @@ type ServerUpdates = {
 type BadgeVariant = 'green' | 'red' | 'amber' | 'blue' | 'zinc';
 
 /** One badge for every kind of update, as PHP's Console words it. "Up to date" only when the server's scripts are current and no update is waiting. */
-function serverUpdatesBadge(updates: ServerUpdates): [BadgeVariant, string] {
+function serverUpdatesBadge(updates: ServerUpdates, serverUpdating: boolean): [BadgeVariant, string] {
     const waiting = (updates.ubuntu?.total ?? 0) + (updates.tools?.updates ?? 0);
     const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-    if (updates.last_run === 'running' || updates.ubuntu_running) {
+    if (serverUpdating || updates.last_run === 'running' || updates.ubuntu_running) {
         return ['blue', 'Updating'];
     }
     if (updates.last_run === 'failed') {
@@ -103,7 +104,7 @@ function serverUpdatesBadge(updates: ServerUpdates): [BadgeVariant, string] {
 }
 
 function ServerUpdatesCard({ updates }: { updates: ServerUpdates }) {
-    const [variant, label] = serverUpdatesBadge(updates);
+    const [variant, label] = serverUpdatesBadge(updates, useServerUpdating());
     const { ubuntu, tools } = updates;
     const withUpdates = tools?.tools.filter((tool) => tool.has_update) ?? [];
 
@@ -436,14 +437,17 @@ function ServerLogin({ command, siteNames }: { command: string | null; siteNames
 }
 
 /** One badge that sums up the Site: still being set up, its app not running, down, partly down or up. */
-function summary(site: Site): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
+function summary(
+    site: Site,
+    serverUpdating: boolean,
+): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
     if (site.setup_status === 'failed') {
         return ['red', 'Setup failed'];
     }
     if (site.setup_status === 'queued' || site.setup_status === 'running') {
         return ['blue', 'Setting up'];
     }
-    const servicesProblem = servicesBadge(site.services);
+    const servicesProblem = servicesBadge(site.services, serverUpdating);
     if (servicesProblem && servicesProblem[0] === 'red') {
         return servicesProblem;
     }
@@ -463,7 +467,7 @@ function summary(site: Site): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'gre
 }
 
 function SiteCard({ site }: { site: Site }) {
-    const [variant, label] = summary(site);
+    const [variant, label] = summary(site, useServerUpdating());
     const sha = shortSha(site.live_commit);
 
     return (

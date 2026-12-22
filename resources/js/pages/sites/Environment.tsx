@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { Callout } from '@/components/callout';
 import { AppLayout } from '@/components/layouts';
+import { ServerUpdateFix } from '@/components/server-update';
 import { SectionHeader, Text, TextLink } from '@/components/typography';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -202,8 +203,8 @@ export default function Environment(props: Props) {
             )}
             {contents === null || sha256 === null ? (
                 <Callout variant="warning" icon={<TriangleAlert />} heading="The .env couldn't be read">
-                    The server didn't hand it over. If this Site is new, run a Server Update (sudo cwh3-update) so the
-                    Console is allowed to read it.
+                    The server didn't hand it over. If this Site is new, the Console may not be allowed to read it yet.{' '}
+                    <ServerUpdateFix />
                 </Callout>
             ) : editing ? (
                 <Editor {...props} contents={contents} sha256={sha256} onSaved={() => setEditing(false)} />

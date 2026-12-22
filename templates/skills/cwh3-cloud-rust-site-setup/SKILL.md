@@ -194,7 +194,7 @@ The Console has a read-only MCP server at `/mcp` on the Console's own address (t
 - `list-env-names`: the names of the settings in the Site's `.env` (never the values), to check one a feature needs is set.
 - `get-database-schema`: the tables in the Site's database with their columns and foreign keys (never rows).
 - `list-backups`: the Site's database Backups (one a night), newest first, with each one's time, size and whether it is in S3 or still on the server. Only the Console's owner can take or restore one.
-- `get-server-status`: the Site's queue (on or off, the worker's state, which is `inactive` while there are no jobs, jobs waiting and failed), and whether the Shared Server is healthy: its services, memory, disk and load.
+- `get-server-status`: the Site's queue (on or off, how it is doing in words, the worker's state, which is `inactive` while there are no jobs, jobs waiting and failed), and whether the Shared Server is healthy: its services, memory, disk and load.
 
 It can't change anything, and it only ever answers about the one Site its token belongs to. To connect:
 

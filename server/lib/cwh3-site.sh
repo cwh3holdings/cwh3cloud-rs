@@ -233,6 +233,7 @@ check_console_release() {
 schedule_console_restart() {
 	local previous="$1"
 	systemd-run --quiet --collect --unit "cwh3-console-restart-$(date +%s)" --on-active=5 \
+		--timer-property=AccuracySec=1s \
 		/opt/cwh3/bin/cwh3-console-restart "$previous"
 }
 
