@@ -34,8 +34,9 @@ export default function Skills({ skills, install_url }: Props) {
                     Claude skills
                 </Heading>
                 <Text className="text-base">
-                    These skills teach Claude how to get a Laravel Rust app ready to run on CWH3 Cloud. Give this page's
-                    address to a Claude session in the app's repo and ask it to install them.
+                    These skills teach Claude how to get a Laravel app, Laravel Rust or Laravel PHP, ready to run on
+                    CWH3 Cloud. Give this page's address to a Claude session in the app's repo and ask it to install
+                    them.
                 </Text>
             </header>
 

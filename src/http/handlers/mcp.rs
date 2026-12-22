@@ -51,7 +51,16 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
     let params = message.get("params").cloned().unwrap_or(Value::Null);
 
     match method {
-        "initialize" => Ok(result(id, initialize(&params, &agent))),
+        "initialize" => {
+            let instructions = match &agent {
+                Agent::Server(_) => agent_tools::SERVER_INSTRUCTIONS.to_owned(),
+                Agent::Site(token) => match Site::find(token.site_id).await? {
+                    Some(site) => agent_tools::instructions(&site),
+                    None => return Ok(error(id, INVALID_REQUEST, "This token's Site no longer exists.")),
+                },
+            };
+            Ok(result(id, initialize(&params, &instructions)))
+        }
         "ping" => Ok(result(id, json!({}))),
         "tools/list" => Ok(result(
             id,
@@ -94,7 +103,7 @@ pub async fn stream(request: Request) -> laravel::Result<Response> {
     Ok((StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")], "").into_response())
 }
 
-fn initialize(params: &Value, agent: &Agent) -> Value {
+fn initialize(params: &Value, instructions: &str) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = PROTOCOL_VERSIONS
         .into_iter()
@@ -105,10 +114,7 @@ fn initialize(params: &Value, agent: &Agent) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "CWH3 Cloud", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": match agent {
-            Agent::Site(_) => agent_tools::INSTRUCTIONS,
-            Agent::Server(_) => agent_tools::SERVER_INSTRUCTIONS,
-        },
+        "instructions": instructions,
     })
 }
 

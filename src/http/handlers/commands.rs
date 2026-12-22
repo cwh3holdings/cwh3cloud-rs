@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 
 use crate::jobs::RunSiteCommand;
 use crate::models::{Site, SiteCommand};
-use crate::support::site_commands;
+use crate::support::{artisan, site_commands};
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-command";
 
@@ -18,7 +18,7 @@ pub struct ShowCommands {
 }
 
 /// The command box, the commands run before, and, when asked for, the commands the Site has and
-/// one command's arguments and options.
+/// one command's arguments and options. A PHP Site's commands are artisan's.
 pub async fn show(site: Site, Query(query): Query<ShowCommands>) -> laravel::Result<Page> {
     if site.is_console() {
         return Err(laravel::abort(404));
@@ -67,7 +67,7 @@ pub async fn store(site: Site, Valid(form): Valid<RunCommand>) -> laravel::Resul
         return Err(laravel::abort(404));
     }
 
-    let arguments = match site_commands::checked_arguments(form.command.trim()) {
+    let arguments = match site_commands::checked_arguments(form.command.trim(), site.kind) {
         Ok(arguments) => arguments,
         Err(error) => invalid!(command => error.to_string()),
     };
@@ -84,33 +84,48 @@ struct NamedHelp {
 
 /// What the Site's `help` says about one command, with `help: None` when it couldn't be read.
 async fn command_help(site: &Site, name: String) -> laravel::Result<Option<NamedHelp>> {
-    if !site_commands::is_command_name(&name) {
+    if !site_commands::is_command_name_for(&name, site.kind) {
         return Ok(None);
     }
 
-    let result = Process::new(["sudo", "-n", SCRIPT, &site.name, "help", &name])
-        .timeout(1.minutes())
-        .run()
-        .await?;
-    let help = if result.failed() {
-        None
-    } else {
-        site_commands::command_help(&result.output())
-    };
+    let mut arguments = vec!["help", &name];
+    if site.is_php() {
+        arguments.push("--format=json");
+    }
+    let help = output_of(site, &arguments).await?.and_then(|output| {
+        if site.is_php() {
+            artisan::command_help(&output)
+        } else {
+            site_commands::command_help(&output)
+        }
+    });
 
     Ok(Some(NamedHelp { name, help }))
 }
 
 /// The commands the Site's live Deployment has, or `None` when they couldn't be listed.
 async fn available(site: &Site) -> laravel::Result<Option<Vec<site_commands::CommandGroup>>> {
-    let result = Process::new(["sudo", "-n", SCRIPT, &site.name, "list"])
-        .timeout(1.minutes())
-        .run()
-        .await?;
-    if result.failed() {
-        return Ok(None);
-    }
+    let groups = if site.is_php() {
+        let Some(list) = output_of(site, &["list", "--format=json"]).await? else {
+            return Ok(None);
+        };
+        let own = output_of(site, &["--app-commands"]).await?.unwrap_or_default();
+        artisan::available(&list, &artisan::own_commands(&own))
+    } else {
+        let Some(list) = output_of(site, &["list"]).await? else {
+            return Ok(None);
+        };
+        site_commands::available(&list)
+    };
 
-    let groups = site_commands::available(&result.output());
     Ok((!groups.is_empty()).then_some(groups))
+}
+
+/// What one of the Site's commands that only reads printed, or `None` when it failed.
+async fn output_of(site: &Site, arguments: &[&str]) -> laravel::Result<Option<String>> {
+    let mut command = vec!["sudo", "-n", SCRIPT, &site.name];
+    command.extend_from_slice(arguments);
+    let result = Process::new(command).timeout(1.minutes()).run().await?;
+
+    Ok(result.successful().then(|| result.output().into_owned()))
 }

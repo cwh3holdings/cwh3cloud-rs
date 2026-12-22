@@ -423,8 +423,8 @@ function ServerLogin({ command, siteNames }: { command: string | null; siteNames
                         <Heading>Then, on the server, to work as a Site</Heading>
                         <Text>
                             A Site&apos;s Linux user has no login shell, so su doesn&apos;t work. This opens a shell as
-                            the Site&apos;s user in its live Deployment, where ./app runs the Site&apos;s commands and
-                            they can ask questions. Type exit to go back to ubuntu.
+                            the Site&apos;s user in its live Deployment, where ./app (php artisan on a PHP Site) runs
+                            the Site&apos;s commands and they can ask questions. Type exit to go back to ubuntu.
                         </Text>
                         {siteNames.map((name) => (
                             <CopyBlock key={name} text={`sudo -u ${name} -H bash -c 'cd ~/current && exec bash'`} />

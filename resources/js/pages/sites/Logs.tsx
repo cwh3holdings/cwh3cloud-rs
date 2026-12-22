@@ -17,7 +17,9 @@ import { timeAgo } from '@/lib/time';
 /** The most entries the page shows at once. */
 const MAX_ENTRIES = 300;
 
-type Level = 'error' | 'warning' | 'info' | 'debug' | 'trace';
+type Level = 'emergency' | 'alert' | 'critical' | 'error' | 'warning' | 'notice' | 'info' | 'debug' | 'trace';
+
+type LogFile = { name: string; size: number; modified_at: string | null };
 
 type Entry = {
     time: string | null;
@@ -28,10 +30,13 @@ type Entry = {
 };
 
 type Props = {
-    site: { name: string };
+    site: { name: string; kind: 'rust' | 'php' };
+    /** A PHP Site's log files, the one written to last first. */
+    files: LogFile[];
     entries: Entry[] | null;
     is_whole: boolean;
 } & (
+    | { log: 'file'; file: LogFile; bytes: number; max_bytes: number }
     | { log: 'journal'; lines: number; max_lines: number }
     | { log: 'requests'; bytes: number; max_bytes: number; log_size: number | null }
 );
@@ -41,8 +46,12 @@ type Log = Props['log'];
 type Shown = 'all' | 'warning' | 'error';
 
 const LEVEL_COLORS = {
+    emergency: 'red',
+    alert: 'red',
+    critical: 'red',
     error: 'red',
     warning: 'amber',
+    notice: 'blue',
     info: 'blue',
     debug: 'zinc',
     trace: 'zinc',
@@ -54,22 +63,32 @@ const SOURCE_LABELS = {
     scheduler: 'Scheduler',
 } as const;
 
+/** An entry whose level isn't known is always shown, so nothing unexpected is hidden. */
 function isShown(entry: Entry, shown: Shown): boolean {
-    if (shown === 'error') {
-        return entry.level === 'error';
+    if (shown === 'all' || entry.level === null) {
+        return true;
     }
-    if (shown === 'warning') {
-        return entry.level === 'error' || entry.level === 'warning';
-    }
-    return true;
+    return LEVEL_COLORS[entry.level] === 'red' || (shown === 'warning' && entry.level === 'warning');
 }
 
-function plural(count: number, word: string): string {
-    return `${count} ${word}${count === 1 ? '' : 's'}`;
+const SELECT =
+    'h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-base shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm dark:border-white/10 dark:bg-white/10';
+
+/** Which part of the log the page read, such as "The last 256 KB of php-fpm.log (3 MB)". */
+function whatWasRead(props: Props): string {
+    if (props.log === 'journal') {
+        return props.is_whole ? 'Everything the journal still has' : `The last ${props.lines.toLocaleString()} lines`;
+    }
+    const [name, size] = props.log === 'file' ? [props.file.name, props.file.size] : ['the access log', props.log_size];
+    if (props.is_whole) {
+        return props.log === 'file' ? `The whole of ${name}` : 'The whole access log';
+    }
+    return `The last ${formatBytes(props.bytes)} of ${name} (${formatBytes(size ?? 0)})`;
 }
 
 export default function Logs(props: Props) {
-    const { site, entries, is_whole } = props;
+    const { site, files, entries, is_whole } = props;
+    const isPhp = site.kind === 'php';
     const [shown, setShown] = useState<Shown>('all');
     const [search, setSearch] = useState('');
 
@@ -80,18 +99,32 @@ export default function Logs(props: Props) {
         );
     }, [entries, shown, search]);
 
-    const read = (query: { log?: Log; lines?: number; bytes?: number }) =>
+    /** The query that shows a log. A log file's comes from its name; a Rust Site opens on its journal. */
+    const queryFor = (log: Log, file?: string): { log?: Log; file?: string } => {
+        if (log === 'file') {
+            return { file };
+        }
+        return log === 'journal' && !isPhp ? {} : { log };
+    };
+
+    const read = (query: { lines?: number; bytes?: number }) =>
         router.get(
             `/sites/${site.name}/logs`,
-            { ...(props.log === 'requests' ? { log: 'requests' } : {}), ...query },
+            { ...queryFor(props.log, props.log === 'file' ? props.file.name : undefined), ...query },
             {
                 preserveScroll: true,
                 preserveState: true,
             },
         );
 
-    const pick = (log: Log) =>
-        router.get(`/sites/${site.name}/logs`, log === 'requests' ? { log } : {}, { preserveScroll: true });
+    /** The picker's values: the journal, the requests, or a file as `file:NAME`. */
+    const picked = props.log === 'file' ? `file:${props.file.name}` : props.log;
+    const pick = (value: string) =>
+        router.get(
+            `/sites/${site.name}/logs`,
+            value.startsWith('file:') ? queryFor('file', value.slice('file:'.length)) : queryFor(value as Log),
+            { preserveScroll: true },
+        );
 
     const isRequests = props.log === 'requests';
 
@@ -101,22 +134,22 @@ export default function Logs(props: Props) {
             description={
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
-                    {
-                        " · What the Site's app wrote while it ran and what systemd did to start and stop it, or every request its web server (Caddy) answered, newest first."
-                    }
+                    {isPhp
+                        ? " · What the Site's app and PHP wrote to its log files, what its service, queue worker and scheduler printed, or every request its web server (Caddy) answered, newest first."
+                        : " · What the Site's app wrote while it ran and what systemd did to start and stop it, or every request its web server (Caddy) answered, newest first."}
                 </>
             }
         >
             <div className="flex flex-wrap items-end gap-3">
-                <div className="w-full space-y-2 sm:w-56">
+                <div className={isPhp ? 'w-full space-y-2 sm:w-72' : 'w-full space-y-2 sm:w-56'}>
                     <Label htmlFor="log">Log</Label>
-                    <select
-                        id="log"
-                        value={props.log}
-                        onChange={(event) => pick(event.target.value as Log)}
-                        className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-base shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm dark:border-white/10 dark:bg-white/10"
-                    >
-                        <option value="journal">App and service</option>
+                    <select id="log" value={picked} onChange={(event) => pick(event.target.value)} className={SELECT}>
+                        {files.map((file) => (
+                            <option key={file.name} value={`file:${file.name}`}>
+                                {file.name} ({formatBytes(file.size)})
+                            </option>
+                        ))}
+                        <option value="journal">{isPhp ? 'Service, worker and scheduler' : 'App and service'}</option>
                         <option value="requests">Web requests (Caddy)</option>
                     </select>
                 </div>
@@ -126,7 +159,7 @@ export default function Logs(props: Props) {
                         id="shown"
                         value={shown}
                         onChange={(event) => setShown(event.target.value as Shown)}
-                        className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-base shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm dark:border-white/10 dark:bg-white/10"
+                        className={SELECT}
                     >
                         <option value="all">Everything</option>
                         <option value="warning">Warnings and errors</option>
@@ -152,6 +185,13 @@ export default function Logs(props: Props) {
                 </Button>
             </div>
 
+            {isPhp && files.length === 0 && (
+                <Text>
+                    There are no log files yet. Laravel makes one the first time the app logs something. A new PHP Site
+                    logs warnings and errors (LOG_LEVEL=warning in its .env), in one file per day.
+                </Text>
+            )}
+
             {entries === null ? (
                 <Callout
                     variant="warning"
@@ -165,15 +205,12 @@ export default function Logs(props: Props) {
             ) : (
                 <>
                     <Text>
-                        {props.log === 'requests'
-                            ? is_whole
-                                ? 'The whole access log'
-                                : `The last ${formatBytes(props.bytes)} of the access log (${formatBytes(props.log_size ?? 0)})`
-                            : is_whole
-                              ? 'Everything the journal still has'
-                              : `The last ${props.lines.toLocaleString()} lines`}
-                        : {plural(entries.length, 'entry')}
+                        {whatWasRead(props)}: {entries.length.toLocaleString()}{' '}
+                        {entries.length === 1 ? 'entry' : 'entries'}
                         {matching.length !== entries.length && `, ${matching.length.toLocaleString()} shown`}.
+                        {props.log === 'file' &&
+                            props.file.modified_at &&
+                            ` Last written ${timeAgo(props.file.modified_at)}.`}
                     </Text>
 
                     <div className="space-y-2">
@@ -183,7 +220,9 @@ export default function Logs(props: Props) {
                                     ? 'No entries match.'
                                     : isRequests
                                       ? "Caddy hasn't logged a request for this Site yet."
-                                      : 'Nothing in the journal yet.'}
+                                      : props.log === 'file'
+                                        ? 'Nothing in this part of the file.'
+                                        : 'Nothing in the journal yet.'}
                             </Text>
                         ) : (
                             matching.slice(0, MAX_ENTRIES).map((entry, index) => (
@@ -225,7 +264,7 @@ export default function Logs(props: Props) {
                     </div>
 
                     {!is_whole &&
-                        (props.log === 'requests' ? (
+                        (props.log !== 'journal' ? (
                             props.bytes < props.max_bytes ? (
                                 <Button
                                     variant="outline"
@@ -236,8 +275,10 @@ export default function Logs(props: Props) {
                                 </Button>
                             ) : (
                                 <Text>
-                                    This is as far back as the page reads ({formatBytes(props.max_bytes)}). Earlier
-                                    requests are still in the access log on the server.
+                                    This is as far back as the page reads ({formatBytes(props.max_bytes)}). Earlier{' '}
+                                    {isRequests
+                                        ? 'requests are still in the access log on the server.'
+                                        : 'entries are still in the file on the server.'}
                                 </Text>
                             )
                         ) : props.lines < props.max_lines ? (

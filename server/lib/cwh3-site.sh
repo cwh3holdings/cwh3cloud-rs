@@ -70,11 +70,6 @@ load_site() {
 	[[ -n "$SITE_PORT" && -n "$SITE_DOMAIN" ]] || die "$conf is incomplete." 1
 }
 
-# Stops a script that only works on Rust Sites so far. WHAT names what it does.
-require_rust_site() {
-	[[ "$SITE_KIND" == rust ]] || die "'$SITE_NAME' is a PHP Site, and $1 isn't available for PHP Sites yet." 65
-}
-
 # write_site_conf NAME PORT DOMAIN KIND
 # Writes /etc/cwh3/sites/NAME.conf, which load_site reads, in one rename.
 write_site_conf() {
@@ -116,10 +111,13 @@ current_release() {
 # $SITE_PHP_TIME_LIMIT (2 minutes if unset), in the systemd scope UNIT. It gets a
 # memory limit of its own, because a Deployment runs inside the Console's queue
 # worker, whose limit it could otherwise use up and take the Console's jobs down.
+# The scope has a description of its own because systemd logs it, and would
+# otherwise log the whole command, with any password among its arguments.
 site_php() {
 	local unit="$1" dir="$2"
 	shift 2
-	(cd "$dir" && systemd-run --scope --quiet --collect --unit "$unit" -p MemoryMax=512M -- \
+	(cd "$dir" && systemd-run --scope --quiet --collect --unit "$unit" \
+		--description "PHP command of CWH3 Site $SITE_NAME" -p MemoryMax=512M -- \
 		runuser -u "$SITE_NAME" -- env -i \
 		HOME="$SITE_HOME" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 NO_COLOR=1 \
 		timeout --kill-after=10s "${SITE_PHP_TIME_LIMIT:-2m}" \
@@ -559,23 +557,33 @@ UNIT
 	systemctl daemon-reload
 }
 
-# write_site_schedule_units NAME
+# write_site_schedule_units NAME KIND
 # Writes the Site's every-minute scheduler (a oneshot service and its timer).
-# Writing them turns nothing on.
+# Writing them turns nothing on. A PHP Site's tasks may use 256 MB, as in the
+# PHP Console.
 write_site_schedule_units() {
-	local name="$1" home="/home/$1"
+	local name="$1" kind="$2" home="/home/$1" program run memory
+	if [[ "$kind" == php ]]; then
+		program="$home/current/artisan"
+		run="/usr/bin/php$PHP_VERSION $program schedule:run --no-ansi --no-interaction"
+		memory=256M
+	else
+		program="$home/current/app"
+		run="$program schedule:run"
+		memory=128M
+	fi
 	cat >"/etc/systemd/system/cwh3-site-$name-schedule.service" <<UNIT
 [Unit]
 Description=CWH3 Site $name scheduled tasks
 After=network.target postgresql.service
-ConditionPathExists=$home/current/app
+ConditionPathExists=$program
 
 [Service]
 Type=oneshot
 $(site_unit_sandbox "$name")
-ExecStart=$home/current/app schedule:run
+ExecStart=$run
 TimeoutStartSec=1h
-MemoryMax=128M
+MemoryMax=$memory
 UNIT
 	cat >"/etc/systemd/system/cwh3-site-$name-schedule.timer" <<UNIT
 [Unit]
