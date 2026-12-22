@@ -13,7 +13,7 @@ The app needs:
 - No `.env`, private keys or live credentials in the repo, and no hidden files, database dumps, backups, logs or `phpinfo()` in `public/`. The workflow lists any it finds and publishes nothing.
 - No PHP package with a known high or critical security hole. To accept one that has no fix yet, list its ID under `config.audit.ignore` in `composer.json`.
 
-Vite writes the settings whose names start with `VITE_` into the frontend while it builds, and the Site's `.env` is only on the server. Add the ones the app needs in the repo on GitHub, under Settings > Secrets and variables > Actions > Variables. Anyone who visits the Site can read them, so never put a secret there. Push again, or run the workflow by hand, after changing one.
+Vite writes the settings whose names start with `VITE_` into the frontend while it builds, and the Site's `.env` is only on the server. Add the ones the app needs in the repo on GitHub, under Settings > Secrets and variables > Actions > Variables. Anyone who visits the Site can read them, so never put a secret there. After changing one, push a new commit: a commit that already has a Build keeps it.
 
 ## What a Build holds
 
