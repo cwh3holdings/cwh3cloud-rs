@@ -101,6 +101,155 @@ pub fn statement(sql: &str) -> Result<Statement, &'static str> {
     })
 }
 
+/// Words that can't be a plain table, alias or column name in a SELECT. Some, like `user`, read
+/// like a column but return something else.
+const NOT_A_NAME: &[&str] = &[
+    "all",
+    "as",
+    "cross",
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "default",
+    "distinct",
+    "except",
+    "false",
+    "fetch",
+    "for",
+    "from",
+    "full",
+    "group",
+    "having",
+    "inner",
+    "intersect",
+    "into",
+    "join",
+    "lateral",
+    "left",
+    "limit",
+    "localtime",
+    "localtimestamp",
+    "natural",
+    "null",
+    "offset",
+    "on",
+    "only",
+    "order",
+    "right",
+    "select",
+    "session_user",
+    "tablesample",
+    "true",
+    "union",
+    "user",
+    "using",
+    "where",
+    "window",
+];
+
+/// What may follow the table in a SELECT whose rows can be edited.
+const AFTER_THE_TABLE: &[&str] = &[
+    "where", "order", "limit", "offset", "fetch", "group", "having", "window", "for",
+];
+
+/// The table a SELECT reads its rows from, named as the Data page names tables, when every column
+/// it returns is one of that table's own columns: `*` or plain column names from one table, with
+/// no join, expression, alias for a column, set operation or WITH. The page then lets those rows
+/// be edited. `None` whenever that isn't certain.
+pub fn source_table(sql: &str) -> Option<String> {
+    let statement = statement(sql).ok()?;
+    let tokens = tokens(&statement.sql);
+    let keyword = |token: &Token, word: &str| {
+        token.depth == 0 && token.kind == Kind::Word && token.text.eq_ignore_ascii_case(word)
+    };
+    if tokens.iter().any(|token| {
+        ["union", "intersect", "except", "join", "into", "lateral", "tablesample"]
+            .iter()
+            .any(|word| keyword(token, word))
+    }) {
+        return None;
+    }
+
+    let (first, rest) = tokens.split_first()?;
+    if !keyword(first, "select") {
+        return None;
+    }
+    let from = rest.iter().position(|token| keyword(token, "from"))?;
+    let (items, after) = (&rest[..from], &rest[from + 1..]);
+
+    let (mut table_name, after) = dotted_name(after)?;
+    let (alias, after) = match after {
+        [as_word, alias, after @ ..] if keyword(as_word, "as") => (Some(name(alias)?), after),
+        [alias, after @ ..] if name(alias).is_some() => (name(alias), after),
+        _ => (None, after),
+    };
+    if let Some(next) = after.first()
+        && !AFTER_THE_TABLE.iter().any(|word| keyword(next, word))
+    {
+        return None;
+    }
+    let table = table_name.pop()?;
+    let table_name = match table_name.as_slice() {
+        [] => table.clone(),
+        [schema] if schema == "public" => table.clone(),
+        [schema] => format!("{schema}.{table}"),
+        _ => return None,
+    };
+    let qualifier = alias.unwrap_or(table);
+
+    if items.is_empty() {
+        return None;
+    }
+    for item in items.split(|token| token.depth == 0 && token.text == ",") {
+        let plain = match item {
+            [star] => star.text == "*" || name(star).is_some(),
+            [owner, dot, column] => {
+                name(owner).is_some_and(|owner| owner == qualifier)
+                    && dot.text == "."
+                    && (column.text == "*" || name(column).is_some())
+            }
+            _ => false,
+        };
+        if !plain {
+            return None;
+        }
+    }
+
+    Some(table_name)
+}
+
+/// A name of one or more parts, like `posts` or `public.posts`, and the tokens after it.
+fn dotted_name<'a, 'b>(tokens: &'a [Token<'b>]) -> Option<(Vec<String>, &'a [Token<'b>])> {
+    let (first, mut rest) = tokens.split_first()?;
+    let mut parts = vec![name(first)?];
+    while let [dot, part, after @ ..] = rest
+        && dot.text == "."
+    {
+        parts.push(name(part)?);
+        rest = after;
+    }
+
+    Some((parts, rest))
+}
+
+/// What a plain or "quoted" identifier names, as Postgres reads it.
+fn name(token: &Token) -> Option<String> {
+    match token.kind {
+        Kind::Word => {
+            let name = token.text.to_ascii_lowercase();
+            (!NOT_A_NAME.contains(&name.as_str())).then_some(name)
+        }
+        _ if token.text.len() > 2 && token.text.starts_with('"') && token.text.ends_with('"') => {
+            Some(token.text[1..token.text.len() - 1].replace("\"\"", "\""))
+        }
+        _ => None,
+    }
+}
+
 /// The rows from the script's CSV: a header of column names, then every value quoted and NULL
 /// left empty. A last row the script cut off is left out.
 pub fn rows(output: &str) -> Outcome {
@@ -453,6 +602,53 @@ mod tests {
         assert!(!is_drastic("SELECT 'drop table posts'"));
         assert!(!is_drastic("SELECT * FROM posts -- truncate"));
         assert!(!is_drastic("INSERT INTO posts (title) VALUES ('x')"));
+    }
+
+    #[test]
+    fn it_knows_the_table_a_plain_select_reads() {
+        for (sql, table) in [
+            ("SELECT * FROM posts", "posts"),
+            (
+                "select id, title from Posts where id > 3 order by title desc limit 10;",
+                "posts",
+            ),
+            (
+                "SELECT p.id, p.\"Title\" FROM public.posts AS p WHERE p.id = 1",
+                "posts",
+            ),
+            ("SELECT posts.* FROM posts", "posts"),
+            ("SELECT id FROM \"My \"\"table\"\"\"", "My \"table\""),
+            ("SELECT id FROM audit.events ORDER BY id", "audit.events"),
+            ("SELECT id FROM posts p", "posts"),
+        ] {
+            assert_eq!(source_table(sql).as_deref(), Some(table), "{sql}");
+        }
+    }
+
+    #[test]
+    fn it_doesnt_say_which_table_when_the_rows_could_come_from_elsewhere() {
+        for sql in [
+            "SELECT 1",
+            "SELECT id, upper(title) FROM posts",
+            "SELECT title AS id FROM posts",
+            "SELECT id, title t FROM posts",
+            "SELECT id, user FROM posts",
+            "SELECT DISTINCT id FROM posts",
+            "SELECT p.id FROM posts JOIN users u ON true",
+            "SELECT id FROM posts, users",
+            "SELECT id FROM posts UNION SELECT id FROM users",
+            "WITH posts AS (SELECT 1 AS id) SELECT id FROM posts",
+            "SELECT id FROM (SELECT 1 AS id) posts",
+            "SELECT id FROM generate_series(1, 3) id",
+            "SELECT x.id FROM posts",
+            "SELECT p.id FROM posts AS p TABLESAMPLE SYSTEM (10)",
+            "SELECT id FROM a.b.c",
+            "UPDATE posts SET title = 'x' RETURNING id",
+            "SELECT FROM posts",
+            "SELECT id FROM posts; SELECT 2",
+        ] {
+            assert_eq!(source_table(sql), None, "{sql}");
+        }
     }
 
     #[test]
