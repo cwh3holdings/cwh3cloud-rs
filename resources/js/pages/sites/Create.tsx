@@ -14,8 +14,7 @@ const KINDS = [
     {
         value: 'php',
         name: 'Laravel PHP',
-        description:
-            "A Laravel app on PHP 8.5. It shows a placeholder page for now: the Console can't deploy PHP Sites yet.",
+        description: 'A Laravel app on PHP 8.5. It is deployed as soon as the Site is set up.',
     },
 ];
 

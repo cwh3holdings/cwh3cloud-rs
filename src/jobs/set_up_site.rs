@@ -148,15 +148,6 @@ impl SetUpSite {
             .await;
         }
 
-        if !site.can_be_deployed() {
-            return finish(
-                &mut site,
-                SetupStatus::Succeeded,
-                "Done. The Site shows a placeholder page. The Console can't deploy PHP Sites yet.",
-            )
-            .await;
-        }
-
         let line = format!("Deploying {} from {}.", site.branch, site.repository);
         finish(&mut site, SetupStatus::Succeeded, &line).await?;
         RunDeployment::queue(&site, DeploymentKind::Deploy, DeploymentTrigger::Manual, None).await?;

@@ -348,7 +348,6 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
             service_rows,
             database,
             is_console => site.is_console(),
-            can_be_deployed => site.can_be_deployed(),
             site,
             deployments => rows,
             is_busy,
