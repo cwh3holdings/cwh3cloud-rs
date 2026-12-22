@@ -249,7 +249,8 @@ fn switch(label: &'static str, on: Option<bool>, detail: &str) -> ServiceRow {
 fn setup(label: &'static str, status: Option<SetupStatus>, detail: String) -> ServiceRow {
     let (color, state) = match status {
         None => ("zinc", "Not set up"),
-        Some(SetupStatus::Succeeded) => ("green", "Set up"),
+        // Not "Set up", which reads like a button for something still to do.
+        Some(SetupStatus::Succeeded) => ("green", "Setup done"),
         Some(SetupStatus::Failed) => ("red", "Setup failed"),
         Some(SetupStatus::Running) => ("blue", "Setting up"),
         Some(SetupStatus::Queued) => ("zinc", "Setting up"),

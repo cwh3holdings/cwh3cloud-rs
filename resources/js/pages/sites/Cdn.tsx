@@ -132,7 +132,11 @@ export default function Cdn({
     const status = site.cdn_status;
     const isFinished = status === 'succeeded' || status === 'failed';
     const liveLabel =
-        distribution_status === 'Deployed' ? 'Live' : distribution_status === 'InProgress' ? 'Going live' : 'Set up';
+        distribution_status === 'Deployed'
+            ? 'Live'
+            : distribution_status === 'InProgress'
+              ? 'Going live'
+              : 'Setup done';
 
     return (
         <AppLayout
