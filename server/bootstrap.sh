@@ -540,6 +540,22 @@ AccuracySec=1s
 [Install]
 WantedBy=timers.target
 EOF
+# A Site's queue worker runs only while there are jobs: this checks every Site's queue every few
+# seconds and starts the worker when a job is due.
+cat >/etc/systemd/system/cwh3-queue-watcher.service <<EOF
+[Unit]
+Description=Start Sites' queue workers when jobs are due
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+ExecStart=/opt/cwh3/bin/cwh3-queue-watcher
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
 # Every night, each database is dumped to /var/backups/cwh3 on this server, then copied to S3 and
 # removed here once the backups bucket is set up (guide_backups, below).
 cat >/etc/systemd/system/cwh3-backup-databases.service <<EOF
@@ -610,7 +626,7 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
-systemctl enable cwh3-console cwh3-console-worker >/dev/null
+systemctl enable cwh3-console cwh3-console-worker cwh3-queue-watcher >/dev/null
 systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer cwh3-cpu-history.timer cwh3-tool-updates.timer >/dev/null
 systemctl restart cwh3-console cwh3-console-worker
 
@@ -627,6 +643,10 @@ log "Bringing PHP Sites onto this setup"
 if [[ -x /opt/cwh3/bin/cwh3-php-restart ]]; then
 	/opt/cwh3/bin/cwh3-php-restart --reload
 fi
+
+log "Starting the queue watcher"
+# It also brings Sites' queue workers onto this setup, keeping each on or off as it was.
+systemctl restart cwh3-queue-watcher
 
 log "Listing the Console as a Site"
 (cd "$release" && sudo -u "$CONSOLE_USER" ./app sites:register-console "$CONSOLE_DOMAIN" "$CONSOLE_PORT" "$REPO")

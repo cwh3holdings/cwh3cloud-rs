@@ -167,7 +167,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-server-status",
             "Get the server's status",
-            "The Site's queue (whether it is on, the worker's state, QUEUE_CONNECTION in its .env, jobs waiting and failed), and whether the shared server it runs on is healthy: its services, memory, disk and load.",
+            "The Site's queue (whether it is on, the worker's state, QUEUE_CONNECTION in its .env, jobs waiting and failed; the worker runs only while there are jobs, so inactive is normal while it is on), and whether the shared server it runs on is healthy: its services, memory, disk and load.",
             json!({}),
             &[],
         ),
@@ -375,7 +375,7 @@ async fn services(site: &Site) -> laravel::Result<Value> {
     Ok(json!({
         "queue": {
             "state": queue,
-            "note": "A database queue (QUEUE_CONNECTION=database). When on, a worker runs app queue:work as the Site.",
+            "note": "A database queue (QUEUE_CONNECTION=database). When on, a worker runs whenever there are jobs.",
         },
         "scheduler": {
             "state": scheduler,

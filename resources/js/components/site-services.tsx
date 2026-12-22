@@ -1,6 +1,6 @@
 import { TextLink } from '@/components/typography';
 
-export type ServiceState = 'running' | 'restarting' | 'failed' | 'stopped' | 'off' | 'unknown';
+export type ServiceState = 'running' | 'restarting' | 'failed' | 'stopped' | 'idle' | 'off' | 'unknown';
 
 /** Whether a Site's app and queue worker are running, or null while nothing is deployed. */
 export type Services = { app: ServiceState; worker: ServiceState } | null;
@@ -50,17 +50,17 @@ export function ServicesProblem({ siteName, services }: { siteName: string; serv
     if (services.worker === 'failed') {
         return (
             <>
-                The queue worker kept crashing, so the server stopped restarting it, and queued jobs are waiting. The{' '}
-                {logs} shows why, and the <TextLink href={`/sites/${siteName}/queue`}>Queue page</TextLink> can turn it
-                off and on again.
+                The queue worker kept crashing, so queued jobs are waiting. The {logs} shows why. The server tries it
+                again every few minutes, and right after a Deployment.
             </>
         );
     }
     if (services.worker === 'stopped') {
         return (
             <>
-                The queue worker isn't running, so queued jobs are waiting. The{' '}
-                <TextLink href={`/sites/${siteName}/queue`}>Queue page</TextLink> can turn it off and on again.
+                The server's queue checker, which starts the worker when there are jobs, isn't running, so queued jobs
+                are waiting. <strong>Update server</strong> on the{' '}
+                <TextLink href="/server/updates">Updates page</TextLink> starts it again.
             </>
         );
     }

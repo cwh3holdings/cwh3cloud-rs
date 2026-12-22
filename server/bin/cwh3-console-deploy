@@ -69,6 +69,9 @@ fi
 install -m 755 "$target"/server/bin/cwh3-* /opt/cwh3/bin/
 install -m 644 "$target"/server/lib/*.sh /opt/cwh3/lib/
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
+# The queue watcher keeps running the script it started with. Restarting it
+# touches no worker that is running. Nothing happens before bootstrap.sh has set it up.
+systemctl try-restart "$QUEUE_WATCHER_UNIT" 2>/dev/null || true
 
 echo "==> Bringing every Site's Caddy file up to date"
 # A Site's Caddy file is otherwise only written when the Site is created or its Domains

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Starts Sites' queue workers when they have work, so a quiet Site's worker
+# uses no memory. Runs as root, always, as cwh3-queue-watcher.service (from
+# bootstrap.sh). Not in sudoers.
+#
+# Every few seconds it looks at each Site whose queue is on (cwh3-site-queue
+# NAME on). If the Site's worker isn't running and a job is due, it starts
+# cwh3-site-NAME-worker.service, which stops itself when there are no jobs left.
+# systemd runs at most one worker per Site, and the worker claims each job in
+# the database itself, so nothing here can lose a job or run one twice.
+#
+# The check is one small query per Site, as the Site's own database role.
+set -uo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+INTERVAL="${CWH3_QUEUE_CHECK_SECONDS:-5}"
+# systemd gives up on a worker that keeps crashing, such as after a Deployment
+# with broken code. Try it again every few minutes, not at every check.
+RETRY_FAILED_SECONDS=300
+# A worker that ran and left the same job due won't take it, such as while the
+# Site's queue is paused (queue:pause). Try again every minute.
+RETRY_SAME_JOB_SECONDS=60
+
+require_root
+shopt -s nullglob
+
+# Brings worker services written by an older version up to date, keeping each
+# Site's queue on or off as it was. A running worker finishes its job first.
+refresh_workers() {
+	local conf name file unit before was_on
+	for conf in "$SITES_CONF_DIR"/*.conf; do
+		name=$(basename "$conf" .conf)
+		unit="cwh3-site-$name-worker.service"
+		file="/etc/systemd/system/$unit"
+		[[ -f "$file" ]] || continue
+		before=$(<"$file")
+		was_on=0
+		[[ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != enabled ]] || was_on=1
+		write_site_worker_unit "$name" "$(site_kind "$name")"
+		if ((was_on)) && [[ ! -e "$SITE_QUEUES_ON_DIR/$unit" || "$(<"$file")" != "$before" ]]; then
+			systemctl reenable "$unit" >/dev/null 2>&1
+		fi
+		if [[ "$(<"$file")" != "$before" ]]; then
+			echo "Updated $name's queue worker."
+			systemctl try-restart --no-block "$unit"
+		fi
+	done
+}
+
+site_kind() {
+	if grep -qsx 'SITE_KIND=php' "$SITES_CONF_DIR/$1.conf"; then echo php; else echo rust; fi
+}
+
+# due_job NAME KIND
+# Prints the id and attempt of the first job a worker would take now, or
+# nothing. These are Laravel's own rules (Rust: queue/database.rs, PHP:
+# DatabaseQueue): it is due and no worker has it, or the worker that had it
+# stopped renewing it (Rust: 60 seconds) or took too long (PHP: retry_after, 90
+# seconds unless the Site changes it), so it must have died.
+due_job() {
+	local now="now()" expired="now() - interval '60 seconds'"
+	if [[ "$2" == php ]]; then
+		now="extract(epoch FROM now())"
+		expired="extract(epoch FROM now()) - 90"
+	fi
+	site_queue_sql "$1" "SELECT id || ':' || attempts FROM public.jobs WHERE queue = '$(site_queue_name "$1")' AND ((reserved_at IS NULL AND available_at <= $now) OR reserved_at <= $expired) ORDER BY id LIMIT 1"
+}
+
+declare -A state=() started_at=() started_for=()
+
+# Reads each unit's ActiveState into state[], in one call.
+read_states() {
+	local line id="" active=""
+	state=()
+	while IFS= read -r line; do
+		case "$line" in
+		Id=*) id="${line#Id=}" ;;
+		ActiveState=*) active="${line#ActiveState=}" ;;
+		"") id="" active="" ;;
+		esac
+		if [[ -n "$id" && -n "$active" ]]; then
+			state["$id"]="$active"
+		fi
+	done < <(systemctl show --property=Id,ActiveState "$@")
+}
+
+check_site() {
+	local name="$1" unit="$2" kind program job now
+	# Running, starting, stopping or about to be restarted by systemd: leave it be.
+	case "${state[$unit]:-}" in inactive | failed) ;; *) return 0 ;; esac
+	kind=$(site_kind "$name")
+	program=app
+	[[ "$kind" != php ]] || program=artisan
+	[[ -f "/home/$name/current/$program" ]] || return 0
+
+	now=$(date +%s)
+	if [[ "${state[$unit]}" == failed ]] && ((now - ${started_at[$name]:-0} < RETRY_FAILED_SECONDS)); then
+		return 0
+	fi
+	job=$(due_job "$name" "$kind") || return 0
+	[[ -n "$job" ]] || return 0
+	if [[ "$job" == "${started_for[$name]:-}" ]] && ((now - ${started_at[$name]:-0} < RETRY_SAME_JOB_SECONDS)); then
+		return 0
+	fi
+	started_at["$name"]=$now
+	started_for["$name"]=$job
+	systemctl reset-failed "$unit" 2>/dev/null
+	echo "Starting $name's queue worker: a job is due."
+	systemctl start --no-block "$unit"
+}
+
+refresh_workers
+while true; do
+	units=()
+	for link in "$SITE_QUEUES_ON_DIR"/cwh3-site-*-worker.service; do
+		units+=("${link##*/}")
+	done
+	if ((${#units[@]})); then
+		read_states "${units[@]}"
+		for unit in "${units[@]}"; do
+			if [[ "$unit" =~ ^cwh3-site-([a-z][a-z0-9_]{1,30})-worker\.service$ ]]; then
+				check_site "${BASH_REMATCH[1]}" "$unit"
+			fi
+		done
+	fi
+	sleep "$INTERVAL"
+done

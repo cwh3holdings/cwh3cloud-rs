@@ -101,6 +101,7 @@ Before saving the Backup key, the script checks that it can add a file to the bu
     ├── github-app-<id>.pem       the GitHub App's private key, mode 600, saved by the Console
     └── storage/                  linked into each Build
 /etc/systemd/system/cwh3-console.service, cwh3-console-worker.service
+/etc/systemd/system/cwh3-queue-watcher.service   starts Sites' queue workers when jobs are due
 /opt/cwh3/bin/cwh3-site-*         root scripts the Console may run through sudo
 /etc/sudoers.d/cwh3-console       allows only those scripts
 /etc/caddy/Caddyfile, /etc/caddy/sites/console.caddy   the Caddyfile's on_demand_tls block asks the Console before a Site's Domain gets a certificate
@@ -115,7 +116,9 @@ Each Site's Caddy file is written from one template (`write_site_caddy` in `lib/
 
 Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and its own Caddy file.
 
-A PHP Site's service is its own PHP-FPM (`/etc/cwh3/php-fpm/<name>.conf`), run as the Site's user with a 192 MB memory limit. Its PHP processes start when requests arrive and stop 10 seconds after the last one. Caddy serves the files in `current/public` itself and sends everything else to the socket `/run/cwh3-site-<name>/php.sock`, whose folder only the Site and Caddy can enter. PHP doesn't speak HTTP, so on the Site's port it is Caddy that answers, on `127.0.0.1` only. Until its first Deployment, `current` is a placeholder Release that says nothing has been deployed yet. A Deployment runs the app's migrations, caches its settings, routes and views, and asks the new Release for `/up` before it goes live; if any of that fails, the live Release stays up. The settings are cached again whenever the Console changes the Site's .env. The PHP settings for every PHP Site are in `/etc/php/8.5/fpm/conf.d/90-cwh3.ini`, and the package's own shared `php8.5-fpm` service is masked, since no Site uses it. PHP's updates install with the other automatic ones, and apt then runs `cwh3-php-restart`, which restarts each PHP Site that still runs the old PHP.
+A Site whose queue is on also has a worker, `cwh3-site-<name>-worker`, which runs only while there are jobs. `cwh3-queue-watcher` checks every such Site every 5 seconds and starts its worker when a job is due; the worker stops itself when there are none left (a PHP Site's after 5 minutes without one). So a worker that is `inactive` is normal. `journalctl -u cwh3-queue-watcher` shows each start.
+
+A PHP Site's service is its own PHP-FPM (`/etc/cwh3/php-fpm/<name>.conf`), run as the Site's user with a 192 MB memory limit. Its PHP processes start when requests arrive and stop 10 seconds after the last one. Caddy serves the files in `current/public` itself and sends everything else to the socket `/run/cwh3-site-<name>/php.sock`, whose folder only the Site and Caddy can enter. PHP doesn't speak HTTP, so on the Site's port it is Caddy that answers, on `127.0.0.1` only. Until its first Deployment, `current` is a placeholder Release that says nothing has been deployed yet. A Deployment runs the app's migrations, caches its settings, routes and views, and asks the new Release for `/up` before it goes live; if any of that fails, the live Release stays up. The settings are cached again whenever the Console changes the Site's .env. The PHP settings for every PHP Site are in `/etc/php/8.5/fpm/conf.d/90-cwh3.ini`, and the package's own shared `php8.5-fpm` service is masked, since no Site uses it. PHP's updates install with the other automatic ones, and apt then runs `cwh3-php-restart`, which restarts each PHP Site, and its queue worker, that still runs the old PHP.
 
 You can run the scripts by hand as root:
 

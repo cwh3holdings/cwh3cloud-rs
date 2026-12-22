@@ -41,6 +41,8 @@ if ! reload_site || ! wait_for_site; then
 	echo "Release $RELEASE didn't answer /up. Switching back to $previous." >&2
 	switch_current "$SITE_HOME" "$previous" "$SITE_NAME"
 	reload_site || true
+	# A worker started meanwhile runs the Release that didn't make it.
+	restart_site_worker
 	exit 1
 fi
 restart_site_worker

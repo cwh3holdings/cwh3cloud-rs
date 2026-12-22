@@ -18,6 +18,9 @@ pub enum ServiceState {
     Failed,
     /// It should run but isn't, and systemd isn't restarting it.
     Stopped,
+    /// A Site's queue worker that is on and has no jobs, so it isn't running and uses no memory.
+    /// The server's queue watcher starts it when a job is due.
+    Idle,
     /// It's turned off, as a queue worker is until the Site uses a queue.
     Off,
     /// systemd couldn't be asked.
@@ -36,6 +39,9 @@ pub struct Services {
     pub app: ServiceState,
     pub worker: ServiceState,
 }
+
+/// Starts a Site's queue worker when a job is due (`server/bin/cwh3-queue-watcher`).
+const QUEUE_WATCHER: &str = "cwh3-queue-watcher.service";
 
 /// The systemd units that run a Site's app and its queue worker.
 pub fn units(site: &Site) -> (String, String) {
@@ -65,6 +71,7 @@ pub async fn of(site: &Site) -> Option<Services> {
         "show",
         app.as_str(),
         worker.as_str(),
+        QUEUE_WATCHER,
         "--property=Id,ActiveState,SubState,UnitFileState,Result",
     ])
     .await
@@ -81,35 +88,55 @@ pub async fn of(site: &Site) -> Option<Services> {
 
     Some(Services {
         app: state_of(&output, &app),
-        worker: state_of(&output, &worker),
+        worker: if site.is_console() {
+            state_of(&output, &worker)
+        } else {
+            worker_state(&output, &worker)
+        },
     })
+}
+
+/// How a Site's queue worker is doing. It runs only while there are jobs, so not running is fine
+/// as long as the queue watcher is there to start it.
+fn worker_state(output: &str, worker: &str) -> ServiceState {
+    match state_of(output, worker) {
+        // Turned off, and its last job took too long to finish, so systemd ended it.
+        ServiceState::Failed if !is_enabled(output, worker) => ServiceState::Off,
+        ServiceState::Stopped if state_of(output, QUEUE_WATCHER) == ServiceState::Running => ServiceState::Idle,
+        state => state,
+    }
 }
 
 /// Reads one unit's block from `systemctl show` output that lists several, one block per unit.
 fn state_of(output: &str, unit: &str) -> ServiceState {
-    let block = output
-        .split("\n\n")
-        .find(|block| block.lines().any(|line| line.trim() == format!("Id={unit}")));
-    let Some(block) = block else {
-        return ServiceState::Unknown;
-    };
-    let value = |key: &str| {
-        block
-            .lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .map(str::trim)
-            .unwrap_or_default()
-    };
-    let is_enabled = matches!(value("UnitFileState"), "enabled" | "enabled-runtime" | "static");
+    let value = |key| value(output, unit, key).unwrap_or_default();
 
     match (value("ActiveState"), value("SubState")) {
         ("active", "running" | "exited") => ServiceState::Running,
         ("active", _) | ("activating" | "reloading", _) => ServiceState::Restarting,
         ("failed", _) => ServiceState::Failed,
-        ("inactive" | "deactivating", _) if is_enabled => ServiceState::Stopped,
+        ("inactive" | "deactivating", _) if is_enabled(output, unit) => ServiceState::Stopped,
         ("inactive" | "deactivating", _) => ServiceState::Off,
         _ => ServiceState::Unknown,
     }
+}
+
+/// Whether the unit is turned on.
+fn is_enabled(output: &str, unit: &str) -> bool {
+    matches!(
+        value(output, unit, "UnitFileState"),
+        Some("enabled" | "enabled-runtime" | "static")
+    )
+}
+
+/// One property from the unit's block, or `None` when there is no such block or property.
+fn value<'a>(output: &'a str, unit: &str, key: &str) -> Option<&'a str> {
+    output
+        .split("\n\n")
+        .find(|block| block.lines().any(|line| line.trim() == format!("Id={unit}")))?
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+        .map(str::trim)
 }
 
 #[cfg(test)]
@@ -155,5 +182,29 @@ mod tests {
         assert_eq!(state_of(&output, APP), ServiceState::Stopped);
         assert!(ServiceState::Stopped.is_down());
         assert_eq!(state_of("", WORKER), ServiceState::Unknown);
+    }
+
+    #[test]
+    fn a_worker_without_jobs_is_idle_only_while_the_watcher_runs() {
+        let asleep = "ActiveState=inactive\nSubState=dead\nUnitFileState=enabled\nResult=success";
+        let watcher = |state: &str| format!("{}\nId={QUEUE_WATCHER}\n{state}\n", show("", asleep));
+
+        let watched = watcher("ActiveState=active\nSubState=running\nUnitFileState=enabled");
+        assert_eq!(worker_state(&watched, WORKER), ServiceState::Idle);
+        assert!(!ServiceState::Idle.is_down());
+
+        let unwatched = watcher("ActiveState=failed\nSubState=failed\nUnitFileState=enabled");
+        assert_eq!(worker_state(&unwatched, WORKER), ServiceState::Stopped);
+        assert_eq!(worker_state(&show("", asleep), WORKER), ServiceState::Stopped);
+    }
+
+    #[test]
+    fn a_worker_that_is_off_stays_off() {
+        let output = show(
+            "",
+            "ActiveState=failed\nSubState=failed\nUnitFileState=disabled\nResult=timeout",
+        );
+
+        assert_eq!(worker_state(&output, WORKER), ServiceState::Off);
     }
 }

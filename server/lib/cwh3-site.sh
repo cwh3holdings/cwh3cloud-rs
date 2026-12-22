@@ -503,29 +503,66 @@ UNIT
 	systemctl daemon-reload
 }
 
-# write_site_background_units NAME
-# Writes the Site's queue worker service and its every-minute scheduler
-# (a oneshot service and its timer). Writing them turns nothing on.
-write_site_background_units() {
-	local name="$1" home="/home/$1"
-	cat >"/etc/systemd/system/cwh3-site-$name-worker.service" <<UNIT
+# A Site's queue is on while its worker unit is enabled, which links it here.
+# Nothing ever starts this target, so a worker doesn't start when the server
+# does: cwh3-queue-watcher starts it when a job is due.
+SITE_QUEUES_TARGET=cwh3-site-queues.target
+SITE_QUEUES_ON_DIR="/etc/systemd/system/$SITE_QUEUES_TARGET.wants"
+# Starts Sites' queue workers. Its name can't be a Site's service
+# (cwh3-site-NAME.service), whatever a Site is called.
+QUEUE_WATCHER_UNIT=cwh3-queue-watcher.service
+
+# write_site_worker_unit NAME KIND
+# Writes the Site's queue worker service, which runs only while there are jobs.
+# Writing it turns nothing on.
+#
+# A Rust worker stops as soon as no job is due. A PHP one waits 5 minutes for
+# another job first, as in the PHP Console. Laravel before 13.10 can't do that
+# (checked in its WorkCommand), so there it stops at once too.
+write_site_worker_unit() {
+	local name="$1" kind="$2" home="/home/$1" unit="cwh3-site-$1-worker.service" program run limits
+	if [[ "$kind" == php ]]; then
+		program="$home/current/artisan"
+		run="/bin/sh -c 'idle=--stop-when-empty; grep -qs stop-when-empty-for vendor/laravel/framework/src/Illuminate/Queue/Console/WorkCommand.php && idle=--stop-when-empty-for=300; exec /usr/bin/php$PHP_VERSION artisan queue:work \$\$idle --max-time=3600 --memory=128'"
+		# A worker that keeps crashing is given up on; the watcher tries it
+		# again 5 minutes later.
+		limits=$'StartLimitIntervalSec=300\nStartLimitBurst=5'
+	else
+		program="$home/current/app"
+		run="$home/current/app queue:work --stop-when-empty"
+		limits=""
+	fi
+	cat >"/etc/systemd/system/$unit" <<UNIT
 [Unit]
 Description=CWH3 Site $name queue worker
 After=network.target postgresql.service
-ConditionPathExists=$home/current/app
-
+ConditionPathExists=$program
+# Only while the queue is on, so the watcher can't start it just as it is turned off.
+ConditionPathExists=$SITE_QUEUES_ON_DIR/$unit
+${limits:+$limits
+}
 [Service]
 $(site_unit_sandbox "$name")
-ExecStart=$home/current/app queue:work
-Restart=always
-RestartSec=5
+ExecStart=$run
+# It exits with 0 when it stops because there are no jobs.
+Restart=on-failure
+RestartSec=$([[ "$kind" == php ]] && echo 10 || echo 5)
 KillSignal=SIGTERM
-TimeoutStopSec=60
-MemoryMax=128M
+# Stopping lets the job it is running finish (a job may take 60 seconds unless it says otherwise).
+TimeoutStopSec=90
+MemoryMax=$([[ "$kind" == php ]] && echo 256M || echo 128M)
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=$SITE_QUEUES_TARGET
 UNIT
+	systemctl daemon-reload
+}
+
+# write_site_schedule_units NAME
+# Writes the Site's every-minute scheduler (a oneshot service and its timer).
+# Writing them turns nothing on.
+write_site_schedule_units() {
+	local name="$1" home="/home/$1"
 	cat >"/etc/systemd/system/cwh3-site-$name-schedule.service" <<UNIT
 [Unit]
 Description=CWH3 Site $name scheduled tasks
@@ -554,9 +591,36 @@ UNIT
 }
 
 # Restarts the Site's queue worker, if it is running, so it runs the live
-# Release with the current .env.
+# Release with the current .env. The job it is running finishes first, without
+# this waiting for it. One systemd gave up on may work now, so it gets another try.
 restart_site_worker() {
-	systemctl try-restart "$SITE_WORKER_UNIT" 2>/dev/null || true
+	systemctl reset-failed "$SITE_WORKER_UNIT" 2>/dev/null || true
+	systemctl try-restart --no-block "$SITE_WORKER_UNIT" 2>/dev/null || true
+}
+
+# site_queue_sql NAME SQL
+# Prints what SQL returns from the Site's database, read as the Site's own role
+# (peer login over the local socket). setpriv, unlike runuser, logs nothing.
+# It gives up after a few seconds, so a locked table can't hold the caller up.
+site_queue_sql() {
+	timeout 10 setpriv --reuid="$1" --regid="$1" --init-groups -- \
+		env -i PATH=/usr/bin:/bin HOME="/home/$1" PGCONNECT_TIMEOUT=5 \
+		PGOPTIONS='-c statement_timeout=5s -c lock_timeout=2s' \
+		psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$1" -c "$2" </dev/null 2>/dev/null
+}
+
+# site_queue_name NAME
+# The queue the Site's worker runs: DB_QUEUE in its .env, or Laravel's default.
+site_queue_name() {
+	local env_file="/home/$1/shared/.env" line queue=default
+	if [[ -f "$env_file" && ! -L "$env_file" ]]; then
+		while IFS= read -r line || [[ -n "$line" ]]; do
+			if [[ "$line" =~ ^DB_QUEUE=[\"\']?([A-Za-z0-9_.:-]+) ]]; then
+				queue="${BASH_REMATCH[1]}"
+			fi
+		done <"$env_file"
+	fi
+	echo "$queue"
 }
 
 # Nightly dumps of every Site's database, and the Console's, are taken on this
