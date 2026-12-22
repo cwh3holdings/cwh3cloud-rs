@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::jobs::SetUpSite;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site, SiteKind};
-use crate::support::{domain_check, github, postgres, shared_server, site_service_rows, site_services};
+use crate::support::{domain_check, github, postgres, shared_server, site_kind, site_service_rows, site_services};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
 const RESERVED_NAMES: [&str; 10] = [
@@ -26,8 +26,9 @@ pub struct StoreSite {
         unique(Site::name)
     )]
     name: String,
-    #[validate(required.message("Choose what the Site runs."))]
-    kind: SiteKind,
+    /// What the page showed that the repository holds, or, when the repository can't tell, what
+    /// the person chose.
+    kind: Option<SiteKind>,
     #[validate(
         required,
         regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Use owner/name, like example/my-app.")
@@ -60,11 +61,12 @@ pub async fn store(Valid(form): Valid<StoreSite>) -> laravel::Result<Redirect> {
 
     // Checks that the GitHub App can read the repository, so the first Deployment won't fail on it.
     check_repository(&form.repository).await?;
+    let kind = kind_of(&form).await?;
 
     // The port comes from cwh3-site-create, which SetUpSite runs.
     let mut site = create!(Site {
         name: form.name,
-        kind: form.kind,
+        kind,
         repository: form.repository,
         branch: form.branch,
         domain: form.domain,
@@ -225,26 +227,92 @@ mod tests {
     }
 }
 
+const GITHUB_UNREACHABLE: &str = "GitHub couldn't be reached. Try again in a minute.";
+
 /// Stops the form unless the Console's GitHub App can read the repository, since Deployments read
 /// its Builds through the App.
 async fn check_repository(repository: &str) -> laravel::Result<()> {
-    if !github::is_configured() {
-        invalid!(repository => "The GitHub App is not set up yet, so the Console can't deploy from GitHub.");
-    }
-    match github::can_read(repository).await {
-        Ok(true) => {}
-        Ok(false) => match github::install_url().await {
-            Ok(url) => invalid!(repository => format!(
-                "The Console's GitHub App can't see this repository yet. Give it access at {url}, then try again."
-            )),
-            Err(_) => {
-                invalid!(repository => "The Console's GitHub App can't see this repository yet. Give it access, then try again.")
-            }
-        },
-        Err(_) => invalid!(repository => "GitHub couldn't be reached. Try again in a minute."),
+    if let Some(problem) = repository_problem(repository).await {
+        invalid!(repository => problem);
     }
 
     Ok(())
+}
+
+/// Why the Console can't read the repository through its GitHub App, or `None` when it can.
+async fn repository_problem(repository: &str) -> Option<String> {
+    if !github::is_configured() {
+        return Some("The GitHub App is not set up yet, so the Console can't deploy from GitHub.".to_owned());
+    }
+    match github::can_read(repository).await {
+        Ok(true) => None,
+        Ok(false) => Some(match github::install_url().await {
+            Ok(url) => format!(
+                "The Console's GitHub App can't see this repository yet. Give it access at {url}, then try again."
+            ),
+            Err(_) => {
+                "The Console's GitHub App can't see this repository yet. Give it access, then try again.".to_owned()
+            }
+        }),
+        Err(_) => Some(GITHUB_UNREACHABLE.to_owned()),
+    }
+}
+
+/// What the new Site runs. The repository decides; the person only chooses when it can't tell.
+/// Since it can't be changed later, the form stops when the repository now holds something else
+/// than the page showed.
+async fn kind_of(form: &StoreSite) -> laravel::Result<SiteKind> {
+    let Ok(detected) = site_kind::detect(&form.repository, &form.branch).await else {
+        invalid!(repository => GITHUB_UNREACHABLE);
+    };
+    match (detected.kind(), form.kind) {
+        (Some(kind), Some(shown)) if kind == shown => Ok(kind),
+        (Some(kind), _) => invalid!(kind => format!(
+            "This repository holds a {} app. If that's right, press Create Site again.",
+            kind.label()
+        )),
+        (None, Some(chosen)) => Ok(chosen),
+        (None, None) => invalid!(kind => format!(
+            "{} Choose it below.",
+            detected.question(&form.branch).unwrap_or_default()
+        )),
+    }
+}
+
+#[laravel::query]
+pub struct DetectKind {
+    #[validate(required, regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z"))]
+    repository: String,
+    #[validate(required, regex(r"\A[A-Za-z0-9._/-]{1,100}\z"))]
+    branch: String,
+}
+
+/// What the Create a Site page shows about a repository before anything is made: what a Site from
+/// it runs, why the page has to ask, or why the repository can't be read.
+#[derive(Serialize)]
+struct RepositoryCheck {
+    kind: Option<SiteKind>,
+    question: Option<String>,
+    problem: Option<String>,
+}
+
+pub async fn detect_kind(Query(form): Query<DetectKind>) -> laravel::Result<Response> {
+    let mut check = RepositoryCheck {
+        kind: None,
+        question: None,
+        problem: repository_problem(&form.repository).await,
+    };
+    if check.problem.is_none() {
+        match site_kind::detect(&form.repository, &form.branch).await {
+            Ok(detected) => {
+                check.kind = detected.kind();
+                check.question = detected.question(&form.branch);
+            }
+            Err(_) => check.problem = Some(GITHUB_UNREACHABLE.to_owned()),
+        }
+    }
+
+    Ok(Json(check).into_response())
 }
 
 #[laravel::input]

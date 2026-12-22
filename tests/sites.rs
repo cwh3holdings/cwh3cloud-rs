@@ -1,4 +1,5 @@
 use app::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, SetupStatus, Site, SiteKind, User};
+use app::testing::fake_repository;
 use laravel::http::client;
 use laravel::model::create;
 use laravel::process;
@@ -18,7 +19,7 @@ const FORM: [(&str, &str); 5] = [
 #[laravel::test]
 async fn creating_a_site_runs_the_server_script_and_saves_it(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = client::fake().with("api.github.com/repos/example/demo", 200);
+    let _http = fake_repository(false, true);
     let processes = process::fake().with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8102\n");
 
     app.post("/sites")
@@ -64,7 +65,7 @@ async fn a_php_site_is_set_up_and_deployed(app: Application) -> laravel::Result<
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let assets = "https://api.github.com/repos/example/shop/releases/assets";
     let digest = "a".repeat(64);
-    let _http = app::testing::fake_github()
+    let _http = fake_repository(true, false)
         .with("releases/assets/2", format!("{digest}  site-build.tar.gz\n"))
         .with("releases/assets/1", "the build")
         .with(
@@ -78,8 +79,7 @@ async fn a_php_site_is_set_up_and_deployed(app: Application) -> laravel::Result<
                     { "name": "site-build.tar.gz.sha256", "url": format!("{assets}/2") },
                 ],
             }]),
-        )
-        .with("api.github.com/repos/example/shop", 200);
+        );
     let processes = process::fake()
         .with("sha256sum", format!("{digest}  -\n"))
         .with(
@@ -130,23 +130,102 @@ async fn a_php_site_is_set_up_and_deployed(app: Application) -> laravel::Result<
     Ok(())
 }
 
+fn form_without_kind(kind: Option<(&'static str, &'static str)>) -> Vec<(&'static str, &'static str)> {
+    FORM.into_iter()
+        .filter(|(name, _)| *name != "kind")
+        .chain(kind)
+        .collect()
+}
+
 #[laravel::test]
-async fn what_a_site_runs_has_to_be_chosen(app: Application) -> laravel::Result<()> {
+async fn nothing_is_set_up_until_the_page_has_shown_what_the_repository_holds(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = client::fake();
+    let _http = fake_repository(true, false);
     let processes = process::fake();
 
-    for kind in [None, Some(("kind", "node"))] {
-        let fields = FORM.into_iter().filter(|(name, _)| *name != "kind").chain(kind);
+    for kind in [None, Some(("kind", "rust")), Some(("kind", "node"))] {
         app.post("/sites")
             .acting_as(&user)
             .from("/sites/create")
-            .form(fields.collect::<Vec<_>>())
+            .form(form_without_kind(kind))
             .await
             .assert_redirect_back_with_errors(&["kind"]);
     }
 
     processes.assert_nothing_ran();
+    assert_eq!(Site::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_that_cannot_tell_leaves_the_choice_to_the_person(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let processes = process::fake().with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8102\n");
+
+    let http = fake_repository(true, true);
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(form_without_kind(None))
+        .await
+        .assert_redirect_back_with_errors(&["kind"]);
+    processes.assert_nothing_ran();
+    drop(http);
+
+    let _http = fake_repository(false, false);
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form(form_without_kind(Some(("kind", "php"))))
+        .await
+        .assert_redirect_to("/sites/demo");
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-create demo demo.example.com php");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_create_page_is_told_what_a_repository_holds(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let check = "/repositories/kind?repository=example%2Fdemo&branch=develop";
+
+    let http = fake_repository(true, false);
+    app.get(check)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "kind": "php", "question": null, "problem": null }));
+    http.assert_sent(|request| request.url().ends_with("/contents/composer.json?ref=develop"));
+    drop(http);
+
+    let http = fake_repository(false, true);
+    app.get(check)
+        .acting_as(&user)
+        .await
+        .assert_json(json!({ "kind": "rust", "question": null, "problem": null }));
+    drop(http);
+
+    let http = fake_repository(true, true);
+    let answer = app.get(check).acting_as(&user).await;
+    answer.assert_ok().assert_json(json!({
+        "kind": null,
+        "question": "develop has both a composer.json that requires laravel/framework and a Cargo.toml that uses \
+                     laravel-rust, so the Console can't tell which one this Site runs.",
+        "problem": null,
+    }));
+    drop(http);
+
+    let http = client::fake()
+        .with("api.github.com/repos/example/demo/installation", 404)
+        .with("api.github.com/repos/example/demo", 404)
+        .with("api.github.com/app", 500);
+    app.get(check).acting_as(&user).await.assert_ok().assert_json(json!({
+        "kind": null,
+        "question": null,
+        "problem": "The Console's GitHub App can't see this repository yet. Give it access, then try again.",
+    }));
+    drop(http);
 
     Ok(())
 }
@@ -249,7 +328,7 @@ async fn reserved_and_badly_formed_names_are_rejected(app: Application) -> larav
 #[laravel::test]
 async fn a_failed_server_script_keeps_the_site_with_its_log(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = client::fake().with("api.github.com/*", 200);
+    let _http = fake_repository(false, true);
     let _processes = process::fake().with(
         "sudo *",
         process::result()
@@ -276,7 +355,7 @@ async fn a_failed_server_script_keeps_the_site_with_its_log(app: Application) ->
 #[laravel::test]
 async fn a_failed_setup_can_be_tried_again(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = client::fake().with("api.github.com/*", 200);
+    let _http = fake_repository(false, true);
     let failing = process::fake().with("sudo *", process::result().exit_code(1));
 
     app.post("/sites")
@@ -348,7 +427,7 @@ async fn a_site_made_before_setups_were_recorded_can_finish_its_setup(app: Appli
 #[laravel::test]
 async fn a_finished_setup_is_not_run_again(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
-    let _http = client::fake().with("api.github.com/*", 200);
+    let _http = fake_repository(false, true);
     let _first = process::fake().with("sudo -n /opt/cwh3/bin/cwh3-site-create *", "port=8102\n");
 
     app.post("/sites")

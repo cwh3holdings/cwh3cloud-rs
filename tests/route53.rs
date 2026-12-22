@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site, User};
+use app::testing::fake_repository;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
 use laravel::process;
@@ -35,8 +36,7 @@ fn records(xml_sets: &str) -> String {
 
 /// Fakes Route 53 with `existing` record sets at every name.
 fn route53(existing: &'static str) -> client::HttpFake {
-    client::fake()
-        .with("api.github.com/*", 200)
+    fake_repository(false, true)
         .with("route53.amazonaws.com/*", move |request: &Request| {
             let url = request.url().to_string();
             if request.method() == "POST" {
@@ -175,7 +175,7 @@ async fn a_domain_already_pointed_here_is_left_as_it_is(app: Application) -> lar
     );
 
     http.assert_sent(|request| request.url().contains("/hostedzone/ZPUBLIC/rrset?"));
-    assert!(!http.sent().iter().any(|request| request.method() == "POST"));
+    http.assert_not_sent(|request| request.method() == "POST" && request.url().contains("route53.amazonaws.com"));
 
     Ok(())
 }
