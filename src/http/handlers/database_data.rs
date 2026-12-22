@@ -52,6 +52,8 @@ pub struct QueryResult {
     drastic: bool,
     /// What the backup taken just before a drastic statement is called on the Backups page.
     backed_up_as: Option<String>,
+    /// The one table the rows came from, as plain columns, so the page can let them be edited.
+    source_table: Option<String>,
 }
 
 /// Runs one statement as the Site's own database role. It only reads unless `change` is set, and
@@ -86,6 +88,7 @@ pub async fn store(site: Site, Valid(form): Valid<RunQuery>) -> laravel::Result<
                         },
                         drastic: true,
                         backed_up_as,
+                        source_table: None,
                     }));
                 }
             }
@@ -115,10 +118,16 @@ pub async fn store(site: Site, Valid(form): Valid<RunQuery>) -> laravel::Result<
         Err(error) => return Err(error),
     };
 
+    let source_table = match outcome {
+        Outcome::Rows { .. } => site_query::source_table(&form.sql),
+        _ => None,
+    };
+
     Ok(Json(QueryResult {
         outcome,
         drastic: statement.is_drastic,
         backed_up_as,
+        source_table,
     }))
 }
 

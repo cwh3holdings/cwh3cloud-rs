@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 
 import { Callout } from '@/components/callout';
@@ -33,12 +33,27 @@ type Props = {
 
 type Value = string | null;
 
+/** How the Browser orders a table's rows. Null keeps the default primary key order. */
+type Sort = { column: string; direction: 'asc' | 'desc' } | null;
+
+/** Types Postgres has no ordering for, so sorting by them would fail. Arrays' type names start with _. */
+const UNSORTABLE_TYPE = /^_?(json|xml|point|line|lseg|box|path|polygon|circle)$/;
+
+/** The next sort when a column's header is clicked: default, then ascending, then descending, then default again. */
+function nextSort(sort: Sort, column: string): Sort {
+    if (sort?.column !== column) {
+        return { column, direction: 'asc' };
+    }
+    return sort.direction === 'asc' ? { column, direction: 'desc' } : null;
+}
+
 type Outcome =
     | { kind: 'rows'; columns: string[]; rows: Value[][]; truncated: boolean }
     | { kind: 'done'; message: string }
     | { kind: 'failed'; message: string; changes_data: boolean };
 
-type Result = Outcome & { drastic: boolean; backed_up_as: string | null };
+/** source_table names the one table a SELECT's rows came from, as plain columns, so they can be edited. */
+type Result = Outcome & { drastic: boolean; backed_up_as: string | null; source_table: string | null };
 
 const PAGE_SIZE = 50;
 
@@ -63,6 +78,7 @@ async function runQuery(site: string, body: { sql: string; change?: boolean; con
         changes_data: false,
         drastic: false,
         backed_up_as: null,
+        source_table: null,
     });
     let response: Response;
     try {
@@ -132,7 +148,36 @@ function Rows({ columns, rows }: { columns: string[]; rows: Value[][] }) {
 }
 
 /** What a statement came to: its rows, what psql said, or Postgres's error. */
-function ResultView({ result }: { result: Result }) {
+/**
+ * The table a query's rows can be edited in: the one they came from, when it has a primary key and
+ * the rows hold all of it and nothing but its columns.
+ */
+function editableTable(result: Result, tables: Table[] | null): Table | null {
+    if (result.kind !== 'rows' || result.source_table === null) {
+        return null;
+    }
+    const table = tables?.find((candidate) => candidate.name === result.source_table);
+    const keys = table?.columns.filter((column) => column.primary) ?? [];
+    if (
+        !table ||
+        keys.length === 0 ||
+        keys.some((key) => !result.columns.includes(key.name)) ||
+        result.columns.some((column) => !table.columns.some((candidate) => candidate.name === column))
+    ) {
+        return null;
+    }
+
+    return table;
+}
+
+function ResultView({
+    result,
+    editing,
+}: {
+    result: Result;
+    /** Lets a query's rows be edited in the table they came from. */
+    editing?: { site: string; table: Table | null; onChanged: (message: string) => void };
+}) {
     return (
         <div className="space-y-2">
             {result.backed_up_as && (
@@ -146,7 +191,28 @@ function ResultView({ result }: { result: Result }) {
                         {result.rows.length === 1 ? '1 row' : `${result.rows.length} rows`}
                         {result.truncated && ', the first ones only. Add a LIMIT or a WHERE to see others.'}
                     </Text>
-                    {result.columns.length > 0 && <Rows columns={result.columns} rows={result.rows} />}
+                    {result.columns.length > 0 && editing?.table ? (
+                        <EditableRows
+                            site={editing.site}
+                            table={editing.table}
+                            columns={result.columns}
+                            rows={result.rows}
+                            editable
+                            onChanged={editing.onChanged}
+                        />
+                    ) : (
+                        result.columns.length > 0 && (
+                            <>
+                                {editing && result.rows.length > 0 && (
+                                    <Text className="text-xs">
+                                        To edit rows here, select * or plain column names from one table, and include
+                                        its primary key.
+                                    </Text>
+                                )}
+                                <Rows columns={result.columns} rows={result.rows} />
+                            </>
+                        )
+                    )}
                 </>
             ) : result.kind === 'done' ? (
                 <pre className="overflow-x-auto rounded-xl border border-zinc-200 p-3 font-mono text-xs dark:border-zinc-700">
@@ -219,10 +285,14 @@ function ChangeDialog({
     );
 }
 
-function SqlEditor({ site, initialSql }: { site: string; initialSql: string }) {
+function SqlEditor({ site, tables, initialSql }: { site: string; tables: Table[] | null; initialSql: string }) {
     const [sql, setSql] = useState(initialSql);
     const [running, setRunning] = useState(false);
     const [result, setResult] = useState<Result | null>(null);
+    // The statement the rows shown came from, to run again after one of them is edited.
+    const [ran, setRan] = useState<string | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+    const [version, setVersion] = useState(0);
     // The statement Postgres refused to run as a read, which may now run as a change.
     const [refused, setRefused] = useState<{ sql: string; drastic: boolean } | null>(null);
 
@@ -234,11 +304,24 @@ function SqlEditor({ site, initialSql }: { site: string; initialSql: string }) {
         const answer = await runQuery(site, { sql: statement, change, confirm });
         setRunning(false);
         setResult(answer);
+        setRan(statement);
+        setNotice(null);
+        setVersion((count) => count + 1);
         setRefused(
             !change && answer.kind === 'failed' && answer.changes_data
                 ? { sql: statement, drastic: answer.drastic }
                 : null,
         );
+    };
+
+    const changed = async (message: string) => {
+        setNotice(message);
+        if (ran === null) {
+            return;
+        }
+        const answer = await runQuery(site, { sql: ran });
+        setResult(answer);
+        setVersion((count) => count + 1);
     };
 
     return (
@@ -282,7 +365,18 @@ function SqlEditor({ site, initialSql }: { site: string; initialSql: string }) {
                     />
                 </Callout>
             )}
-            {result && <ResultView result={result} />}
+            {notice && <Text className="text-sm text-emerald-700 dark:text-emerald-300">{notice}</Text>}
+            {result && (
+                <ResultView
+                    key={version}
+                    result={result}
+                    editing={{
+                        site,
+                        table: editableTable(result, tables),
+                        onChanged: (message) => void changed(message),
+                    }}
+                />
+            )}
         </div>
     );
 }
@@ -501,6 +595,8 @@ function EditableRows({
     columns,
     rows,
     editable,
+    sort,
+    onSort,
     onChanged,
 }: {
     site: string;
@@ -508,6 +604,9 @@ function EditableRows({
     columns: string[];
     rows: Value[][];
     editable: boolean;
+    sort?: Sort;
+    /** Lets a click on a column's header change the sort. */
+    onSort?: (column: string) => void;
     onChanged: (message: string) => void;
 }) {
     const [editing, setEditing] = useState<CellEdit | null>(null);
@@ -550,6 +649,10 @@ function EditableRows({
         cancel();
         onChanged(`Saved ${column}.`);
     };
+    const sortable = (column: string) => {
+        const type = table.columns.find((candidate) => candidate.name === column)?.type;
+        return type !== undefined && !UNSORTABLE_TYPE.test(type);
+    };
     const nullable = (column: number) =>
         table.columns.find((candidate) => candidate.name === columns[column])?.nullable !== false;
     const cellBorders = (row: number, column: number) =>
@@ -563,28 +666,71 @@ function EditableRows({
 
     return (
         <div className="space-y-2">
-            {editable && (
+            {(onSort || editable) && (
                 <Text className="text-xs">
-                    Click a cell to edit it. Enter saves it to the live database, Shift + Enter adds a line, Esc
-                    cancels.
+                    {[
+                        onSort && 'Click a column name to sort by it.',
+                        editable &&
+                            'Click a cell to edit it. Enter saves it to the live database, Shift + Enter adds a line, Esc cancels.',
+                    ]
+                        .filter(Boolean)
+                        .join(' ')}
                 </Text>
             )}
             <div className="max-h-[65vh] overflow-auto">
                 <table className="w-full border-separate border-spacing-0 text-sm">
                     <thead className="sticky top-0 z-10 text-zinc-500 dark:text-zinc-400">
                         <tr>
-                            {columns.map((column, index) => (
-                                <th
-                                    key={index}
-                                    className={cn(
-                                        'border-y border-zinc-200 bg-zinc-50 px-3 py-2 text-start font-mono font-medium whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900',
-                                        index === 0 && 'rounded-tl-xl border-l',
-                                        index === last && 'rounded-tr-xl border-r',
-                                    )}
-                                >
-                                    {column}
-                                </th>
-                            ))}
+                            {columns.map((column, index) => {
+                                const direction = sort?.column === column ? sort.direction : null;
+                                const SortIcon =
+                                    direction === 'asc' ? ArrowUp : direction === 'desc' ? ArrowDown : ArrowUpDown;
+                                return (
+                                    <th
+                                        key={index}
+                                        aria-sort={
+                                            direction === 'asc'
+                                                ? 'ascending'
+                                                : direction === 'desc'
+                                                  ? 'descending'
+                                                  : undefined
+                                        }
+                                        className={cn(
+                                            'border-y border-zinc-200 bg-zinc-50 px-3 py-2 text-start font-mono font-medium whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900',
+                                            index === 0 && 'rounded-tl-xl border-l',
+                                            index === last && 'rounded-tr-xl border-r',
+                                        )}
+                                    >
+                                        {onSort && sortable(column) ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => onSort(column)}
+                                                title={
+                                                    direction === 'asc'
+                                                        ? 'Sorted ascending. Click to sort descending.'
+                                                        : direction === 'desc'
+                                                          ? 'Sorted descending. Click for the default order.'
+                                                          : 'Click to sort ascending.'
+                                                }
+                                                className={cn(
+                                                    'inline-flex items-center gap-1 hover:text-zinc-800 dark:hover:text-white',
+                                                    direction && 'text-zinc-800 dark:text-white',
+                                                )}
+                                            >
+                                                {column}
+                                                <SortIcon
+                                                    aria-hidden
+                                                    className={cn('size-3.5', !direction && 'opacity-40')}
+                                                />
+                                            </button>
+                                        ) : onSort ? (
+                                            <span title="This column's type can't be sorted.">{column}</span>
+                                        ) : (
+                                            column
+                                        )}
+                                    </th>
+                                );
+                            })}
                             {editable && <th className="sticky right-0 w-9 bg-background" />}
                         </tr>
                     </thead>
@@ -683,17 +829,22 @@ function EditableRows({
     );
 }
 
-/** A page of the table's rows, in primary key order. */
+/** A page of the table's rows, in primary key order unless a column header sets a sort. */
 function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery: (sql: string) => void }) {
     const [page, setPage] = useState(0);
     const [result, setResult] = useState<Result | null>(null);
     const [loading, setLoading] = useState(false);
     const [adding, setAdding] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
+    const [sort, setSort] = useState<Sort>(null);
     const keys = table.columns.filter((column) => column.primary);
     const editable = keys.length > 0;
+    const order = [
+        ...(sort ? [`${identifier(sort.column)} ${sort.direction === 'asc' ? 'ASC' : 'DESC'}`] : []),
+        ...keys.filter((column) => column.name !== sort?.column).map((column) => identifier(column.name)),
+    ];
     const sql = `SELECT * FROM ${identifier(table.name)}${
-        editable ? ` ORDER BY ${keys.map((column) => identifier(column.name)).join(', ')}` : ''
+        order.length > 0 ? ` ORDER BY ${order.join(', ')}` : ''
     } LIMIT ${PAGE_SIZE + 1} OFFSET ${page * PAGE_SIZE}`;
 
     const load = useCallback(async () => {
@@ -742,17 +893,29 @@ function Browser({ site, table, onQuery }: { site: string; table: Table; onQuery
             {result === null || (loading && result.kind !== 'rows') ? (
                 <Text>Loading…</Text>
             ) : result.kind !== 'rows' ? (
-                <ResultView result={result} />
+                <div className="space-y-2">
+                    <ResultView result={result} />
+                    {sort && (
+                        <Button variant="outline" size="sm" onClick={() => setSort(null)}>
+                            Use the default order
+                        </Button>
+                    )}
+                </div>
             ) : rows.length === 0 ? (
                 <Text>{page === 0 ? 'No rows yet.' : 'No more rows.'}</Text>
             ) : (
                 <EditableRows
-                    key={page}
+                    key={`${page}:${sort?.column ?? ''}:${sort?.direction ?? ''}`}
                     site={site}
                     table={table}
                     columns={columns}
                     rows={rows}
                     editable={editable}
+                    sort={sort}
+                    onSort={(column) => {
+                        setSort(nextSort(sort, column));
+                        setPage(0);
+                    }}
                     onChanged={changed}
                 />
             )}
@@ -891,7 +1054,7 @@ export default function Data({ site, tables }: Props) {
                 <div className={cn(view !== 'sql' && 'hidden')}>
                     <SectionHeader title="SQL" />
                     <div className="mt-3">
-                        <SqlEditor site={site.name} initialSql={sql} />
+                        <SqlEditor site={site.name} tables={tables} initialSql={sql} />
                     </div>
                 </div>
             </div>

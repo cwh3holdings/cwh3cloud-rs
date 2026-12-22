@@ -115,7 +115,8 @@ async fn a_query_only_reads_and_returns_its_rows(app: Application) -> laravel::R
         .assert_json_path("columns", json!(["id", "title"]))
         .assert_json_path("rows", json!([["1", "Hello"], ["2", null]]))
         .assert_json_path("truncated", false)
-        .assert_json_path("backed_up_as", Value::Null);
+        .assert_json_path("backed_up_as", Value::Null)
+        .assert_json_path("source_table", "posts");
 
     processes.assert_ran_where(|process| {
         sent(process)
@@ -168,7 +169,8 @@ async fn a_change_is_refused_until_it_is_asked_for(app: Application) -> laravel:
         .await
         .assert_ok()
         .assert_json_path("kind", "done")
-        .assert_json_path("message", "UPDATE 1");
+        .assert_json_path("message", "UPDATE 1")
+        .assert_json_path("source_table", Value::Null);
 
     processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-database demo backup");
 
