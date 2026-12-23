@@ -19,7 +19,12 @@ Follow [server/README.md](server/README.md): create a Lightsail instance, point 
 
 ## Put an app on it
 
-Copy the GitHub Actions workflow for your kind of app into its repo, [templates/site](templates/site) for Laravel Rust or [templates/site-php](templates/site-php) for Laravel PHP, then create the Site in the Console. The Console finds out which kind it is from the repo. Your server's `/skills` page has a skill that teaches Claude the rest.
+Your server comes with a skill that teaches Claude how to get a Laravel Rust or Laravel PHP app ready, including adding the GitHub Actions workflow that builds it.
+
+1. In the app's repo, ask Claude: "Install the skill from `https://<your Console's domain>/skills` and set this app up as a Site." Merge what it changes, so GitHub Actions makes the first Build.
+2. Create the Site in the Console, which finds out from the repo which kind of app it is, and deploy it.
+
+Not using Claude? Follow [the skill](templates/skills/cwh3-cloud-rust-site-setup/SKILL.md) yourself. It's plain Markdown, and says which workflow to copy and what else the repo needs.
 
 ## Contributing
 
