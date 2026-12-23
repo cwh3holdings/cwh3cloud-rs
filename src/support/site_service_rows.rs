@@ -204,36 +204,40 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
         });
     }
 
-    rows.push(ServiceRow {
-        href: page("storage", site.can_use_storage()),
-        ..setup(
-            "Storage (S3)",
-            site.storage_status,
-            match &site.storage_bucket {
-                Some(bucket) if site.storage_status.is_some() => format!("Bucket {bucket}"),
-                _ if site.storage_status.is_some() => "Bucket".to_owned(),
-                _ => "Optional Service".to_owned(),
-            },
-        )
-    });
-    rows.push(ServiceRow {
-        href: page("cdn", site.can_use_cdn()),
-        ..setup(
-            "CDN (CloudFront)",
-            site.cdn_status,
-            match (site.cdn_status, &site.cdn_domain) {
-                (None, _) if site.can_use_cdn() => "Optional Service".to_owned(),
-                (None, _) => "Optional Service, after Storage".to_owned(),
-                (Some(_), domain) => format!("Serves {}", domain.as_deref().unwrap_or_default()),
-            },
-        )
-    });
+    // The Console keeps no files of its own.
+    if !site.is_console() {
+        rows.push(ServiceRow {
+            href: page("storage", site.can_use_storage()),
+            ..setup(
+                "Storage (S3)",
+                site.storage_status,
+                match &site.storage_bucket {
+                    Some(bucket) if site.storage_status.is_some() => format!("Bucket {bucket}"),
+                    _ if site.storage_status.is_some() => "Bucket".to_owned(),
+                    _ => "Optional Service".to_owned(),
+                },
+            )
+        });
+        rows.push(ServiceRow {
+            href: page("cdn", site.can_use_cdn()),
+            ..setup(
+                "CDN (CloudFront)",
+                site.cdn_status,
+                match (site.cdn_status, &site.cdn_domain) {
+                    (None, _) if site.can_use_cdn() => "Optional Service".to_owned(),
+                    (None, _) => "Optional Service, after Storage".to_owned(),
+                    (Some(_), domain) => format!("Serves {}", domain.as_deref().unwrap_or_default()),
+                },
+            )
+        });
+    }
     rows.push(ServiceRow {
         href: page("email", site.can_use_email()),
         ..setup(
             "Email (SES)",
             site.email_status,
             match site.email_status {
+                None if site.is_console() => "Sends your alerts".to_owned(),
                 None => "Optional Service".to_owned(),
                 Some(_) => format!("Sends from {}", site.email_domains.0.join(", ")),
             },

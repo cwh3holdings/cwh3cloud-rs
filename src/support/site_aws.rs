@@ -8,7 +8,7 @@
 //! See <https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html>.
 
 use crate::models::Site;
-use crate::support::aws::{Aws, REGION, Refusal, Request, blocks, first, form, unescape};
+use crate::support::aws::{Aws, Refusal, Request, blocks, first, form, unescape};
 
 const IAM_HOST: &str = "iam.amazonaws.com";
 const IAM_VERSION: &str = "2010-05-08";
@@ -31,7 +31,15 @@ pub struct AccessKey {
     pub secret: String,
 }
 
+/// The Console's is named after its domain too, so two Consoles in one AWS account don't share it.
 pub fn user_name(site: &Site) -> String {
+    if site.is_console() {
+        // IAM user names stop at 64 characters.
+        return format!("cwh3-site-{}-{}", site.name, site.domain)
+            .chars()
+            .take(64)
+            .collect();
+    }
     format!("cwh3-site-{}", site.name)
 }
 
@@ -76,11 +84,7 @@ impl SiteAws {
     /// so its keys and policies are never touched. A rebuilt Shared Server on the same domain still
     /// recognizes its own users.
     pub async fn ensure_user(&mut self, site: &Site, console_domain: &str) -> Result<String, Refusal> {
-        self.ensure_named_user(&user_name(site), console_domain).await
-    }
-
-    /// As [`ensure_user`](Self::ensure_user), for the user with this name.
-    async fn ensure_named_user(&mut self, user: &str, console_domain: &str) -> Result<String, Refusal> {
+        let user = user_name(site);
         let boundary = format!("arn:aws:iam::{}:policy/{BOUNDARY_POLICY}", self.account_id().await?);
         // Create first rather than look the user up: until a user exists, IAM checks a lookup
         // against its name without the /cwh3-sites/ path, which the Console's policy doesn't
@@ -88,7 +92,7 @@ impl SiteAws {
         match self
             .iam(&[
                 ("Action", "CreateUser"),
-                ("UserName", user),
+                ("UserName", &user),
                 ("Path", USER_PATH),
                 ("PermissionsBoundary", &boundary),
                 ("Tags.member.1.Key", OWNER_TAG),
@@ -100,7 +104,7 @@ impl SiteAws {
                 "Created IAM user {user}, which the {BOUNDARY_POLICY} policy limits to the Site's own Services."
             )),
             Err(refusal) if refusal.code.as_deref() == Some("EntityAlreadyExists") => {
-                let tags = self.iam(&[("Action", "ListUserTags"), ("UserName", user)]).await?;
+                let tags = self.iam(&[("Action", "ListUserTags"), ("UserName", &user)]).await?;
                 if owner(&tags).as_deref() == Some(console_domain) {
                     Ok(format!("IAM user {user} already exists."))
                 } else {
@@ -109,7 +113,8 @@ impl SiteAws {
                         message: format!(
                             "An IAM user called {user} already exists, but this Console didn't make it (it has no {OWNER_TAG} tag \
                              for {console_domain}), so nothing was changed. Another Site or Console in this AWS account uses \
-                             the name. Delete that user in AWS if it is no longer used, or give this Site another name."
+                             the name {}. Delete that user in AWS if it is no longer used, or give this Site another name.",
+                            site.name
                         ),
                     })
                 }
@@ -125,19 +130,10 @@ impl SiteAws {
         policy_name: &str,
         statements: serde_json::Value,
     ) -> Result<(), Refusal> {
-        self.put_named_policy(&user_name(site), policy_name, statements).await
-    }
-
-    async fn put_named_policy(
-        &self,
-        user: &str,
-        policy_name: &str,
-        statements: serde_json::Value,
-    ) -> Result<(), Refusal> {
         let document = serde_json::json!({ "Version": "2012-10-17", "Statement": statements }).to_string();
         self.iam(&[
             ("Action", "PutUserPolicy"),
-            ("UserName", user),
+            ("UserName", &user_name(site)),
             ("PolicyName", policy_name),
             ("PolicyDocument", &document),
         ])
@@ -149,34 +145,17 @@ impl SiteAws {
     /// into the Site's `.env` works. Every Service writes the same `AWS_ACCESS_KEY_ID` into the
     /// one `.env`, so the others keep working.
     pub async fn new_key(&self, site: &Site) -> Result<AccessKey, Refusal> {
-        self.new_named_key(&user_name(site)).await
-    }
-
-    /// Gives the Console its own user for sending alerts, made and limited as a Site's is, that can
-    /// send from `from` alone, with a new key. It is named after the Console's domain, so two
-    /// Consoles in one AWS account don't share it.
-    pub async fn alerts_sender(&mut self, console_domain: &str, from: &str) -> Result<AccessKey, Refusal> {
-        // IAM user names stop at 64 characters.
-        let user: String = format!("cwh3-alerts-{console_domain}").chars().take(64).collect();
-        self.ensure_named_user(&user, console_domain).await?;
-        let policy = serde_json::json!([{
-            "Sid": "SendOnlyAlerts",
-            "Effect": "Allow",
-            "Action": "ses:SendEmail",
-            "Resource": format!("arn:aws:ses:{REGION}:{}:identity/*", self.account_id().await?),
-            "Condition": { "StringEquals": { "ses:FromAddress": from } },
-        }]);
-        self.put_named_policy(&user, "cwh3-alerts", policy).await?;
-        self.new_named_key(&user).await
-    }
-
-    async fn new_named_key(&self, user: &str) -> Result<AccessKey, Refusal> {
-        let listed = self.iam(&[("Action", "ListAccessKeys"), ("UserName", user)]).await?;
+        let user = user_name(site);
+        let listed = self.iam(&[("Action", "ListAccessKeys"), ("UserName", &user)]).await?;
         for old in access_key_ids(&listed) {
-            self.iam(&[("Action", "DeleteAccessKey"), ("UserName", user), ("AccessKeyId", &old)])
-                .await?;
+            self.iam(&[
+                ("Action", "DeleteAccessKey"),
+                ("UserName", &user),
+                ("AccessKeyId", &old),
+            ])
+            .await?;
         }
-        let created = self.iam(&[("Action", "CreateAccessKey"), ("UserName", user)]).await?;
+        let created = self.iam(&[("Action", "CreateAccessKey"), ("UserName", &user)]).await?;
         parse_access_key(&created).ok_or_else(|| Refusal {
             code: None,
             message: "IAM didn't return the new access key.".to_owned(),

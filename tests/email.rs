@@ -297,26 +297,3 @@ async fn email_needs_the_consoles_aws_key(app: Application) -> laravel::Result<(
 
     Ok(())
 }
-
-#[laravel::test]
-async fn the_console_has_no_email_page(app: Application) -> laravel::Result<()> {
-    let user = User::factory().with_two_factor(SECRET).create().await?;
-    create!(Site {
-        name: "console",
-        repository: "example/console",
-        domain: "console.example.com",
-        port: 8001,
-    })
-    .await?;
-
-    app.get("/sites/console/email")
-        .acting_as(&user)
-        .await
-        .assert_not_found();
-    app.post("/sites/console/email")
-        .acting_as(&user)
-        .await
-        .assert_not_found();
-
-    Ok(())
-}

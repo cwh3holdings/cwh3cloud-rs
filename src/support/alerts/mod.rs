@@ -15,7 +15,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::config::services::Alerts as AlertsConfig;
-use crate::models::AlertSettings;
+use crate::models::{AlertSettings, Site};
 use crate::support::aws::{Aws, Refusal};
 use crate::support::site_email::{self, SiteEmail};
 use crate::support::{postgres, shared_server};
@@ -38,8 +38,7 @@ pub struct Destination {
     pub sender: Option<Sender>,
 }
 
-/// The key of the Console's own user for sending alerts, with its secret encrypted, since this is
-/// kept in a file.
+/// The key of the Console's own Email Service, with its secret encrypted, since this is kept in a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
     key_id: String,
@@ -47,9 +46,12 @@ pub struct Sender {
 }
 
 impl Sender {
-    /// The saved key, or `None` before setup has made one.
-    pub fn of(settings: &AlertSettings) -> laravel::Result<Option<Self>> {
-        let (Some(key_id), Some(secret)) = (&settings.sender_key_id, &settings.sender_secret) else {
+    /// The Console's saved key, or `None` until its Email Service has been set up.
+    pub async fn current() -> laravel::Result<Option<Self>> {
+        let Some(console) = Site::first_where(Site::name.eq(Site::CONSOLE)).await? else {
+            return Ok(None);
+        };
+        let (Some(key_id), Some(secret)) = (&console.email_key_id, &console.email_secret) else {
             return Ok(None);
         };
         Ok(Some(Self {
@@ -62,7 +64,12 @@ impl Sender {
 /// The address alerts come from: `alerts@` the domain the Console's own Domain sends as.
 pub async fn from_address() -> Option<String> {
     let domain = site_email::sending_domain(&shared_server::console_domain()?).await;
-    Some(format!("alerts@{domain}"))
+    Some(address_at(&domain))
+}
+
+/// The address alerts come from at this domain.
+pub fn address_at(domain: &str) -> String {
+    format!("alerts@{domain}")
 }
 
 fn state_path() -> String {
@@ -104,7 +111,7 @@ async fn destination() -> laravel::Result<Option<Destination>> {
         return Ok(None);
     };
     Ok(Some(Destination {
-        sender: Sender::of(&settings)?,
+        sender: Sender::current().await?,
         email: settings.email,
         from_address: settings.from_address,
         outside_check_url: settings.outside_check_url,
@@ -150,20 +157,16 @@ async fn deliver(state: &mut State, now: i64) {
     }
 }
 
-/// Sends one email with the sender's key, or with the Console's main one where there is none.
+/// Sends one email with the key of the Console's Email Service.
 pub async fn send(sender: Option<&Sender>, from: &str, to: &str, subject: &str, text: &str) -> Result<(), Refusal> {
     let refused = |message: &str| Refusal {
         code: None,
         message: message.to_owned(),
     };
-    let aws = match sender {
-        Some(sender) => Aws::with_key(
-            sender.key_id.clone(),
-            crypt::decrypt_string(&sender.encrypted_secret)
-                .map_err(|_| refused("The key for sending alerts can't be read. Save the Alerts page again."))?,
-        ),
-        None => Aws::from_config().ok_or_else(|| refused("The Console has no AWS key, so it can't send email."))?,
-    };
+    let sender = sender.ok_or_else(|| refused("The Console's Email Service isn't set up yet."))?;
+    let secret = crypt::decrypt_string(&sender.encrypted_secret)
+        .map_err(|_| refused("The Email Service's key can't be read. Run the email setup again."))?;
+    let aws = Aws::with_key(sender.key_id.clone(), secret);
     SiteEmail::new(aws)
         .send_text(&format!("CWH3 Cloud <{from}>"), to, subject, text)
         .await

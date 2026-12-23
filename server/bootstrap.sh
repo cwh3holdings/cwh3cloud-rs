@@ -837,8 +837,8 @@ guide_aws_key() {
 	cat <<STEPS
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
 Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and CDN (CloudFront
-in front of its bucket) when you ask on the Site's pages. It can also email you alerts about the
-server, from alerts@ its own domain, with a user it makes for that. It can only add A records, the DKIM
+in front of its bucket) when you ask on the Site's pages. Its own Email sends you alerts
+about the server. It can only add A records, the DKIM
 and certificate records SES and ACM ask for and the CDN's alias records, never change or remove
 a CloudFront distribution, and only makes
 buckets, IAM users and CloudFront distributions for Sites, which it labels as its own and

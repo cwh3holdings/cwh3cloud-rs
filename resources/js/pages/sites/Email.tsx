@@ -45,6 +45,8 @@ type Props = {
     can_use_email: boolean;
     is_configured: boolean;
     is_busy: boolean;
+    /** The Console's own email, which sends its alerts. Its key stays out of its .env. */
+    is_console: boolean;
 };
 
 const STATUS_COLORS = {
@@ -119,6 +121,7 @@ export default function Email({
     can_use_email,
     is_configured,
     is_busy,
+    is_console,
 }: Props) {
     const isPhp = site.kind === 'php';
     const [submitting, setSubmitting] = useState(false);
@@ -157,9 +160,9 @@ export default function Email({
             description={
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
-                    {
-                        ' · Lets the Site send email, such as email verification on signup, through Amazon SES from its own domains.'
-                    }
+                    {is_console
+                        ? ' · Lets the Console email you alerts, through Amazon SES from its own domain.'
+                        : ' · Lets the Site send email, such as email verification on signup, through Amazon SES from its own domains.'}
                 </>
             }
         >
@@ -211,8 +214,9 @@ export default function Email({
                                 : 'Give the Site its own AWS user that can only send email from that domain.'}
                         </li>
                         <li>
-                            Set MAIL_MAILER=ses, MAIL_FROM_ADDRESS, MAIL_FROM_DOMAINS and that user's key in the Site's
-                            .env.
+                            {is_console
+                                ? "Keep that user's key, encrypted, in the Console's database."
+                                : "Set MAIL_MAILER=ses, MAIL_FROM_ADDRESS, MAIL_FROM_DOMAINS and that user's key in the Site's .env."}
                         </li>
                     </ul>
                     <Text>
@@ -225,7 +229,11 @@ export default function Email({
                     </Text>
                     <SetUpButton
                         title={`Set up email for ${site.name}?`}
-                        description="SES charges for each email it sends. The Site restarts to read its new settings."
+                        description={
+                            is_console
+                                ? 'SES charges for each email it sends.'
+                                : 'SES charges for each email it sends. The Site restarts to read its new settings.'
+                        }
                         label="Set up email"
                         disabled={!is_configured || submitting}
                         onConfirm={setUp}
@@ -244,9 +252,11 @@ export default function Email({
                             )}
                         </div>
                         <Text className="text-sm">
-                            {sending_domains.length > 1
-                                ? "This is the default. The Site's code can send from any address at these domains, which its .env lists in MAIL_FROM_DOMAINS."
-                                : "The Site's code can send from any address at this domain; this one is the default."}
+                            {is_console
+                                ? 'Alerts come from this address.'
+                                : sending_domains.length > 1
+                                  ? "This is the default. The Site's code can send from any address at these domains, which its .env lists in MAIL_FROM_DOMAINS."
+                                  : "The Site's code can send from any address at this domain; this one is the default."}
                         </Text>
                         {domains.map(({ domain, identity }) => {
                             return (
@@ -294,7 +304,11 @@ export default function Email({
                                 <SetUpButton
                                     size="sm"
                                     title="Run the email setup again?"
-                                    description="The Site gets a new AWS key and its old one stops working. The Site restarts to read it."
+                                    description={
+                                        is_console
+                                            ? 'The Console gets a new AWS key and its old one stops working.'
+                                            : 'The Site gets a new AWS key and its old one stops working. The Site restarts to read it.'
+                                    }
                                     label={status === 'failed' ? 'Try again' : 'Run again'}
                                     disabled={submitting}
                                     onConfirm={setUp}
@@ -306,27 +320,34 @@ export default function Email({
                         </pre>
                     </div>
 
-                    <div className="max-w-2xl space-y-2">
-                        <SectionHeader title="For the Site's app code" />
+                    {is_console ? (
                         <Text>
-                            There's nothing here for you to run. Setup did all of the server's part, including the
-                            Site's .env. This note is for whoever writes the Site's app, usually Claude Code, which
-                            learns it from the <TextLink href="/skills">Claude skills</TextLink>.
+                            Choose where alerts go, and send a test, on the{' '}
+                            <TextLink href="/settings/alerts">Alerts page</TextLink>.
                         </Text>
-                        <Text>
-                            {isPhp
-                                ? "The app needs the AWS package so its mailer can send through SES. This line adds it to the app's composer.json, in the Site's repo, not on the server:"
-                                : "The app needs Laravel Rust's ses feature so its mailer can send through SES. This line adds it to the app's Cargo.toml, in the Site's repo, not on the server:"}
-                        </Text>
-                        <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
-                            {isPhp ? 'composer require aws/aws-sdk-php' : 'cargo add laravel-rust --features ses'}
-                        </pre>
-                        <Text>
-                            {isPhp
-                                ? 'To require email verification on signup, the User model implements MustVerifyEmail and the routes use the verified middleware.'
-                                : 'To require email verification on signup, the User model derives MustVerifyEmail and the routes use the RequireVerifiedEmail middleware.'}
-                        </Text>
-                    </div>
+                    ) : (
+                        <div className="max-w-2xl space-y-2">
+                            <SectionHeader title="For the Site's app code" />
+                            <Text>
+                                There's nothing here for you to run. Setup did all of the server's part, including the
+                                Site's .env. This note is for whoever writes the Site's app, usually Claude Code, which
+                                learns it from the <TextLink href="/skills">Claude skills</TextLink>.
+                            </Text>
+                            <Text>
+                                {isPhp
+                                    ? "The app needs the AWS package so its mailer can send through SES. This line adds it to the app's composer.json, in the Site's repo, not on the server:"
+                                    : "The app needs Laravel Rust's ses feature so its mailer can send through SES. This line adds it to the app's Cargo.toml, in the Site's repo, not on the server:"}
+                            </Text>
+                            <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
+                                {isPhp ? 'composer require aws/aws-sdk-php' : 'cargo add laravel-rust --features ses'}
+                            </pre>
+                            <Text>
+                                {isPhp
+                                    ? 'To require email verification on signup, the User model implements MustVerifyEmail and the routes use the verified middleware.'
+                                    : 'To require email verification on signup, the User model derives MustVerifyEmail and the routes use the RequireVerifiedEmail middleware.'}
+                            </Text>
+                        </div>
+                    )}
                 </>
             )}
         </AppLayout>
