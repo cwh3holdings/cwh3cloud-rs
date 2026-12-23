@@ -130,6 +130,7 @@ fn label(unit: &str) -> Option<String> {
         "cwh3-console-worker.service" => "Queue worker",
         "cwh3-console-schedule.service" => "Console scheduler",
         "cwh3-queue-watcher.service" => "Sites' queue checker",
+        "cwh3-reverb.service" => "Realtime server (Reverb)",
         "cwh3-backup-databases.service" => "Nightly backups",
         "postgresql.service" | "system-postgresql.slice" => "Postgres",
         "user.slice" => "Logged-in users",

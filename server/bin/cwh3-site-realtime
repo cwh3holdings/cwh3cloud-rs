@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# Turns a Site's Realtime Service on or off, and reports on it, for the
+# Console's Realtime page. Browsers and phone apps stay connected to a WebSocket
+# server, and the Site broadcasts events to them.
+#
+# That server is one Laravel Reverb for the whole Shared Server
+# (cwh3-reverb.service, from server/reverb), used by Rust and PHP Sites alike.
+# Each Site has an app of its own in it, with its own ID, key and secret, so a
+# Site only reaches its own clients. Caddy sends the Site's Reverb paths on its
+# Domains to it (realtime_caddy_route in lib/cwh3-site.sh), so clients connect to
+# wss://<domain>/app/<key> on the Site's own certificate. It runs only while
+# some Site has Realtime on.
+#
+#   cwh3-site-realtime NAME on       gives the Site its app, adds the Caddy
+#                                    route and writes the Reverb settings into
+#                                    its .env, keeping its keys if it has some.
+#                                    Safe to run again, such as after the main
+#                                    Domain changes.
+#   cwh3-site-realtime NAME off      takes the app and the route away and turns
+#                                    broadcasting off in the .env; the keys stay
+#   cwh3-site-realtime NAME status   prints key=value lines:
+#                                      enabled=yes|no
+#                                      state=active|inactive|failed|...
+#                                      memory=<bytes the shared server uses, while it runs>
+#                                      connections=<the Site's open connections, while it runs>
+#                                      max_connections=<how many it may have>
+#                                      connection=<BROADCAST_CONNECTION in the .env>
+#                                      host=<REVERB_HOST in the .env>
+#                                      key=<the app key, which clients use; not secret>
+#
+# The Console runs this through sudo (docs/adr/0006), so it is safe with any
+# arguments.
+#
+# Exit codes: 64 usage, 65 bad input.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 2 ]] || die "Usage: $0 NAME on|off|status" 64
+NAME="$1"
+ACTION="$2"
+[[ "$ACTION" =~ ^(on|off|status)$ ]] || die "Usage: $0 NAME on|off|status" 64
+check_site_name "$NAME"
+load_site "$NAME"
+SHARED="$SITE_HOME/shared"
+ENV_FILE="$SHARED/.env"
+if [[ -L "$SHARED" || ! -f "$ENV_FILE" || -L "$ENV_FILE" ]]; then
+	die "$ENV_FILE is missing. Create the Site first."
+fi
+
+# The last value of KEY in the .env, unquoted, if it is a plain word.
+env_value() {
+	sed -n "s/^$1=[\"']\{0,1\}\([A-Za-z0-9._-]*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" "$ENV_FILE" | tail -n 1
+}
+
+# This Site's app, one value of it.
+app_value() {
+	[[ -f "$REALTIME_APPS" ]] || return 0
+	jq -r --arg site "$NAME" --arg field "$1" '.[] | select(.site == $site) | .[$field]' "$REALTIME_APPS"
+}
+
+# Whether another Site's app already has VALUE as its FIELD.
+taken_elsewhere() {
+	jq -e --arg site "$NAME" --arg field "$1" --arg value "$2" \
+		'any(.[]; .site != $site and .[$field] == $value)' "$REALTIME_APPS" >/dev/null
+}
+
+# Reads the new list of apps from stdin and puts it in place in one step. Reverb reads it again
+# by itself, so the other Sites' connections stay open.
+save_apps() {
+	local new
+	new=$(mktemp "$REALTIME_DIR/apps.XXXXXX")
+	cat >"$new"
+	jq -e 'type == "array"' "$new" >/dev/null || { rm -f "$new"; die "Couldn't write the list of Realtime Sites."; }
+	chown "root:$REALTIME_USER" "$new"
+	chmod 640 "$new"
+	mv -f "$new" "$REALTIME_APPS"
+}
+
+without_this_site() {
+	jq --arg site "$NAME" 'map(select(.site != $site))' "$REALTIME_APPS"
+}
+
+reverb_answers() {
+	curl -fs -o /dev/null --max-time 2 "http://127.0.0.1:$REALTIME_PORT/up" 2>/dev/null
+}
+
+# Reverb runs only while some Site needs it.
+stop_when_unused() {
+	if [[ "$(jq length "$REALTIME_APPS")" == 0 ]]; then
+		systemctl disable --now "$REALTIME_UNIT" >/dev/null 2>&1 || true
+	fi
+}
+
+# Writes KEY=VALUE pairs into the .env, replacing the lines there or adding them at the end, and
+# makes a running Site read them. Changes nothing when they are all there already.
+set_env() {
+	local -A settings=() written=()
+	local keys=() key line version added_header=0
+	while [[ $# -gt 0 ]]; do
+		keys+=("${1%%=*}")
+		settings["${1%%=*}"]="${1#*=}"
+		shift
+	done
+	# The same lock as the Environment page, so the two never change the .env at once.
+	exec 8>"/run/lock/cwh3-site-env-$NAME.lock"
+	flock 8
+	NEW_ENV=$(mktemp "$SHARED/.env.XXXXXX")
+	trap 'rm -f "$NEW_ENV"' EXIT
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		key=${line%%=*}
+		if [[ "$line" == *=* && -n "$key" && -n "${settings[$key]+set}" ]]; then
+			[[ -n "${written[$key]+set}" ]] || printf '%s=%s\n' "$key" "${settings[$key]}" >>"$NEW_ENV"
+			written[$key]=1
+		else
+			printf '%s\n' "$line" >>"$NEW_ENV"
+		fi
+	done <"$ENV_FILE"
+	for key in "${keys[@]}"; do
+		[[ -z "${written[$key]+set}" ]] || continue
+		((added_header)) || printf '\n# Realtime (Reverb), set by CWH3 Cloud\n' >>"$NEW_ENV"
+		added_header=1
+		printf '%s=%s\n' "$key" "${settings[$key]}" >>"$NEW_ENV"
+	done
+	if cmp -s "$NEW_ENV" "$ENV_FILE"; then
+		echo "The Site's .env already has these settings."
+		return
+	fi
+	install -d -m 0700 "$ENV_HISTORY_DIR" "$ENV_HISTORY_DIR/$NAME"
+	version=$(keep_env_version "$ENV_FILE" "$ENV_HISTORY_DIR/$NAME")
+	chown "$NAME:$NAME" "$NEW_ENV"
+	chmod 0600 "$NEW_ENV"
+	mv -f "$NEW_ENV" "$ENV_FILE"
+	echo "Changed the Site's .env. The one it replaced is kept as $version."
+
+	cache_php_config
+	if systemctl is-active --quiet "$SITE_UNIT"; then
+		reload_site || true
+		if wait_for_site; then
+			echo "Restarted the Site."
+		else
+			echo "Restarted the Site, but it isn't answering /up yet." >&2
+		fi
+	fi
+	restart_site_worker
+}
+
+if [[ "$ACTION" != status ]]; then
+	[[ -f "$REALTIME_HOME/artisan" && -f "$REALTIME_APPS" ]] ||
+		die "The Realtime server isn't on the Shared Server yet. The Console installs it with its next server update, which its Updates page shows."
+	# One Site at a time, since they share the list of apps.
+	exec 9>/run/lock/cwh3-realtime.lock
+	flock -w 60 9 || die "Another Site's Realtime is being switched. Try again in a minute." 75
+fi
+
+case "$ACTION" in
+on)
+	# Keep the Site's own values, so apps already on people's phones keep working.
+	id=$(env_value REVERB_APP_ID)
+	key=$(env_value REVERB_APP_KEY)
+	secret=$(env_value REVERB_APP_SECRET)
+	if [[ ! "$id" =~ ^[1-9][0-9]{5,11}$ ]] || taken_elsewhere id "$id"; then
+		id=$(shuf --random-source=/dev/urandom -i 100000000-999999999 -n 1)
+	fi
+	if [[ ! "$key" =~ ^[a-z0-9]{20,64}$ ]] || taken_elsewhere key "$key"; then
+		key=$(openssl rand -hex 16)
+	fi
+	[[ "$secret" =~ ^[a-z0-9]{20,64}$ ]] || secret=$(openssl rand -hex 32)
+
+	before=$(cat "$REALTIME_APPS")
+	# The secret goes through the environment, so it never shows up in the process list.
+	without_this_site | APP_SECRET="$secret" jq --arg site "$NAME" --arg id "$id" --arg key "$key" \
+		'. + [{site: $site, id: $id, key: $key, secret: env.APP_SECRET}]' | save_apps
+
+	undo() {
+		save_apps <<<"$before"
+		stop_when_unused
+	}
+	systemctl reset-failed "$REALTIME_UNIT" 2>/dev/null || true
+	systemctl enable --now "$REALTIME_UNIT" >/dev/null 2>&1 || true
+	for _ in $(seq 1 40); do
+		reverb_answers && break
+		sleep 0.5
+	done
+	if ! reverb_answers; then
+		echo "The Realtime server didn't start. What it printed:" >&2
+		journalctl -u "$REALTIME_UNIT" -n 20 --no-pager -q -o cat >&2 || true
+		undo
+		exit 1
+	fi
+
+	if ! "$(dirname "$(readlink -f "$0")")/cwh3-site-caddy-refresh" >/dev/null ||
+		! grep -qF "/app/$key" "$CADDY_SITES_DIR/$NAME.caddy"; then
+		undo
+		"$(dirname "$(readlink -f "$0")")/cwh3-site-caddy-refresh" >/dev/null 2>&1 || true
+		die "Couldn't add the Realtime route to the Site's Caddy file, so Realtime stays as it was."
+	fi
+
+	set_env BROADCAST_CONNECTION=reverb REVERB_APP_ID="$id" REVERB_APP_KEY="$key" \
+		REVERB_APP_SECRET="$secret" REVERB_HOST="$SITE_DOMAIN" REVERB_PORT=443 REVERB_SCHEME=https
+	echo "Realtime is on for $NAME. Clients connect to wss://$SITE_DOMAIN."
+	;;
+off)
+	if [[ -n "$(app_value id)" ]]; then
+		without_this_site | save_apps
+		"$(dirname "$(readlink -f "$0")")/cwh3-site-caddy-refresh" >/dev/null ||
+			echo "Caddy keeps the Site's Realtime route for now, but nothing answers there." >&2
+		stop_when_unused
+	fi
+	if [[ "$(env_value BROADCAST_CONNECTION)" == reverb ]]; then
+		if [[ "$SITE_KIND" == php ]]; then
+			set_env BROADCAST_CONNECTION=null
+		else
+			set_env BROADCAST_CONNECTION=discard
+		fi
+	fi
+	echo "Realtime is off for $NAME. Its keys stay in its .env, so apps work again once it is turned back on."
+	;;
+status)
+	id=$(app_value id)
+	key=$(app_value key)
+	state=$(systemctl is-active "$REALTIME_UNIT" 2>/dev/null || true)
+	if [[ -n "$id" ]]; then echo enabled=yes; else echo enabled=no; fi
+	echo "state=$state"
+	memory=$(systemctl show -p MemoryCurrent --value "$REALTIME_UNIT" 2>/dev/null || true)
+	[[ "$memory" =~ ^[0-9]+$ ]] || memory=
+	echo "memory=$memory"
+	# Reverb's own count, asked as the Site's app.
+	connections=
+	max_connections=
+	if [[ -n "$id" ]]; then
+		max_connections=$((REALTIME_MAX_CONNECTIONS / $(jq length "$REALTIME_APPS")))
+		if [[ "$state" == active ]]; then
+			query="auth_key=$key&auth_timestamp=$(date +%s)&auth_version=1.0"
+			signature=$(APP_SECRET="$(app_value secret)" STRING="$(printf 'GET\n/apps/%s/connections\n%s' "$id" "$query")" \
+				"php$PHP_VERSION" -n -r 'echo hash_hmac("sha256", getenv("STRING"), getenv("APP_SECRET"));')
+			connections=$(curl -fs --max-time 3 "http://127.0.0.1:$REALTIME_PORT/apps/$id/connections?$query&auth_signature=$signature" 2>/dev/null |
+				jq -r '.connections // empty' || true)
+		fi
+	fi
+	echo "connections=$connections"
+	echo "max_connections=$max_connections"
+	echo "connection=$(env_value BROADCAST_CONNECTION)"
+	echo "host=$(env_value REVERB_HOST)"
+	echo "key=$key"
+	;;
+esac

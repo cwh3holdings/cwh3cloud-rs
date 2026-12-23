@@ -325,6 +325,35 @@ async fn an_extra_domain_becomes_the_main_one_and_app_url_follows(app: Applicati
 }
 
 #[laravel::test]
+async fn realtime_follows_a_new_main_domain(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_with_extra_domains().await?;
+    let _http = client::fake().with("https://www.demo.example.com/up", 308);
+    let processes = main_domain_scripts("APP_URL=https://demo.example.com\n")
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-realtime demo status",
+            "enabled=yes\nstate=active\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-realtime demo on", "Realtime is on.\n");
+
+    app.put("/sites/demo/main-domain")
+        .acting_as(&user)
+        .form([("domain", "www.demo.example.com")])
+        .await
+        .assert_redirect_to("/sites/demo/domains");
+
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-realtime demo on");
+    assert!(
+        reload("demo")
+            .await?
+            .setup_output
+            .contains("Realtime clients connect to www.demo.example.com now.")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_app_url_set_to_something_else_is_left_alone(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     demo_with_extra_domains().await?;

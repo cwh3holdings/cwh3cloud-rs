@@ -25,6 +25,19 @@ CONSOLE_HOME=/home/console
 CONSOLE_PORT=8001
 CONSOLE_UNITS=(cwh3-console.service cwh3-console-worker.service)
 
+# The Realtime server: one Laravel Reverb for every Site's Realtime Service
+# (cwh3-realtime-install puts it here, cwh3-site-realtime switches Sites on it).
+# REALTIME_APPS holds each Site's app ID, key and secret, readable by root and
+# Reverb only. REALTIME_MAX_CONNECTIONS is total_connections in
+# server/reverb/config/reverb.php.
+REALTIME_USER=cwh3-reverb
+REALTIME_UNIT=cwh3-reverb.service
+REALTIME_HOME=/opt/cwh3/reverb
+REALTIME_DIR=/var/lib/cwh3/reverb
+REALTIME_APPS="$REALTIME_DIR/apps.json"
+REALTIME_PORT=8002
+REALTIME_MAX_CONNECTIONS=900
+
 # die MESSAGE [EXIT_CODE]
 die() {
 	echo "$1" >&2
@@ -329,6 +342,23 @@ php_site_caddy_body() {
 CADDY
 }
 
+# realtime_caddy_route NAME
+# While the Site's Realtime Service is on: sends its own Reverb paths, and no
+# other Site's, to the Realtime server. They stay out of the request log, since
+# a connection open for hours would look like the slowest page and the Site's
+# own calls carry a signature.
+realtime_caddy_route() {
+	local app
+	[[ -f "$REALTIME_APPS" ]] || return 0
+	app=$(jq -r --arg site "$1" '.[] | select(.site == $site) | "\(.key) \(.id)"' "$REALTIME_APPS")
+	[[ "$app" =~ ^([a-z0-9]+)\ ([0-9]+)$ ]] || return 0
+	cat <<CADDY
+	@realtime path /app/${BASH_REMATCH[1]} /apps/${BASH_REMATCH[2]}/*
+	log_skip @realtime
+	reverse_proxy @realtime 127.0.0.1:$REALTIME_PORT
+CADDY
+}
+
 # write_site_caddy NAME PORT SERVED REDIRECTED KIND
 # Writes the Site's Caddy file: SERVED (space-separated, the main Domain
 # first) go to the Site, and REDIRECTED (maybe empty) redirect to the main
@@ -342,8 +372,10 @@ CADDY
 # for a PHP Site Caddy also answers on 127.0.0.1:PORT, which the Console and
 # wait_until_up ask for /up like any other Site's.
 write_site_caddy() {
-	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main redirect_status=permanent
+	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main realtime redirect_status=permanent
 	main="${served%% *}"
+	realtime=$(realtime_caddy_route "$name")
+	realtime="${realtime:+$realtime$'\n'}"
 	ensure_on_demand_ask
 	install -d -m 755 "$CADDY_SITES_DIR"
 	{
@@ -356,7 +388,7 @@ ${served// /, } {
 	tls {
 		on_demand
 	}
-$(php_site_caddy_body "$name")
+$realtime$(php_site_caddy_body "$name")
 	log {
 		output file /var/log/caddy/$name.log
 	}
@@ -371,7 +403,7 @@ ${served// /, } {
 	tls {
 		on_demand
 	}
-	encode zstd gzip
+$realtime	encode zstd gzip
 	reverse_proxy 127.0.0.1:$port
 	log {
 		output file /var/log/caddy/$name.log

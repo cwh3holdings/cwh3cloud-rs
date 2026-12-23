@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Installs the Realtime server, the one Laravel Reverb every Site's Realtime
+# Service shares, from the Console Build into /opt/cwh3/reverb, with its Linux
+# user and its systemd service. It doesn't start it: cwh3-site-realtime does,
+# when the first Site turns Realtime on, so it uses no memory until then.
+#
+# Safe to run again. A running server restarts only when its code or its
+# service changed, because a restart drops every open connection for a moment.
+#
+# Usage (as root): cwh3-realtime-install REVERB_TAR_GZ
+# bootstrap.sh and cwh3-console-deploy run it. The Console can't (it isn't in
+# server/sudoers), since it would install any code it is given.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+require_root
+[[ $# -eq 1 && -f "$1" ]] || die "Usage: $0 REVERB_TAR_GZ" 64
+archive="$1"
+
+if ! id "$REALTIME_USER" >/dev/null 2>&1; then
+	useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$REALTIME_USER"
+fi
+install -d -m 755 /var/lib/cwh3
+install -d -o root -g "$REALTIME_USER" -m 750 "$REALTIME_DIR"
+if [[ ! -f "$REALTIME_APPS" ]]; then
+	install -o root -g "$REALTIME_USER" -m 640 /dev/null "$REALTIME_APPS"
+	echo '[]' >"$REALTIME_APPS"
+fi
+
+changed=0
+checksum=$(sha256sum "$archive" | cut -d' ' -f1)
+if [[ "$(cat "$REALTIME_HOME/.build-sha256" 2>/dev/null || true)" != "$checksum" ]]; then
+	rm -rf "$REALTIME_HOME.new" "$REALTIME_HOME.old"
+	install -d -m 755 "$REALTIME_HOME.new"
+	tar -xzf "$archive" -C "$REALTIME_HOME.new" --no-same-owner --no-same-permissions
+	[[ -f "$REALTIME_HOME.new/artisan" && -f "$REALTIME_HOME.new/vendor/autoload.php" ]] ||
+		die "The Realtime server in this Build is incomplete, so it wasn't installed."
+	echo "$checksum" >"$REALTIME_HOME.new/.build-sha256"
+	[[ ! -d "$REALTIME_HOME" ]] || mv "$REALTIME_HOME" "$REALTIME_HOME.old"
+	mv "$REALTIME_HOME.new" "$REALTIME_HOME"
+	rm -rf "$REALTIME_HOME.old"
+	changed=1
+fi
+
+unit="/etc/systemd/system/$REALTIME_UNIT"
+cat >"$unit.new" <<UNIT
+[Unit]
+Description=CWH3 Cloud Realtime server (Laravel Reverb)
+After=network.target
+
+[Service]
+User=$REALTIME_USER
+Group=$REALTIME_USER
+WorkingDirectory=$REALTIME_HOME
+RuntimeDirectory=cwh3-reverb
+Environment=REVERB_SERVER_PORT=$REALTIME_PORT REVERB_APPS_FILE=$REALTIME_APPS
+Environment=APP_SERVICES_CACHE=/run/cwh3-reverb/services.php APP_PACKAGES_CACHE=/run/cwh3-reverb/packages.php LARAVEL_STORAGE_PATH=/run/cwh3-reverb
+ExecStart=/usr/bin/php$PHP_VERSION -d memory_limit=160M artisan reverb:start --no-interaction --no-ansi
+Restart=always
+RestartSec=2
+# PHP reports being stopped as an exit code of its own.
+SuccessExitStatus=143
+MemoryMax=192M
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+if cmp -s "$unit.new" "$unit"; then
+	rm -f "$unit.new"
+else
+	mv "$unit.new" "$unit"
+	systemctl daemon-reload
+	changed=1
+fi
+
+if ((changed)); then
+	systemctl try-restart "$REALTIME_UNIT"
+	echo "Installed the Realtime server."
+else
+	echo "The Realtime server is current."
+fi

@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod oauth;
 pub mod passkeys;
 pub mod queue;
+pub mod realtime;
 pub mod scheduler;
 pub mod server_caddy;
 pub mod server_cpu;

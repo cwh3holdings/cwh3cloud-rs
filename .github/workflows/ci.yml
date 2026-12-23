@@ -77,3 +77,12 @@ jobs:
 
             - name: Build assets
               run: npm run build
+
+    realtime-server:
+        name: Realtime server
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Build and audit
+              run: server/reverb/build.sh reverb.tar.gz

@@ -118,6 +118,8 @@ Each Site gets its own port from 8101, its own service `cwh3-site-<name>`, and i
 
 A Site whose queue is on also has a worker, `cwh3-site-<name>-worker`, which runs only while there are jobs. `cwh3-queue-watcher` checks every such Site every 5 seconds and starts its worker when a job is due; the worker stops itself when there are none left (a PHP Site's after 5 minutes without one). So a worker that is `inactive` is normal. `journalctl -u cwh3-queue-watcher` shows each start.
 
+Sites with Realtime on share one Laravel Reverb, `cwh3-reverb`, which is stopped while none has it on. `journalctl -u cwh3-reverb` shows what it printed. Its code is in `server/reverb`, and `server/reverb/build.sh` packs it for the Console Build. After changing its packages with `composer update`, and on Dependabot's pull requests for it, run `server/reverb/clean-lock.sh`: the secret scan refuses the email addresses Composer writes into the lock file.
+
 A Site whose scheduler is on has a timer, `cwh3-site-<name>-schedule`, which runs the app's `schedule:run` at the start of every minute.
 
 A PHP Site's service is its own PHP-FPM (`/etc/cwh3/php-fpm/<name>.conf`), run as the Site's user with a 192 MB memory limit. Its PHP processes start when requests arrive and stop 10 seconds after the last one. Caddy serves the files in `current/public` itself and sends everything else to the socket `/run/cwh3-site-<name>/php.sock`, whose folder only the Site and Caddy can enter. PHP doesn't speak HTTP, so on the Site's port it is Caddy that answers, on `127.0.0.1` only. Until its first Deployment, `current` is a placeholder Release that says nothing has been deployed yet. A Deployment runs the app's migrations, caches its settings, routes and views, and asks the new Release for `/up` before it goes live; if any of that fails, the live Release stays up. The settings are cached again whenever the Console changes the Site's .env. Its app logs to files in `/home/<name>/shared/storage/logs`, which the Site's Logs page shows; `journalctl -u cwh3-site-<name>` has only PHP-FPM's own messages. The PHP settings for every PHP Site are in `/etc/php/8.5/fpm/conf.d/90-cwh3.ini`, and the package's own shared `php8.5-fpm` service is masked, since no Site uses it. PHP's updates install with the other automatic ones, and apt then runs `cwh3-php-restart`, which restarts each PHP Site, and its queue worker, that still runs the old PHP.
@@ -140,6 +142,7 @@ sudo /opt/cwh3/bin/cwh3-site-logs demo 50
 sudo /opt/cwh3/bin/cwh3-site-logs shop files
 sudo /opt/cwh3/bin/cwh3-site-logs shop file php-fpm.log 10000
 sudo /opt/cwh3/bin/cwh3-site-queue demo status
+sudo /opt/cwh3/bin/cwh3-site-realtime demo status
 sudo /opt/cwh3/bin/cwh3-site-schedule demo on
 sudo /opt/cwh3/bin/cwh3-site-schedule demo output
 sudo /opt/cwh3/bin/cwh3-site-caddy-refresh
