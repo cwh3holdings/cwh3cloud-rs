@@ -4,6 +4,15 @@ An open source cloud for running [Laravel](https://laravel.com) apps, written in
 
 It is early. The design is in [docs/infrastructure.md](docs/infrastructure.md), the decisions behind it in [docs/adr](docs/adr), and the terms in [GLOSSARY.md](GLOSSARY.md).
 
+## Only host apps you trust
+
+This is for running your own apps, or apps from people you trust. It isn't a platform for hosting other people's apps, and it isn't hardened against abuse.
+
+- **Sites share one server.** Each has its own Linux user, database and memory limit, which keeps honest apps out of each other's way. That isn't a security boundary against someone who deploys hostile code.
+- **It all runs in your AWS account.** Whatever a Site does, such as sending spam, serving illegal content or using a lot of bandwidth, lands on your bill and your account's standing with AWS.
+
+Don't offer it as public hosting or let strangers deploy to it.
+
 ## Set up a server
 
 Follow [server/README.md](server/README.md): create a Lightsail instance, point a domain at it and run `server/bootstrap.sh`.
