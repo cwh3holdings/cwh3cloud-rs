@@ -31,6 +31,10 @@ pub struct QueueStatus {
     pub waiting: Option<u64>,
     /// Failed jobs, or `None` when the Site has no failed_jobs table.
     pub failed: Option<u64>,
+    /// Seconds the longest-waiting due job has waited, or `None` when none is waiting.
+    pub oldest: Option<i64>,
+    /// Jobs that failed in the last hour, or `None` when that can't be told.
+    pub failed_last_hour: Option<u64>,
 }
 
 impl QueueStatus {
@@ -143,6 +147,8 @@ pub fn queue_status(output: &str) -> QueueStatus {
         connection: text(&values, "connection"),
         waiting: number(&values, "waiting"),
         failed: number(&values, "failed"),
+        oldest: number(&values, "oldest"),
+        failed_last_hour: number(&values, "failed_last_hour"),
     }
 }
 
@@ -179,7 +185,7 @@ mod tests {
     #[test]
     fn a_queue_status_reads_every_value() {
         let status = queue_status(
-            "enabled=yes\nworker=active\nwatcher=active\nmemory=12582912\nconnection=database\nwaiting=3\nfailed=0\n",
+            "enabled=yes\nworker=active\nwatcher=active\nmemory=12582912\nconnection=database\nwaiting=3\nfailed=0\noldest=42\nfailed_last_hour=0\n",
         );
 
         assert_eq!(
@@ -192,6 +198,8 @@ mod tests {
                 connection: Some("database".to_owned()),
                 waiting: Some(3),
                 failed: Some(0),
+                oldest: Some(42),
+                failed_last_hour: Some(0),
             }
         );
     }

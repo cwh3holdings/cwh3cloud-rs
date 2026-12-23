@@ -1,4 +1,5 @@
 mod agent_token;
+mod alert_settings;
 mod certificate_ask;
 mod deployment;
 pub(crate) mod oauth;
@@ -8,6 +9,7 @@ mod site_command;
 mod user;
 
 pub use agent_token::AgentToken;
+pub use alert_settings::AlertSettings;
 pub use certificate_ask::{AskAnswer, CertificateAsk};
 pub use deployment::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger};
 pub use oauth::{IssuedTokens, OauthClient, OauthCode, OauthGrant};

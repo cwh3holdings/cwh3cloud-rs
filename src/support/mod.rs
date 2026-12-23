@@ -1,4 +1,5 @@
 pub mod agent_tools;
+pub mod alerts;
 pub mod artisan;
 pub mod aws;
 pub mod background;

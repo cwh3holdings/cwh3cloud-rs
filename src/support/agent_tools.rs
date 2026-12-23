@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::models::{Deployment, SetupStatus, Site};
 use crate::support::{
-    background, caddy, domain_progress, server_updates, shared_server, site_access_log, site_database,
+    alerts, background, caddy, domain_progress, server_updates, shared_server, site_access_log, site_database,
     site_environment, site_inspect, site_log_files, site_logs,
 };
 
@@ -231,9 +231,9 @@ pub async fn call(scope: &Scope, name: &str, arguments: &Value) -> laravel::Resu
         Scope::Server => match name {
             "list-sites" => Ok(Ok(json!({ "sites": list_sites().await? }))),
             "get-certificates" => Ok(Ok(certificates().await?)),
-            "get-server-status" if arguments.get("site").is_none_or(Value::is_null) => {
-                Ok(Ok(json!({ "server": shared_server::health().await })))
-            }
+            "get-server-status" if arguments.get("site").is_none_or(Value::is_null) => Ok(Ok(
+                json!({ "server": shared_server::health().await, "alerts": alerts::open().await }),
+            )),
             _ => {
                 let Some(site_name) = arguments.get("site").and_then(Value::as_str) else {
                     return Ok(Err("Give the Site's name, from list-sites.".to_owned()));
@@ -282,6 +282,7 @@ async fn call_for_site(site: &Site, name: &str, arguments: &Value) -> laravel::R
         "get-server-status" => Ok(json!({
             "site": { "queue": site_queue(site).await? },
             "server": shared_server::health().await,
+            "alerts": alerts::open().await,
         })),
         _ => Err(format!("There is no tool named {name}.")),
     })
@@ -375,7 +376,7 @@ async fn services(site: &Site) -> laravel::Result<Value> {
     let (queue, scheduler, schedule, realtime) = if site.is_console() {
         (
             "the Console has its own queue worker".to_owned(),
-            "the Console schedules nothing".to_owned(),
+            "the Console checks for alerts every minute".to_owned(),
             None,
             None,
         )

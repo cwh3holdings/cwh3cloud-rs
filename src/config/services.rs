@@ -27,6 +27,18 @@ pub struct SharedServer {
     pub ssh_user: String,
     #[env("SHARED_SERVER_SSH_KEY", default = "~/.ssh/cwh3cloud.pem")]
     pub ssh_key: String,
+    /// The CPU use, in percent, the server's plan can keep up for good, for the CPU alert.
+    /// See <https://docs.aws.amazon.com/lightsail/latest/userguide/baseline-cpu-performance.html>.
+    #[env("SHARED_SERVER_CPU_BASELINE", default = 10)]
+    pub cpu_baseline: u32,
+}
+
+/// Where the alert checks keep what they found. It is a file, not a table, so that they still work
+/// while Postgres is down.
+#[derive(Debug, Clone, Section)]
+pub struct Alerts {
+    #[env("ALERTS_STATE_PATH", default = "storage/app/alerts.json")]
+    pub state_path: String,
 }
 
 /// The Console's GitHub App, which reads Site repos' Builds and tells the Console about each push.

@@ -2,6 +2,7 @@ use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
 use crate::models::{SetupStatus, Site};
+use crate::support::alerts;
 use crate::support::console_update;
 use crate::support::domain_progress::{self, DomainProgress};
 use crate::support::server_packages;
@@ -57,6 +58,7 @@ pub async fn show() -> laravel::Result<Page> {
         "Dashboard",
         props! {
             sites,
+            alerts => alerts::open().await,
             server => shared_server::health().await,
             server_updates => server_updates::summary().await,
             // The optional Server Packages that are installed, by name, or `None` where there is
