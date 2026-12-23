@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::jobs::SetUpSiteEmail;
 use crate::models::{SetupStatus, Site};
+use crate::support::alerts;
 use crate::support::aws::Aws;
 use crate::support::site_email::{self, Identity, SiteEmail};
 
@@ -17,9 +18,6 @@ struct SendingDomain {
 /// The Site's Email Service: what setting it up does, each sending domain as SES has it, whether
 /// the account is still in SES's sandbox, and the setup log.
 pub async fn show(site: Site) -> laravel::Result<Page> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
     let aws = Aws::from_config();
     let is_configured = aws.is_some();
     let domains_to_send_from = site_email::domains_for(&site).await;
@@ -54,7 +52,13 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     } else {
         Vec::new()
     };
-    let from_address = sending_domains.first().map(|domain| site_email::from_address(domain));
+    let from_address = sending_domains.first().map(|domain| {
+        if site.is_console() {
+            alerts::address_at(domain)
+        } else {
+            site_email::from_address(domain)
+        }
+    });
 
     Ok(inertia::render(
         "sites/Email",
@@ -66,6 +70,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
             from_address,
             is_busy => site.is_setting_up_email(),
             is_configured,
+            is_console => site.is_console(),
             new_domains,
             sending_domains,
             site,
@@ -75,9 +80,6 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
 
 /// Sets up the Email Service, or runs it again.
 pub async fn set_up(mut site: Site, session: Session) -> laravel::Result<Redirect> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
     if !site.can_use_email() {
         session.flash(
             "status",

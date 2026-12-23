@@ -17,6 +17,9 @@ const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-email";
 /// those domains alone, and writes the SES settings and a new key into its `.env` with
 /// `cwh3-site-email`. Every step is safe to repeat, so a failed setup is simply run again, as is
 /// one for a Site that has gained a Domain since; each run gives the Site a new key.
+///
+/// The Console's own Email Service, which sends its alerts, is set up the same way, but its key goes
+/// into its database: its `.env` holds the key it manages AWS with.
 #[derive(Queueable)]
 pub struct SetUpSiteEmail {
     pub site: Site,
@@ -84,7 +87,7 @@ impl SetUpSiteEmail {
                 finish(
                     &mut site,
                     SetupStatus::Succeeded,
-                    "Done. The Site can send once SES has found the DKIM records, which it checks for by itself. \
+                    "Done. It can send once SES has found the DKIM records, which it checks for by itself. \
                      AWS says DNS changes can take up to 72 hours to spread.",
                 )
                 .await
@@ -139,6 +142,15 @@ async fn set_up(site: &mut Site, aws: Aws, console: &str, domains: &[String]) ->
         "Gave the Site's IAM user a new access key; its earlier keys were deleted.",
     )
     .await?;
+
+    if site.is_console() {
+        update!(site {
+            email_key_id: key.id,
+            email_secret: key.secret,
+        })
+        .await?;
+        return Ok(Ok(()));
+    }
 
     let from = site_email::from_address(&domains[0]);
     let result = Process::new(["sudo", "-n", SCRIPT, &site.name, &from, &domains.join(",")])

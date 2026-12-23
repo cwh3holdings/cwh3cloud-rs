@@ -29,15 +29,6 @@ pub struct Refusal {
     pub message: String,
 }
 
-impl Refusal {
-    /// Whether AWS refused because the key's user lacks a permission.
-    pub fn is_missing_permission(&self) -> bool {
-        self.code
-            .as_deref()
-            .is_some_and(|code| code.starts_with("AccessDenied"))
-    }
-}
-
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.message)

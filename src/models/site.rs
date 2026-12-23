@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use laravel::crypt::Encrypted;
 use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
@@ -107,6 +108,12 @@ pub struct Site {
     /// What setting up the Email Service printed, newest line last.
     #[default]
     pub email_output: String,
+    /// The Email Service's AWS key, for the Console alone: a Site's is in its `.env`, but the
+    /// Console's `.env` holds the key it manages AWS with.
+    #[serde(skip)]
+    pub email_key_id: Option<String>,
+    #[serde(skip)]
+    pub email_secret: Option<Encrypted<String>>,
     /// The domain the Site's public files are served from through CloudFront, such as
     /// cdn.example.com, once its CDN Service has been set up.
     pub cdn_domain: Option<String>,
@@ -187,7 +194,7 @@ impl Site {
     }
 
     /// Whether the Site's AWS Services (Storage, Email) may be set up: once the Site itself is
-    /// set up, and never for the Console, whose `.env` holds its own AWS key.
+    /// set up. Of these the Console uses only Email, for its alerts.
     pub fn can_use_aws_services(&self) -> bool {
         !self.is_console() && self.setup_status == Some(SetupStatus::Succeeded)
     }
@@ -198,9 +205,9 @@ impl Site {
     }
 
     /// Whether the Email Service may be set up: as Storage, and the Site needs a Domain to send
-    /// from.
+    /// from. The Console is set up by bootstrap.sh, so it is always ready.
     pub fn can_use_email(&self) -> bool {
-        self.can_use_aws_services() && !self.domain.is_empty()
+        (self.is_console() || self.can_use_aws_services()) && !self.domain.is_empty()
     }
 
     /// Whether the CDN Service may be set up: once Storage is, since the CDN serves files from

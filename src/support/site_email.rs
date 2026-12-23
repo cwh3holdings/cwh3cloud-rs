@@ -103,6 +103,20 @@ pub fn site_policy(account: &str, domains: &[String]) -> serde_json::Value {
     }])
 }
 
+/// The Console's policy: any address at its domain, as a Site's. It names the From address rather
+/// than the identities, since in SES's sandbox sending also needs the permission for the
+/// recipient's verified address, which is the owner's own.
+fn console_policy(account: &str, domains: &[String]) -> serde_json::Value {
+    let addresses: Vec<String> = domains.iter().map(|domain| format!("*@{domain}")).collect();
+    serde_json::json!([{
+        "Sid": "SendOnlyAsTheConsolesDomain",
+        "Effect": "Allow",
+        "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+        "Resource": format!("arn:aws:ses:{REGION}:{account}:identity/*"),
+        "Condition": { "StringLike": { "ses:FromAddress": addresses } },
+    }])
+}
+
 /// SES, with the Console's key.
 pub struct SiteEmail {
     aws: Aws,
@@ -161,9 +175,12 @@ impl SiteEmail {
         lines: &mut Vec<String>,
     ) -> Result<(), Refusal> {
         let account = users.account_id().await?;
-        users
-            .put_policy(site, "cwh3-site-email", site_policy(&account, domains))
-            .await?;
+        let policy = if site.is_console() {
+            console_policy(&account, domains)
+        } else {
+            site_policy(&account, domains)
+        };
+        users.put_policy(site, "cwh3-site-email", policy).await?;
         lines.push(format!("It may send email from {} only.", domains.join(", ")));
 
         Ok(())

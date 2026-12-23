@@ -3,7 +3,6 @@ import { XCircle } from 'lucide-react';
 import { useState } from 'react';
 
 import { Callout } from '@/components/callout';
-import { CopyBlock } from '@/components/copy-block';
 import { FormField } from '@/components/form-field';
 import { SettingsLayout } from '@/components/settings-layout';
 import { Heading, Text, TextLink } from '@/components/typography';
@@ -20,8 +19,8 @@ interface Props {
     /** Whether SES may send from the domain yet, or null when it can't be asked. */
     is_verified: boolean | null;
     is_configured: boolean;
-    /** What to paste into CloudShell, only when AWS refused the setup for lack of a permission. */
-    permission_commands: string | null;
+    /** Whether the Console's own Email Service, which sends alerts, is set up. */
+    can_send: boolean;
     send_error: string | null;
     checked_at: number | null;
     limits: { cpu_baseline: number; memory_percent: number; disk_percent: number; email_percent: number };
@@ -64,7 +63,7 @@ export default function Alerts({
     from_address,
     is_verified,
     is_configured,
-    permission_commands,
+    can_send,
     send_error,
     checked_at,
     limits,
@@ -80,7 +79,13 @@ export default function Alerts({
                         The Console&apos;s .env has no AWS key, so it can&apos;t send email.
                     </Callout>
                 )}
-                {send_error && (
+                {is_configured && !can_send && (
+                    <Callout variant="warning" heading="Set up the Console's email first">
+                        Alerts are sent with the Console&apos;s own Email Service.{' '}
+                        <TextLink href="/sites/console/email">Set it up on its Email page</TextLink>, as for any Site.
+                    </Callout>
+                )}
+                {can_send && send_error && (
                     <Callout variant="destructive" icon={<XCircle />} heading="The last alert couldn't be emailed">
                         {send_error} The Console tries again every 5 minutes.
                     </Callout>
@@ -120,26 +125,6 @@ export default function Alerts({
                     )}
                 </Form>
 
-                {permission_commands && (
-                    <div className="space-y-3">
-                        <Heading>Let the Console send email</Heading>
-                        <Text>
-                            The Console&apos;s AWS user isn&apos;t allowed to set up email, so alerts can&apos;t be sent
-                            yet. Open{' '}
-                            <TextLink
-                                href="https://console.aws.amazon.com/cloudshell/home"
-                                target="_blank"
-                                rel="noreferrer"
-                            >
-                                AWS CloudShell
-                            </TextLink>
-                            , paste this and press Enter. Then send a test. It only allows sending from alerts@
-                            addresses.
-                        </Text>
-                        <CopyBlock text={permission_commands} />
-                    </div>
-                )}
-
                 {is_on && (
                     <div className="space-y-3 rounded-xl border p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -157,7 +142,7 @@ export default function Alerts({
                         <div className="flex flex-wrap gap-2">
                             <Button
                                 size="sm"
-                                disabled={busy || !is_configured}
+                                disabled={busy || !can_send}
                                 onClick={() => router.post('/settings/alerts/test', {}, visit)}
                             >
                                 Send a test
