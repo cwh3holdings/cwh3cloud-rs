@@ -44,6 +44,10 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
 
+# sudo keeps the caller's working directory, the Console's Release, which a Site's
+# user may not open. find, run as that user, fails when it can't go back there.
+cd /
+
 usage() {
 	die "Usage: $0 NAME failed-jobs [LIMIT] | NAME migrations | NAME access-log BYTES | NAME site" 64
 }
