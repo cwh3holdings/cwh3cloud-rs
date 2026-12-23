@@ -25,7 +25,7 @@ The owner's own apps, or apps from people they trust. Sites share one server and
 
 ## Console
 - A Laravel Rust app in this repo, with an Inertia + React frontend (Laravel Rust's default; Livewire has no Rust version).
-- Single-user login with two-factor sign-in (TOTP and recovery codes), on its own Domain. Pages that show secrets ask for the password again.
+- Single-user login with two-factor sign-in (TOTP and recovery codes), on its own Domain. Pages that show secrets ask for the password again, in the page's own place with the menus still around it.
 - Passkeys: Settings → Security adds and removes them (after the password is confirmed). A passkey signs in on its own, without the password or the two-factor code, and can stand in for the password where a page asks for it again. They're tied to the Console's domain from `APP_URL`, so they need `APP_URL` to be its https address (or `http://localhost`); `/.well-known/passkey-endpoints` tells password managers where they're managed. Sign-in with a passkey is limited to 10 tries a minute per address.
 - Runs unprivileged and gets root only through whitelisted scripts in `server/bin` via `sudo`. ([ADR-0006](adr/0006-console-gets-root-through-whitelisted-scripts.md))
 - A one-time `bootstrap` script, run by hand, sets up a fresh server and installs the Console as the first Site. It is also how the server gets rebuilt.

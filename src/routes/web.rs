@@ -36,7 +36,6 @@ pub fn routes(route: &mut Router) {
 
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", session::destroy);
-        route.get("/confirm-password", confirm_password::show);
         route.post("/confirm-password", confirm_password::store);
         route.post("/passkeys/confirm/options", passkeys::confirm_options);
         route.post("/passkeys/confirm", passkeys::confirm);

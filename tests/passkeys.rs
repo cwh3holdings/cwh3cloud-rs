@@ -107,9 +107,10 @@ async fn adding_a_passkey_needs_the_password_confirmed(app: Application) -> lara
     let user = User::factory().with_two_factor(SECRET).create().await?;
 
     app.post("/settings/passkeys/options")
+        .from("/settings/security")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/confirm-password");
+        .assert_redirect_to("/settings/security");
 
     Ok(())
 }
@@ -213,7 +214,7 @@ async fn a_passkey_confirms_the_password(app: Application) -> laravel::Result<()
     let mut device = SoftPasskey::new(true);
     let passkey = register(&app, &user, &mut device).await?;
 
-    app.get("/confirm-password")
+    app.get("/settings/security")
         .acting_as(&user)
         .await
         .assert_inertia()

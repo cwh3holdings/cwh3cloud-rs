@@ -62,13 +62,10 @@ export function PasskeySignIn({
                 </Button>
                 {error && <p className="text-center text-sm text-red-600 dark:text-red-400">{error}</p>}
             </div>
-            <div className="relative my-6">
-                <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-zinc-200 dark:border-zinc-700" />
-                </div>
-                <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-white px-2 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">{separator}</span>
-                </div>
+            <div className="my-6 flex items-center gap-2 text-xs text-zinc-500 uppercase dark:text-zinc-400">
+                <div className="flex-1 border-t border-zinc-200 dark:border-zinc-700" />
+                {separator}
+                <div className="flex-1 border-t border-zinc-200 dark:border-zinc-700" />
             </div>
         </div>
     );

@@ -42,12 +42,14 @@ async fn the_data_page_asks_for_the_password_first(app: Application) -> laravel:
     app.get("/sites/demo/database/data")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/confirm-password");
+        .assert_inertia()
+        .component("auth/ConfirmPassword");
     app.post("/sites/demo/database/queries")
+        .from("/sites/demo/database/data")
         .acting_as(&user)
         .json(json!({ "sql": "SELECT 1" }))
         .await
-        .assert_redirect_to("/confirm-password");
+        .assert_redirect_to("/sites/demo/database/data");
 
     processes.assert_nothing_ran();
 

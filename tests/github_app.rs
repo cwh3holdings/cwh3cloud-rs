@@ -62,7 +62,8 @@ async fn the_github_app_page_asks_for_the_password_first(app: Application) -> la
     app.get("/server/github")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/confirm-password");
+        .assert_inertia()
+        .component("auth/ConfirmPassword");
 
     Ok(())
 }
