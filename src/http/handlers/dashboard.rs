@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::models::{SetupStatus, Site};
 use crate::support::console_update;
-use crate::support::domain_check::{self, DomainStatus};
+use crate::support::domain_progress::{self, DomainProgress};
 use crate::support::server_packages;
 use crate::support::server_updates;
 use crate::support::shared_server;
@@ -15,7 +15,7 @@ struct SiteSummary {
     repository: String,
     branch: String,
     /// Each Domain that serves the Site, checked over HTTPS.
-    domains: Vec<DomainStatus>,
+    domains: Vec<DomainProgress>,
     setup_status: Option<SetupStatus>,
     live_commit: Option<String>,
     deployed_at: Option<laravel::time::Timestamp>,
@@ -30,14 +30,14 @@ pub async fn show() -> laravel::Result<Page> {
     for site in &mut all {
         site.sync_console_release().await?;
     }
-    let statuses = domain_check::check(all.iter().flat_map(Site::served_domains)).await;
+    let statuses = domain_progress::serving(&all).await?;
 
     let mut sites = Vec::new();
     for site in all {
         let domains = site
             .served_domains()
             .iter()
-            .filter_map(|domain| statuses.iter().find(|status| &status.domain == domain).cloned())
+            .filter_map(|domain| statuses.get(domain).cloned())
             .collect();
         let services = site_services::of(&site).await;
         sites.push(SiteSummary {

@@ -1,11 +1,13 @@
+use laravel::db::Json;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::process::{self, Process};
 use laravel::queue::{Queueable, job};
+use laravel::time::Timestamp;
 
 use crate::http::handlers::domains;
 use crate::jobs::RunDeployment;
-use crate::models::{Deployment, DeploymentKind, DeploymentTrigger, SetupStatus, Site};
+use crate::models::{Deployment, DeploymentKind, DeploymentTrigger, DnsNote, DnsOutcome, SetupStatus, Site};
 use crate::support::route53::{self, Outcome, Problem};
 use crate::support::{site_email, site_environment, site_main_domain};
 
@@ -24,9 +26,16 @@ pub struct SetUpSite {
 impl SetUpSite {
     /// Marks the Site as waiting to be set up and queues it for the worker.
     pub async fn queue(site: &mut Site) -> laravel::Result<()> {
+        // A record that was in the way or couldn't be added is looked at again.
+        let mut notes = site.dns_notes.0.clone();
+        notes.retain(|domain, note| {
+            site.all_domains().any(|known| known == domain)
+                && matches!(note.outcome, DnsOutcome::Added | DnsOutcome::AlreadyThere)
+        });
         update!(site {
             setup_status: Some(SetupStatus::Queued),
             setup_output: String::new(),
+            dns_notes: Json(notes),
         })
         .await?;
         SetUpSite { site: site.clone() }.dispatch().await?;
@@ -54,7 +63,15 @@ impl SetUpSite {
         // doesn't hold up the Site.
         let domains: Vec<String> = site.all_domains().map(str::to_owned).collect();
         for domain in &domains {
-            match route53::point_at_server(domain).await? {
+            let result = route53::point_at_server(domain).await?;
+            if result == Ok(Outcome::NotConfigured) {
+                for domain in &domains {
+                    note_dns(&mut site, domain, &result).await?;
+                }
+            } else {
+                note_dns(&mut site, domain, &result).await?;
+            }
+            match result {
                 Ok(Outcome::NotConfigured) => {
                     log(
                         &mut site,
@@ -168,6 +185,29 @@ impl SetUpSite {
 
         Ok(())
     }
+}
+
+/// Keeps what happened to a Domain's DNS record, so the Console can say later whether it is on its
+/// way or a person has to add it.
+async fn note_dns(site: &mut Site, domain: &str, result: &Result<Outcome, Problem>) -> laravel::Result<()> {
+    let (outcome, reason) = match result {
+        Ok(Outcome::Created(_)) => (DnsOutcome::Added, None),
+        Ok(Outcome::AlreadyPointed) => (DnsOutcome::AlreadyThere, None),
+        Ok(Outcome::NotConfigured) => (DnsOutcome::NoKey, None),
+        Ok(Outcome::NoZone) => (DnsOutcome::NoZone, None),
+        Err(Problem::InUse(reason)) => (DnsOutcome::InUse, Some(reason.clone())),
+        Err(Problem::Failed(reason)) => (DnsOutcome::Failed, Some(reason.clone())),
+    };
+    let mut notes = site.dns_notes.0.clone();
+    notes.insert(
+        domain.to_owned(),
+        DnsNote {
+            outcome,
+            reason,
+            at: Timestamp::now(),
+        },
+    );
+    update!(site { dns_notes: Json(notes) }).await
 }
 
 /// Moves `APP_URL` in the Site's `.env` from the old main Domain to the new one. Saving restarts a

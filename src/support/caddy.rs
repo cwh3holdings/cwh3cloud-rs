@@ -28,6 +28,16 @@ use crate::support::domain_dns;
 
 const LOG_SCRIPT: &str = "/opt/cwh3/bin/cwh3-caddy-log";
 
+/// How long the Console leaves a Domain alone after Caddy failed to get its certificate. Every
+/// HTTPS connection to such a Domain, the Console's own checks included, makes Caddy ask Let's
+/// Encrypt again, which allows a name 5 failures an hour and gives one back every 12 minutes
+/// (<https://letsencrypt.org/docs/rate-limits/>).
+const HOLD_OFF_SECONDS: i64 = 15 * 60;
+
+/// How long Caddy works on one certificate before it gives up (certmagic's limit for on-demand
+/// certificates). Connections that come meanwhile wait for the same one.
+const OBTAIN_SECONDS: i64 = 180;
+
 /// The longest certificate error shown; Let's Encrypt's details can run long.
 const MAX_ERROR_CHARS: usize = 400;
 
@@ -68,6 +78,8 @@ pub struct DomainRow {
     pub certificate: Option<Certificate>,
     /// The newest try Caddy logged at getting this Domain's certificate.
     pub last_attempt: Option<CertificateAttempt>,
+    /// When Caddy started on the certificate it is getting right now.
+    pub getting_since: Option<Timestamp>,
     /// Whether the Domain has no certificate because its DNS doesn't point at this server yet.
     /// Caddy only asks Let's Encrypt for one once it does (see `handlers::caddy_ask`).
     pub waiting_for_dns: bool,
@@ -90,15 +102,20 @@ pub async fn domains(running: bool) -> laravel::Result<Vec<DomainRow>> {
         }
     }
 
-    let mut attempts = logged_attempts().await;
+    let now = Timestamp::now();
+    let mut tries = tries().await;
+    let mut leave_alone = Vec::new();
     for row in &mut rows {
-        row.last_attempt = attempts.remove(&row.domain);
+        let tried = tries.remove(&row.domain).unwrap_or_default();
+        leave_alone.push(tried.should_leave_alone(now));
+        row.getting_since = tried.getting_since(now);
+        row.last_attempt = tried.newest;
     }
 
     // Each lookup is a TLS handshake with Caddy, so they run side by side.
     if running {
         let mut lookups = JoinSet::new();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, row) in rows.iter().enumerate().filter(|(index, _)| !leave_alone[*index]) {
             let domain = row.domain.clone();
             lookups.spawn(async move { (index, certificate(&domain).await) });
         }
@@ -133,18 +150,16 @@ fn row(domain: &str, site: &str, redirect_to: Option<String>) -> DomainRow {
         redirect_to,
         certificate: None,
         last_attempt: None,
+        getting_since: None,
         waiting_for_dns: false,
         last_ask: None,
     }
 }
 
-/// What Caddy logged about getting certificates, read through its whitelisted root script
-/// (docs/adr/0006), or nothing when the journal can't be read.
-async fn logged_attempts() -> HashMap<String, CertificateAttempt> {
-    read_log()
-        .await
-        .map(|log| certificate_attempts(&log))
-        .unwrap_or_default()
+/// Every Domain Caddy has tried to get a certificate for, from its log, read through its
+/// whitelisted root script (docs/adr/0006), or nothing when the journal can't be read.
+pub async fn tries() -> HashMap<String, Tries> {
+    read_log().await.map(|log| certificate_tries(&log)).unwrap_or_default()
 }
 
 /// Caddy's certificate log entries from the last 30 days, oldest first, or `None` when the
@@ -417,17 +432,53 @@ impl ServerCertVerifier for AnyCertificate {
 }
 
 /// The newest try Caddy logged at getting a certificate for one Domain.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CertificateAttempt {
     pub at: Timestamp,
     /// Why it failed, or `None` when Caddy got the certificate.
     pub error: Option<String>,
 }
 
-/// The newest certificate try for each Domain, from Caddy's JSON log entries (one per
-/// line, oldest first), as `cwh3-caddy-log` prints them.
-pub fn certificate_attempts(log: &str) -> HashMap<String, CertificateAttempt> {
-    let mut attempts = HashMap::new();
+/// What Caddy logged about getting one Domain's certificate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tries {
+    /// When Caddy last started on it.
+    pub started: Option<Timestamp>,
+    /// How the newest finished try ended.
+    pub newest: Option<CertificateAttempt>,
+    /// Whether that try was for a new certificate to replace one Caddy still serves.
+    pub is_renewal: bool,
+}
+
+impl Tries {
+    /// When Caddy started on the certificate it is still getting, if it is.
+    pub fn getting_since(&self, now: Timestamp) -> Option<Timestamp> {
+        let started = self.started?;
+        let is_over = self.newest.as_ref().is_some_and(|newest| newest.at >= started);
+
+        (!is_over && now.as_second() - started.as_second() < OBTAIN_SECONDS).then_some(started)
+    }
+
+    /// Whether the newest try failed.
+    pub fn failure(&self) -> Option<&CertificateAttempt> {
+        self.newest.as_ref().filter(|newest| newest.error.is_some())
+    }
+
+    /// Whether a connection to the Domain now would only wait for the try that is running, or
+    /// start another one too soon after a failure.
+    pub fn should_leave_alone(&self, now: Timestamp) -> bool {
+        self.getting_since(now).is_some()
+            || (!self.is_renewal
+                && self
+                    .failure()
+                    .is_some_and(|failure| now.as_second() - failure.at.as_second() < HOLD_OFF_SECONDS))
+    }
+}
+
+/// When Caddy last started on each Domain's certificate and how its newest try ended, from its
+/// JSON log entries (one per line, oldest first), as `cwh3-caddy-log` prints them.
+pub fn certificate_tries(log: &str) -> HashMap<String, Tries> {
+    let mut tries: HashMap<String, Tries> = HashMap::new();
     for entry in log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
         let text = |key: &str| entry.get(key).and_then(Value::as_str);
         let Some(domain) = text("identifier") else {
@@ -436,20 +487,6 @@ pub fn certificate_attempts(log: &str) -> HashMap<String, CertificateAttempt> {
         if !text("logger").is_some_and(|logger| logger.starts_with("tls")) {
             continue;
         }
-        let error = if text("msg") == Some("certificate obtained successfully") {
-            None
-        } else if text("level") == Some("error") {
-            let detail = entry
-                .pointer("/problem/detail")
-                .and_then(Value::as_str)
-                .or_else(|| text("error"));
-            let Some(detail) = detail else {
-                continue;
-            };
-            Some(readable_error(detail))
-        } else {
-            continue;
-        };
         let at = entry
             .get("ts")
             .and_then(Value::as_f64)
@@ -457,11 +494,36 @@ pub fn certificate_attempts(log: &str) -> HashMap<String, CertificateAttempt> {
         let Some(at) = at else {
             continue;
         };
+        let error = match text("msg") {
+            Some("obtaining certificate") => {
+                tries.entry(domain.to_owned()).or_default().started = Some(at);
+                continue;
+            }
+            Some("certificate obtained successfully" | "certificate renewed successfully") => None,
+            // One failed challenge (`tls.issuance`) isn't the end of a try: Caddy goes on with the
+            // next kind of challenge, then the next issuer.
+            _ if text("level") == Some("error")
+                && !text("logger").is_some_and(|logger| logger.starts_with("tls.issuance")) =>
+            {
+                let detail = entry
+                    .pointer("/problem/detail")
+                    .and_then(Value::as_str)
+                    .or_else(|| text("error"));
+                let Some(detail) = detail else {
+                    continue;
+                };
+                Some(readable_error(detail))
+            }
+            _ => continue,
+        };
 
-        attempts.insert(domain.to_owned(), CertificateAttempt { at, error });
+        let is_renewal = text("logger").is_some_and(|logger| logger.starts_with("tls.renew"));
+        let entry = tries.entry(domain.to_owned()).or_default();
+        entry.newest = Some(CertificateAttempt { at, error });
+        entry.is_renewal = is_renewal;
     }
 
-    attempts
+    tries
 }
 
 /// One line Caddy logged about a Domain's certificate.
@@ -605,9 +667,9 @@ mod tests {
 
     #[test]
     fn the_newest_try_for_each_domain_is_kept() {
-        let attempts = certificate_attempts(LOG);
+        let tries = certificate_tries(LOG);
 
-        let demo = &attempts["demo.example.com"];
+        let demo = tries["demo.example.com"].newest.as_ref().unwrap();
         assert_eq!(
             demo.error.as_deref(),
             Some(
@@ -615,8 +677,35 @@ mod tests {
             )
         );
         assert_eq!(demo.at, Timestamp::from_second(1797181202).unwrap());
-        assert_eq!(attempts["old.example.com"].error, None);
-        assert_eq!(attempts.len(), 2);
+        assert_eq!(tries["old.example.com"].newest.as_ref().unwrap().error, None);
+        assert_eq!(tries.len(), 2);
+    }
+
+    #[test]
+    fn a_running_or_just_failed_try_is_left_alone() {
+        let started = r#"{"level":"info","ts":1797181200.0,"logger":"tls.obtain","msg":"obtaining certificate","identifier":"demo.example.com"}"#;
+        let failed = r#"{"level":"error","ts":1797181210.0,"logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"demo.example.com","error":"refused"}"#;
+        let done = r#"{"level":"info","ts":1797181205.0,"logger":"tls.obtain","msg":"certificate obtained successfully","identifier":"demo.example.com"}"#;
+        let tries = |lines: &[&str]| certificate_tries(&lines.join("\n")).remove("demo.example.com").unwrap();
+
+        let running = tries(&[started]);
+        assert_eq!(running.getting_since(at(1_797_181_203)), Some(at(1_797_181_200)));
+        assert!(running.should_leave_alone(at(1_797_181_203)));
+        // Caddy gave up without a word.
+        assert_eq!(running.getting_since(at(1_797_181_200 + OBTAIN_SECONDS)), None);
+
+        let failed = tries(&[started, failed]);
+        assert_eq!(failed.getting_since(at(1_797_181_211)), None);
+        assert!(failed.should_leave_alone(at(1_797_181_211)));
+        assert!(!failed.should_leave_alone(at(1_797_181_210 + HOLD_OFF_SECONDS)));
+
+        // Caddy still serves the certificate it couldn't renew, so there's no reason to stay away.
+        let renewal = r#"{"level":"error","ts":1797181210.0,"logger":"tls.renew","msg":"could not get certificate from issuer","identifier":"demo.example.com","error":"refused"}"#;
+        assert!(!tries(&[renewal]).should_leave_alone(at(1_797_181_211)));
+
+        let done = tries(&[started, done]);
+        assert_eq!(done.failure(), None);
+        assert!(!done.should_leave_alone(at(1_797_181_206)));
     }
 
     #[test]

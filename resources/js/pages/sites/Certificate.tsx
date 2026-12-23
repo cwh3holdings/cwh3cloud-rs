@@ -1,13 +1,14 @@
 import { router } from '@inertiajs/react';
-import { RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { LoaderCircle, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Callout } from '@/components/callout';
+import { type DomainProgress, DomainProgressDetail, TONE_BADGES } from '@/components/domain-status';
 import { AppLayout } from '@/components/layouts';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { timeAgo } from '@/lib/time';
+import { useDomainProgress } from '@/hooks/use-domain-progress';
 import { cn } from '@/lib/utils';
 
 type Certificate = {
@@ -44,6 +45,8 @@ type Props = {
     certificate: Certificate | null;
     dns: { addresses: string[] | null; server: string[]; points_here: boolean };
     answer: Answer;
+    /** How far the Domain has come. */
+    statuses: DomainProgress[];
     ask_url: string | null;
     ask_check: { status: number | null; error: string | null } | null;
     asks: Ask[];
@@ -72,8 +75,11 @@ function expectedStatus(answer: Answer): number {
 }
 
 /** One sentence on why the Domain has a certificate or not, from the checks below it. */
-function verdict(props: Props): { variant: 'success' | 'warning' | 'destructive'; heading: string; body?: string } {
-    const { certificate, caddy_state, dns, answer, ask_check, asks, log } = props;
+function verdict(
+    props: Props,
+    status: DomainProgress,
+): { variant: 'success' | 'warning' | 'destructive' | 'zinc'; heading: string; body?: React.ReactNode } {
+    const { certificate, caddy_state, answer, ask_check } = props;
     if (certificate?.state === 'valid') {
         return { variant: 'success', heading: 'Caddy serves a valid certificate for this Domain.' };
     }
@@ -103,35 +109,10 @@ function verdict(props: Props): { variant: 'success' | 'warning' | 'destructive'
                 `The Console's own rules say "${ANSWERS[answer][1]}", which is HTTP ${expectedStatus(answer)}. Something in front of the route turned the question away before those rules ran.`,
         };
     }
-    if (answer === 'dns_elsewhere') {
-        return {
-            variant: 'warning',
-            heading: "Waiting for DNS: this Domain doesn't point at this server yet.",
-            body: dns.addresses
-                ? `It resolves to ${list(dns.addresses)}. This server is ${list(dns.server)}. Caddy asks again at the next HTTPS visit once the DNS is right.`
-                : "This server couldn't look it up. Caddy asks again at the next HTTPS visit once the DNS is right.",
-        };
-    }
-    const failure = log?.find((line) => line.error);
-    if (failure) {
-        return {
-            variant: 'destructive',
-            heading: `Caddy couldn't get a certificate. Last try ${timeAgo(failure.at)}.`,
-            body: failure.error ?? undefined,
-        };
-    }
-    if (asks.length === 0) {
-        return {
-            variant: 'warning',
-            heading: "Caddy hasn't asked the Console about this Domain yet.",
-            body: "Caddy asks at the first HTTPS visit. If a visit fails and still nothing shows here, Caddy's question didn't reach the Console's ask route.",
-        };
-    }
-
     return {
-        variant: 'warning',
-        heading: 'The Console allows a certificate, and Caddy has none yet.',
-        body: 'Caddy logged no error for this Domain. It may still be getting the certificate; check again in a minute.',
+        variant: status.tone === 'error' ? 'destructive' : status.tone === 'progress' ? 'zinc' : 'warning',
+        heading: status.label,
+        body: <DomainProgressDetail status={status} />,
     };
 }
 
@@ -147,7 +128,17 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 export default function Certificate(props: Props) {
     const { site, domain, role, caddy_state, certificate, dns, answer, ask_url, ask_check, asks, log } = props;
     const [checking, setChecking] = useState(false);
-    const summary = verdict(props);
+    const status =
+        useDomainProgress(site.name, props.statuses).find((row) => row.domain === domain) ?? props.statuses[0];
+    const stage = useRef(status.stage);
+    // The checks below are read once per load, so they're read again when the Domain moves on.
+    useEffect(() => {
+        if (stage.current !== status.stage) {
+            stage.current = status.stage;
+            router.reload();
+        }
+    }, [status.stage]);
+    const summary = verdict(props, status);
     const [answerVariant, answerLabel] = ANSWERS[answer];
 
     return (
@@ -162,7 +153,11 @@ export default function Certificate(props: Props) {
                 </>
             }
         >
-            <Callout variant={summary.variant} heading={summary.heading}>
+            <Callout
+                variant={summary.variant}
+                icon={summary.variant === 'zinc' && <LoaderCircle className="animate-spin" />}
+                heading={summary.heading}
+            >
                 {summary.body}
             </Callout>
 
@@ -208,7 +203,7 @@ export default function Certificate(props: Props) {
                                 </span>
                             </span>
                         ) : (
-                            <Badge variant="red">None</Badge>
+                            <Badge variant={TONE_BADGES[status.tone]}>None yet</Badge>
                         )}
                     </Row>
                     <Row label="Caddy">
@@ -218,11 +213,19 @@ export default function Certificate(props: Props) {
                     </Row>
                     <Row label="DNS">
                         <Badge variant={dns.points_here ? 'green' : 'amber'}>
-                            {dns.points_here ? 'Points here' : 'Points elsewhere'}
+                            {dns.points_here
+                                ? 'Points here'
+                                : dns.addresses === null
+                                  ? 'Unknown'
+                                  : dns.addresses.length === 0
+                                    ? 'No record found'
+                                    : 'Points elsewhere'}
                         </Badge>{' '}
                         {dns.addresses === null
-                            ? "This server couldn't look it up."
-                            : `Resolves to ${list(dns.addresses)}. This server is ${list(dns.server)}.`}
+                            ? "DNS didn't answer."
+                            : dns.addresses.length === 0
+                              ? `This server is ${list(dns.server)}.`
+                              : `Resolves to ${list(dns.addresses)}. This server is ${list(dns.server)}.`}
                     </Row>
                     <Row label="Console's answer">
                         <Badge variant={answerVariant}>{answerLabel}</Badge> What the Console answers when Caddy asks

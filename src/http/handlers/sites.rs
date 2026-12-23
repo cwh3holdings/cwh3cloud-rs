@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::jobs::SetUpSite;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site, SiteKind};
-use crate::support::{domain_check, github, postgres, shared_server, site_kind, site_service_rows, site_services};
+use crate::support::{domain_progress, github, postgres, shared_server, site_kind, site_service_rows, site_services};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
 const RESERVED_NAMES: [&str; 10] = [
@@ -411,7 +411,7 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
     Ok(inertia::render(
         "sites/Show",
         props! {
-            domain_statuses => domain_check::check(site.served_domains()).await,
+            domain_statuses => domain_progress::of(&site).await?,
             services,
             service_rows,
             database,

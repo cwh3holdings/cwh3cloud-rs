@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
@@ -22,6 +24,32 @@ pub enum SetupStatus {
     Queued,
     Running,
     Succeeded,
+    Failed,
+}
+
+/// What the Site's setup did about one Domain's DNS record.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DnsNote {
+    pub outcome: DnsOutcome,
+    /// Route 53's reason, or the record that is in the way.
+    pub reason: Option<String>,
+    pub at: Timestamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsOutcome {
+    /// The Console added the record in Route 53.
+    Added,
+    /// Route 53 already pointed the Domain here.
+    AlreadyThere,
+    /// Another record for the Domain points somewhere else, and the Console never changes one.
+    InUse,
+    /// The Console has no AWS key.
+    NoKey,
+    /// None of the account's hosted zones holds the Domain.
+    NoZone,
+    /// Route 53 couldn't be reached or refused.
     Failed,
 }
 
@@ -59,6 +87,10 @@ pub struct Site {
     /// What setting the Site up printed, newest line last.
     #[default]
     pub setup_output: String,
+    /// What setting the Site up did about each Domain's DNS record, by Domain. A Domain added before
+    /// the Console kept these has none.
+    #[default]
+    pub dns_notes: Json<BTreeMap<String, DnsNote>>,
     /// The Site's own S3 bucket, once its Storage Service has been set up.
     pub storage_bucket: Option<String>,
     /// Where setting up the Storage Service stands. `None` until it is set up.
@@ -125,6 +157,12 @@ impl Site {
     /// Whether the Site is waiting for, or in the middle of, being set up.
     pub fn is_being_set_up(&self) -> bool {
         matches!(self.setup_status, Some(SetupStatus::Queued | SetupStatus::Running))
+    }
+
+    /// Whether the Site's setup still has to deal with this Domain's DNS record. Looking the
+    /// Domain up before then makes whoever looks remember that it doesn't exist.
+    pub fn waits_for_dns_record(&self, domain: &str) -> bool {
+        self.is_being_set_up() && !self.dns_notes.0.contains_key(domain)
     }
 
     /// Whether the Storage Service is waiting for, or in the middle of, being set up.

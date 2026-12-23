@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::models::{Deployment, SetupStatus, Site};
 use crate::support::{
-    background, caddy, domain_check, server_updates, shared_server, site_access_log, site_database, site_environment,
-    site_inspect, site_log_files, site_logs,
+    background, caddy, domain_progress, server_updates, shared_server, site_access_log, site_database,
+    site_environment, site_inspect, site_log_files, site_logs,
 };
 
 /// What the server tells an agent when it connects to one Site.
@@ -109,7 +109,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, whether each Domain that serves it answers /up over HTTPS (status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
+            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
             json!({}),
             &[],
         ),
@@ -212,7 +212,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tools.push(server_tool(
             "get-certificates",
             "Get the certificates",
-            "Every Domain of every Site with the TLS certificate Caddy serves for it, when it expires, the last error Caddy logged trying to get one, and the Console's last answer (last_ask) when Caddy asked whether it may get one.",
+            "Every Domain of every Site with the TLS certificate Caddy serves for it, when it expires, when Caddy started on one it is getting now (getting_since), the last error Caddy logged trying to get one, and the Console's last answer (last_ask) when Caddy asked whether it may get one.",
         ));
     }
 
@@ -345,7 +345,7 @@ fn number(arguments: &Value, key: &str, default: u64, max: u64) -> laravel::Resu
 
 async fn get_site(site: &Site) -> laravel::Result<Value> {
     let response_ms = shared_server::site_response_ms(site.port).await;
-    let over_https = domain_check::check(site.served_domains()).await;
+    let over_https = domain_progress::of(site).await?;
     let services = services(site).await?;
 
     Ok(json!({

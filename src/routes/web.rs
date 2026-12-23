@@ -97,6 +97,7 @@ pub fn routes(route: &mut Router) {
             route.get("/oauth/authorize", oauth::authorize_show);
             route.post("/oauth/authorize", oauth::authorize_store);
             route.get("/sites/{site}/domains", domains::show);
+            route.get("/sites/{site}/domains/progress", domains::progress);
             route.post("/sites/{site}/domains", domains::store);
             route.delete("/sites/{site}/domains/{domain}", domains::destroy);
             route.get("/sites/{site}/domains/{domain}/certificate", certificates::show);
