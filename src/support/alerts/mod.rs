@@ -8,6 +8,7 @@
 mod checks;
 mod state;
 
+use laravel::crypt;
 use laravel::http::client;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -33,6 +34,29 @@ pub struct Destination {
     /// The outside service's address that is asked for each minute, so it notices when the
     /// whole server is down.
     pub outside_check_url: Option<String>,
+    #[serde(default)]
+    pub sender: Option<Sender>,
+}
+
+/// The key of the Console's own user for sending alerts, with its secret encrypted, since this is
+/// kept in a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sender {
+    key_id: String,
+    encrypted_secret: String,
+}
+
+impl Sender {
+    /// The saved key, or `None` before setup has made one.
+    pub fn of(settings: &AlertSettings) -> laravel::Result<Option<Self>> {
+        let (Some(key_id), Some(secret)) = (&settings.sender_key_id, &settings.sender_secret) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            key_id: key_id.clone(),
+            encrypted_secret: crypt::encrypt_string(secret)?,
+        }))
+    }
 }
 
 /// The address alerts come from: `alerts@` the domain the Console's own Domain sends as.
@@ -76,7 +100,11 @@ pub async fn run() -> laravel::Result<()> {
 }
 
 async fn destination() -> laravel::Result<Option<Destination>> {
-    Ok(AlertSettings::current().await?.map(|settings| Destination {
+    let Some(settings) = AlertSettings::current().await? else {
+        return Ok(None);
+    };
+    Ok(Some(Destination {
+        sender: Sender::of(&settings)?,
         email: settings.email,
         from_address: settings.from_address,
         outside_check_url: settings.outside_check_url,
@@ -104,7 +132,15 @@ async fn deliver(state: &mut State, now: i64) {
     }
 
     let (subject, text) = compose(&updates, &laravel::config().app.url);
-    match send(&destination.from_address, &destination.email, &subject, &text).await {
+    match send(
+        destination.sender.as_ref(),
+        &destination.from_address,
+        &destination.email,
+        &subject,
+        &text,
+    )
+    .await
+    {
         Ok(()) => state.told(now),
         Err(refusal) => {
             tracing::error!(%refusal, "an alert couldn't be emailed");
@@ -114,12 +150,20 @@ async fn deliver(state: &mut State, now: i64) {
     }
 }
 
-/// Sends one email with the Console's own AWS key.
-pub async fn send(from: &str, to: &str, subject: &str, text: &str) -> Result<(), Refusal> {
-    let aws = Aws::from_config().ok_or_else(|| Refusal {
+/// Sends one email with the sender's key, or with the Console's main one where there is none.
+pub async fn send(sender: Option<&Sender>, from: &str, to: &str, subject: &str, text: &str) -> Result<(), Refusal> {
+    let refused = |message: &str| Refusal {
         code: None,
-        message: "The Console has no AWS key, so it can't send email.".to_owned(),
-    })?;
+        message: message.to_owned(),
+    };
+    let aws = match sender {
+        Some(sender) => Aws::with_key(
+            sender.key_id.clone(),
+            crypt::decrypt_string(&sender.encrypted_secret)
+                .map_err(|_| refused("The key for sending alerts can't be read. Save the Alerts page again."))?,
+        ),
+        None => Aws::from_config().ok_or_else(|| refused("The Console has no AWS key, so it can't send email."))?,
+    };
     SiteEmail::new(aws)
         .send_text(&format!("CWH3 Cloud <{from}>"), to, subject, text)
         .await
