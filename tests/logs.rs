@@ -278,6 +278,30 @@ async fn a_php_site_without_log_files_shows_its_journal(app: Application) -> lar
         .assert_ok()
         .assert_inertia()
         .equals("log", "journal")
+        .equals("files", serde_json::json!([]))
+        .equals("entries.0.level", "error");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn log_files_the_server_cannot_list_are_not_shown_as_none(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    php_site().await?;
+    let _processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-logs shop files",
+            process::result().error_output("find: Permission denied").exit_code(1),
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-logs shop 1000", JOURNAL);
+
+    app.get("/sites/shop/logs")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("log", "journal")
+        .equals("files", serde_json::Value::Null)
         .equals("entries.0.level", "error");
 
     Ok(())

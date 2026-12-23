@@ -31,8 +31,8 @@ type Entry = {
 
 type Props = {
     site: { name: string; kind: 'rust' | 'php' };
-    /** A PHP Site's log files, the one written to last first. */
-    files: LogFile[];
+    /** A PHP Site's log files, the one written to last first, or null when the server couldn't list them. */
+    files: LogFile[] | null;
     entries: Entry[] | null;
     is_whole: boolean;
 } & (
@@ -144,7 +144,7 @@ export default function Logs(props: Props) {
                 <div className={isPhp ? 'w-full space-y-2 sm:w-72' : 'w-full space-y-2 sm:w-56'}>
                     <Label htmlFor="log">Log</Label>
                     <select id="log" value={picked} onChange={(event) => pick(event.target.value)} className={SELECT}>
-                        {files.map((file) => (
+                        {files?.map((file) => (
                             <option key={file.name} value={`file:${file.name}`}>
                                 {file.name} ({formatBytes(file.size)})
                             </option>
@@ -185,11 +185,18 @@ export default function Logs(props: Props) {
                 </Button>
             </div>
 
-            {isPhp && files.length === 0 && (
+            {isPhp && files?.length === 0 && (
                 <Text>
                     There are no log files yet. Laravel makes one the first time the app logs something. A new PHP Site
                     logs warnings and errors (LOG_LEVEL=warning in its .env), in one file per day.
                 </Text>
+            )}
+
+            {files === null && (
+                <Callout variant="warning" icon={<TriangleAlert />} heading="The Site's log files couldn't be listed">
+                    The server didn't say which log files the Site has, so errors its app logged may be missing here.
+                    Refresh to try again.
+                </Callout>
             )}
 
             {entries === null ? (
