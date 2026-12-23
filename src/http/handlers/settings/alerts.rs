@@ -4,9 +4,10 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::models::{AlertSettings, User};
-use crate::support::alerts::{self, Limits};
+use crate::support::alerts::{self, Limits, Sender};
 use crate::support::aws::{Aws, Refusal};
 use crate::support::shared_server;
+use crate::support::site_aws::SiteAws;
 use crate::support::site_email::{Account, SiteEmail};
 
 const POLICY: &str = include_str!("../../../../server/iam/console-alerts.json");
@@ -47,7 +48,11 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
             from_address,
             is_verified,
             is_configured => Aws::from_config().is_some(),
-            permission_commands => shared_server::console_domain().map(|domain| permission_commands(&domain)),
+            permission_commands => settings
+                .as_ref()
+                .filter(|settings| settings.needs_permission)
+                .and_then(|_| shared_server::console_domain())
+                .map(|domain| permission_commands(&domain)),
             send_error => state.send_error,
             checked_at => state.checked_at,
             limits => Limits::current(),
@@ -80,7 +85,7 @@ pub async fn update(
         invalid!(email => "The Console doesn't know its own domain. Set APP_URL in its .env first.");
     };
 
-    let settings = match AlertSettings::current().await? {
+    let mut settings = match AlertSettings::current().await? {
         Some(mut settings) => {
             let is_same = settings.email == email && settings.from_address == from_address;
             let tested_at = settings.tested_at.filter(|_| is_same);
@@ -99,12 +104,22 @@ pub async fn update(
                 email: email,
                 from_address: from_address,
                 outside_check_url: outside_check_url,
+                needs_permission: false,
             })
             .await?
         }
     };
 
-    let status = match prepare(&settings).await {
+    let prepared = prepare(&mut settings).await?;
+    let needs_permission = prepared.as_ref().is_err_and(Refusal::is_missing_permission);
+    if settings.needs_permission != needs_permission {
+        let row = &mut settings;
+        update!(row {
+            needs_permission: needs_permission
+        })
+        .await?;
+    }
+    let status = match prepared {
         Ok(None) => "Alerts saved. Send a test to check that they reach you.".to_owned(),
         Ok(Some(note)) => format!("Alerts saved. {note}"),
         Err(refusal) => format!("Alerts saved, but email can't be sent yet. {refusal}"),
@@ -114,15 +129,38 @@ pub async fn update(
     Ok(redirect!(show))
 }
 
-/// Adds the domain alerts come from to SES, and the address they go to while SES's sandbox needs that.
-async fn prepare(settings: &AlertSettings) -> Result<Option<String>, Refusal> {
-    let Some(aws) = Aws::from_config() else {
-        return Err(Refusal {
+/// Gets AWS ready as a Site's Email Service does: the domain alerts come from is added to SES, and
+/// the Console gets a user of its own that can only send from the alerts address. A sender that a
+/// test email has worked with is kept.
+async fn prepare(settings: &mut AlertSettings) -> laravel::Result<Result<Option<String>, Refusal>> {
+    let (Some(aws), Some(console)) = (Aws::from_config(), shared_server::console_domain()) else {
+        return Ok(Err(Refusal {
             code: None,
             message: "The Console has no AWS key.".to_owned(),
-        });
+        }));
     };
-    let ses = SiteEmail::new(aws);
+    let note = match prepare_ses(&SiteEmail::new(aws.clone()), settings).await {
+        Ok(note) => note,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if settings.sender_key_id.is_none() || settings.tested_at.is_none() {
+        let key = match SiteAws::new(aws).alerts_sender(&console, &settings.from_address).await {
+            Ok(key) => key,
+            // A key that already sends, such as the main one after a paste, is enough.
+            Err(refusal) if settings.tested_at.is_some() && refusal.is_missing_permission() => return Ok(Ok(note)),
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        update!(settings {
+            sender_key_id: key.id,
+            sender_secret: key.secret,
+        })
+        .await?;
+    }
+    Ok(Ok(note))
+}
+
+/// Adds the domain alerts come from to SES, and the address they go to while SES's sandbox needs that.
+async fn prepare_ses(ses: &SiteEmail, settings: &AlertSettings) -> Result<Option<String>, Refusal> {
     let domain = sending_domain(settings).unwrap_or_default();
     ses.verify_domain(domain, &mut Vec::new()).await?;
 
@@ -164,7 +202,9 @@ pub async fn send_test(_user: Authenticated<User>, session: Session) -> laravel:
     let text = format!(
         "This is a test from the CWH3 Cloud Console. Alerts about the server and its Sites will reach you here.\n\nChange where they go: {url}/settings/alerts\n"
     );
+    let sender = Sender::of(&settings)?;
     let result = alerts::send(
+        sender.as_ref(),
         &settings.from_address,
         &settings.email,
         "Test alert from CWH3 Cloud",
@@ -175,7 +215,8 @@ pub async fn send_test(_user: Authenticated<User>, session: Session) -> laravel:
         Ok(()) => {
             let row = &mut settings;
             update!(row {
-                tested_at: laravel::now().timestamp()
+                tested_at: laravel::now().timestamp(),
+                needs_permission: false,
             })
             .await?;
             format!(
@@ -183,15 +224,26 @@ pub async fn send_test(_user: Authenticated<User>, session: Session) -> laravel:
                 settings.email
             )
         }
-        Err(refusal) => format!("The test wasn't sent. {refusal}"),
+        // A key made moments ago isn't known everywhere in AWS yet.
+        Err(refusal) if sender.is_some() && settings.tested_at.is_none() => {
+            format!("The test wasn't sent. AWS can take a minute to accept a new key, so try again shortly. {refusal}")
+        }
+        Err(refusal) => {
+            if refusal.is_missing_permission() && sender.is_none() {
+                let row = &mut settings;
+                update!(row { needs_permission: true }).await?;
+            }
+            format!("The test wasn't sent. {refusal}")
+        }
     };
     session.flash("status", status);
 
     Ok(redirect!(show))
 }
 
-/// What to paste into AWS CloudShell so the Console's IAM user may send alerts. It adds one policy,
-/// named as bootstrap.sh names it, and changes nothing else.
+/// What to paste into AWS CloudShell where the Console's IAM user lacks the permissions Email needs,
+/// such as one made before Email existed. With it the Console sends alerts with its main key. It adds
+/// one policy and changes nothing else.
 fn permission_commands(domain: &str) -> String {
     // IAM user names stop at 64 characters, and bootstrap.sh cuts the user's to fit.
     let user: String = format!("cwh3-console-{domain}").chars().take(64).collect();

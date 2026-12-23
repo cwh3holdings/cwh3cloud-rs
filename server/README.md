@@ -68,15 +68,14 @@ If the Console already has its key, the script shows only the backup part.
 
 ### The Console's key
 
-The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console's domain, so two Consoles in one AWS account never share a user. The user has five policies, each named after it with the ending shown here:
+The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console's domain, so two Consoles in one AWS account never share a user. The user has four policies, each named after it with the ending shown here:
 
 | Policy | What it lets the Console do |
 | --- | --- |
 | [`-route53`](iam/console-route53.json) | Add A records only. |
 | [`-storage`](iam/console-storage.json) | Make Site buckets and Site IAM users, only within the limits of [`iam/site-boundary.json`](iam/site-boundary.json). |
-| [`-email`](iam/console-email.json) | Add a Site's domains to Amazon SES and their DKIM records to Route 53. |
+| [`-email`](iam/console-email.json) | Add the domains that Sites and the Console's alerts send from to Amazon SES, and their DKIM records to Route 53. |
 | [`-cdn`](iam/console-cdn.json) | Ask for free certificates, create CloudFront distributions (but not change or remove any), let one read a Site bucket's public folder, and add the CDN's records to Route 53. |
-| [`-alerts`](iam/console-alerts.json) | Email alerts to you through Amazon SES, only from an `alerts@` address, and add that domain to SES with its DKIM records in Route 53. The Console's Alerts page shows a block that adds just this one. |
 
 - Pasting the block again updates the policies in place.
 - The block creates the Site boundary if your account doesn't have it yet.

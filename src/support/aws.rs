@@ -29,6 +29,15 @@ pub struct Refusal {
     pub message: String,
 }
 
+impl Refusal {
+    /// Whether AWS refused because the key's user lacks a permission.
+    pub fn is_missing_permission(&self) -> bool {
+        self.code
+            .as_deref()
+            .is_some_and(|code| code.starts_with("AccessDenied"))
+    }
+}
+
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.message)
@@ -98,6 +107,11 @@ impl Aws {
         let key = aws.key.clone().filter(|key| !key.is_empty())?;
         let secret = aws.secret.clone().filter(|secret| !secret.is_empty())?;
         Some(Self { key, secret })
+    }
+
+    /// A key other than the Console's own.
+    pub fn with_key(key: String, secret: String) -> Self {
+        Self { key, secret }
     }
 
     /// Sends a signed request and returns the response body, or AWS's reason it refused.

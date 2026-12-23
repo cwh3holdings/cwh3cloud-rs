@@ -20,6 +20,7 @@ interface Props {
     /** Whether SES may send from the domain yet, or null when it can't be asked. */
     is_verified: boolean | null;
     is_configured: boolean;
+    /** What to paste into CloudShell, only when AWS refused the setup for lack of a permission. */
     permission_commands: string | null;
     send_error: string | null;
     checked_at: number | null;
@@ -119,6 +120,26 @@ export default function Alerts({
                     )}
                 </Form>
 
+                {permission_commands && (
+                    <div className="space-y-3">
+                        <Heading>Let the Console send email</Heading>
+                        <Text>
+                            The Console&apos;s AWS user isn&apos;t allowed to set up email, so alerts can&apos;t be sent
+                            yet. Open{' '}
+                            <TextLink
+                                href="https://console.aws.amazon.com/cloudshell/home"
+                                target="_blank"
+                                rel="noreferrer"
+                            >
+                                AWS CloudShell
+                            </TextLink>
+                            , paste this and press Enter. Then send a test. It only allows sending from alerts@
+                            addresses.
+                        </Text>
+                        <CopyBlock text={permission_commands} />
+                    </div>
+                )}
+
                 {is_on && (
                     <div className="space-y-3 rounded-xl border p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -150,24 +171,6 @@ export default function Alerts({
                                 Turn off emails
                             </Button>
                         </div>
-                    </div>
-                )}
-
-                {is_configured && !tested_at && permission_commands && (
-                    <div className="space-y-3">
-                        <Heading>Let the Console send email</Heading>
-                        <Text>
-                            The Console&apos;s AWS user needs one more permission, once. Open{' '}
-                            <TextLink
-                                href="https://console.aws.amazon.com/cloudshell/home"
-                                target="_blank"
-                                rel="noreferrer"
-                            >
-                                AWS CloudShell
-                            </TextLink>
-                            , paste this and press Enter. It only allows sending from alerts@ addresses.
-                        </Text>
-                        <CopyBlock text={permission_commands} />
                     </div>
                 )}
 
