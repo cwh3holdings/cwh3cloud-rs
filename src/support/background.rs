@@ -1,5 +1,5 @@
-//! Reads what `cwh3-site-queue` and `cwh3-site-schedule` report about a Site's
-//! queue worker and scheduler.
+//! Reads what `cwh3-site-queue`, `cwh3-site-schedule` and `cwh3-site-realtime` report about a
+//! Site's queue worker, scheduler and Realtime.
 
 use std::collections::HashMap;
 
@@ -12,6 +12,7 @@ use crate::models::Site;
 
 const QUEUE_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-queue";
 const SCHEDULE_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-schedule";
+const REALTIME_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-realtime";
 
 /// The Site's queue worker, from `cwh3-site-queue NAME status`.
 #[derive(Debug, PartialEq, Serialize)]
@@ -62,6 +63,25 @@ pub struct ScheduleStatus {
     pub last_exit: Option<i32>,
 }
 
+/// The Site's Realtime, from `cwh3-site-realtime NAME status`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RealtimeStatus {
+    pub enabled: bool,
+    /// systemd's state for the Realtime server, which every Site shares.
+    pub state: String,
+    /// Bytes the Realtime server uses for every Site together, while it runs.
+    pub memory: Option<u64>,
+    /// The Site's own open connections, while the server runs.
+    pub connections: Option<u64>,
+    pub max_connections: Option<u64>,
+    /// `BROADCAST_CONNECTION` in the Site's .env, if set.
+    pub connection: Option<String>,
+    /// `REVERB_HOST` in the Site's .env, the Domain clients connect to.
+    pub host: Option<String>,
+    /// The app key clients connect with. It isn't secret.
+    pub key: Option<String>,
+}
+
 /// The Site's queue worker, or `None` when the Shared Server couldn't report it.
 pub async fn queue(site: &Site) -> laravel::Result<Option<QueueStatus>> {
     let result = Process::new(["sudo", "-n", QUEUE_SCRIPT, &site.name, "status"])
@@ -80,6 +100,16 @@ pub async fn schedule(site: &Site) -> laravel::Result<Option<ScheduleStatus>> {
         .await?;
 
     Ok(result.successful().then(|| schedule_status(&result.output())))
+}
+
+/// The Site's Realtime, or `None` when the Shared Server couldn't report it.
+pub async fn realtime(site: &Site) -> laravel::Result<Option<RealtimeStatus>> {
+    let result = Process::new(["sudo", "-n", REALTIME_SCRIPT, &site.name, "status"])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+
+    Ok(result.successful().then(|| realtime_status(&result.output())))
 }
 
 /// The `key=value` lines a status prints. Later lines win.
@@ -124,6 +154,21 @@ pub fn schedule_status(output: &str) -> ScheduleStatus {
         state: text(&values, "state").unwrap_or_else(|| "unknown".to_owned()),
         last_run: number(&values, "last_run").and_then(|seconds| Timestamp::from_second(seconds).ok()),
         last_exit: number(&values, "last_exit"),
+    }
+}
+
+pub fn realtime_status(output: &str) -> RealtimeStatus {
+    let values = values(output);
+
+    RealtimeStatus {
+        enabled: values.get("enabled") == Some(&"yes"),
+        state: text(&values, "state").unwrap_or_else(|| "unknown".to_owned()),
+        memory: number(&values, "memory"),
+        connections: number(&values, "connections"),
+        max_connections: number(&values, "max_connections"),
+        connection: text(&values, "connection"),
+        host: text(&values, "host"),
+        key: text(&values, "key"),
     }
 }
 

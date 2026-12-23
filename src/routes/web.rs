@@ -7,7 +7,7 @@ use crate::http::handlers::settings::{appearance, password, profile, recovery_co
 use crate::http::handlers::{
     agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, database_data,
     deployments, domains, email, environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue,
-    scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart,
+    realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart,
     server_updates, sites, skills, storage,
 };
 use crate::http::middleware::{require_password_confirmation, require_two_factor};
@@ -110,6 +110,8 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/backups/restore", backups::restore);
             route.get("/sites/{site}/queue", queue::show);
             route.post("/sites/{site}/queue", queue::update);
+            route.get("/sites/{site}/realtime", realtime::show);
+            route.post("/sites/{site}/realtime", realtime::update);
             route.get("/sites/{site}/scheduler", scheduler::show);
             route.post("/sites/{site}/scheduler", scheduler::update);
             route.get("/sites/{site}/cdn", cdn::show);

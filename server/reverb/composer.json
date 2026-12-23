@@ -1,0 +1,24 @@
+{
+    "name": "cwh3holdings/reverb-server",
+    "description": "The one Laravel Reverb server every Site on the Shared Server broadcasts through.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5",
+        "laravel/framework": "^13.0",
+        "laravel/reverb": "^1.15"
+    },
+    "autoload": {
+        "psr-4": {
+            "App\\": "app/"
+        }
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "platform": {
+            "php": "8.5.14"
+        },
+        "preferred-install": "dist",
+        "sort-packages": true
+    }
+}

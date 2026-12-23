@@ -28,7 +28,7 @@ const INSTRUCTIONS: &str = "managed from the CWH3 Cloud Console. This server ans
 about this one Site only, and only reads: it can't change, deploy or set up anything.
 
 - get-site: the Site's Domains, GitHub repository and branch, its live Release, whether it answers, \
-and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up.
+and which optional Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up.
 - list-deployments and get-deployment: recent Deployments, and the full output of one, such as why it failed.
 - read-logs: the newest entries the Site's web process, queue worker and scheduler wrote, or, for a \
 Laravel PHP Site, those in its log files.
@@ -109,7 +109,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
+            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
             json!({}),
             &[],
         ),
@@ -372,10 +372,11 @@ async fn get_site(site: &Site) -> laravel::Result<Value> {
 /// Which optional Services the Site has, as PHP's get-site gives them. The queue worker and the
 /// scheduler are switched on the Shared Server, so their state is read from it.
 async fn services(site: &Site) -> laravel::Result<Value> {
-    let (queue, scheduler, schedule) = if site.is_console() {
+    let (queue, scheduler, schedule, realtime) = if site.is_console() {
         (
             "the Console has its own queue worker".to_owned(),
             "the Console schedules nothing".to_owned(),
+            None,
             None,
         )
     } else {
@@ -384,6 +385,7 @@ async fn services(site: &Site) -> laravel::Result<Value> {
             on_or_off(background::queue(site).await?.map(|queue| queue.enabled)),
             on_or_off(schedule.as_ref().map(|schedule| schedule.enabled)),
             schedule,
+            background::realtime(site).await?,
         )
     };
 
@@ -397,6 +399,18 @@ async fn services(site: &Site) -> laravel::Result<Value> {
             "last_run": schedule.as_ref().and_then(|schedule| schedule.last_run),
             "last_exit_code": schedule.as_ref().and_then(|schedule| schedule.last_exit),
             "note": "When on, the server runs the app's schedule:run as the Site at the start of every minute. last_run is when the last one started (UTC); an exit code other than 0 means a task failed, and read-logs shows why.",
+        },
+        "realtime": {
+            "state": if site.is_console() {
+                "the Console broadcasts nothing".to_owned()
+            } else {
+                on_or_off(realtime.as_ref().map(|realtime| realtime.enabled))
+            },
+            "server": realtime.as_ref().map(|realtime| &realtime.state),
+            "host": realtime.as_ref().and_then(|realtime| realtime.host.as_ref()),
+            "app_key": realtime.as_ref().and_then(|realtime| realtime.key.as_ref()),
+            "connections": realtime.as_ref().and_then(|realtime| realtime.connections),
+            "note": "Laravel Reverb, shared by every Site, for live updates. Clients connect to wss://<host>/app/<app_key>; the key isn't secret. The server stops while no Site has it on.",
         },
         "storage": {
             "state": setup_state(site.storage_status),

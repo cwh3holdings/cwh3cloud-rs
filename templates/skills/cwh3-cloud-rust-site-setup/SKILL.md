@@ -133,6 +133,31 @@ What a Rust Site sees behind Caddy:
 - **Trusted hosts.** With `APP_ENV=production`, Laravel Rust answers only the host in `APP_URL` and its subdomains, and answers `400 Bad Request` to any other host. If the Site serves a Domain outside that (another brand's domain, or `example.com` when `APP_URL` is `https://www.example.com`), list every served host with `middleware.trust_hosts([...])` in `src/app.rs`, including `APP_URL`'s own host, because the list replaces the default.
 - Caddy compresses responses and adds `Strict-Transport-Security`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin` to every response.
 
+## Live updates (the Realtime Service)
+
+For anything a browser or phone app should see the moment it changes (a new message, an order's status), use Laravel broadcasting with **Reverb**. Don't poll, and don't add Pusher or Ably. Carl turns it on with **Turn on Realtime** on the Site's **Realtime** page in the Console, which shows the app key, the host clients connect to and the open connections.
+
+- The Shared Server runs one Reverb for every Site, so never run `reverb:start` there. A Rust Site doesn't need `laravel-rust`'s `reverb` feature except to run Reverb locally. A PHP Site adds broadcasting with `php artisan install:broadcasting --reverb`.
+- Turning it on writes `BROADCAST_CONNECTION=reverb` and `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `REVERB_HOST` (the main Domain), `REVERB_PORT=443` and `REVERB_SCHEME=https` into the server's `.env`. Keep the secret out of the repo and the client.
+- **Builds are made in GitHub Actions, without the `.env`, so `VITE_REVERB_*` are empty there.** Put the key and host from the Realtime page in the client's code (neither is secret), or pass them to the page from the server.
+- Rust: `#[event(broadcast(private = "orders.{order_id}"))]`. Broadcasts go through the Queue, so it must be on; add `immediately` for anything that can't wait a few seconds. PHP: `ShouldBroadcastNow` goes out at once, `ShouldBroadcast` through the Queue.
+- Authorize private and presence channels in `src/routes/channels.rs` (Rust) or `routes/channels.php` (PHP).
+
+```js
+new Echo({
+    broadcaster: 'reverb',
+    key: '<app key from the Realtime page>',
+    wsHost: '<the main Domain>',
+    wsPort: 443,
+    wssPort: 443,
+    forceTLS: true,
+    enabledTransports: ['ws', 'wss'],
+    namespace: false, // Rust Sites only
+});
+```
+
+Clients are disconnected for a moment now and then, such as when a Site is created on the server. `pusher-js` reconnects by itself, but events sent meanwhile are missed, so fetch the current state again after a reconnect. All Sites share 900 connections, split evenly between those with Realtime on. A message can be at most 10 KB.
+
 ## Files (the Storage Service)
 
 Files written to `storage/` stay on the Shared Server's disk: they survive Deployments, but nothing backs them up. Anything that matters, such as user uploads, goes in the Site's own S3 bucket. Carl sets that up with **Set up storage** on the Site's **Storage** page in the Console.
@@ -244,7 +269,7 @@ The Site's **Commands** page runs one of the Site's console commands on the serv
 
 The Console has a read-only MCP server at `/mcp` on the Console's own address (the Site's Agent access page shows the exact address). With an **Agent Token** for the Site, you can ask it about the Site you are working on, instead of asking the Console's owner to look things up:
 
-- `get-site`: whether it is a Rust or a PHP Site, its Domains, repo and branch, its live Release and commit, whether auto-deploy is on, whether it answers `/up` on the server, how far each Domain has come (`stage`, `tone` and `detail` say whether it is on its way, needs a person or has an error), which Services (Queue, Scheduler, Storage, CDN, Email) are set up with their bucket and sending domains, and when the scheduler last ran and its exit code.
+- `get-site`: whether it is a Rust or a PHP Site, its Domains, repo and branch, its live Release and commit, whether auto-deploy is on, whether it answers `/up` on the server, how far each Domain has come (`stage`, `tone` and `detail` say whether it is on its way, needs a person or has an error), which Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up with their bucket and sending domains, and when the scheduler last ran and its exit code.
 - `list-deployments` and `get-deployment`: recent Deployments and Reverts, and the full output of one, such as why it failed.
 - `read-logs`: the newest entries the Site's web process, queue worker and scheduler wrote, filtered by level or text. For a PHP Site it reads the log file written to last, or the `file` you name; `journal` is what PHP-FPM, the worker and the scheduler printed.
 - `get-requests`: what the web server answered over the last hour or day, per Domain: 2xx to 5xx counts, the failing paths and the slowest paths. It catches broken app calls that never reach the Site's own log.

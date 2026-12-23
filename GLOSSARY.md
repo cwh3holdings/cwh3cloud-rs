@@ -33,7 +33,7 @@ The Site that manages the cloud itself: creating Sites, Domains and their resour
 _Avoid_: Admin, dashboard, control panel, infra site
 
 **Service**:
-An optional AWS-backed capability attached to a Site: Queue, Scheduler, Storage, CDN or Email.
+An optional capability attached to a Site: Queue, Scheduler, Realtime, Storage, CDN or Email. Storage, CDN and Email use AWS; Queue, Scheduler and Realtime run on the Shared Server.
 _Avoid_: Add-on, resource, integration
 
 **Server Package**:

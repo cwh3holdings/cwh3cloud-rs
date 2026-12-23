@@ -5,4 +5,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The Realtime server every Site shares (server/reverb). Run its clean-lock.sh on
+  # these pull requests, or the secret scan refuses the lock file.
+  - package-ecosystem: composer
+    directory: /server/reverb
+    schedule:
+      interval: weekly
   # Add a "cargo" entry here once the repo has a Cargo.toml.

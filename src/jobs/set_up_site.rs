@@ -9,9 +9,10 @@ use crate::http::handlers::domains;
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentTrigger, DnsNote, DnsOutcome, SetupStatus, Site};
 use crate::support::route53::{self, Outcome, Problem};
-use crate::support::{site_email, site_environment, site_main_domain};
+use crate::support::{background, site_email, site_environment, site_main_domain};
 
 const ENV_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-env";
+const REALTIME_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-realtime";
 
 /// Sets up a new Site: points its Domains at the Shared Server in Route 53, creates it on the
 /// server with `cwh3-site-create` and gives it its other Domains, then deploys its branch. It runs
@@ -138,6 +139,7 @@ impl SetUpSite {
                     return finish(&mut site, SetupStatus::Failed, &reason).await;
                 }
                 note_email(&mut site).await?;
+                move_realtime(&mut site).await?;
             }
             update!(site { replaced_domain: None }).await?;
         }
@@ -301,6 +303,29 @@ async fn note_email(site: &mut Site) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Realtime clients are told to connect to the main Domain, so it follows the new one. The old
+/// Domain keeps taking connections while it serves the Site.
+async fn move_realtime(site: &mut Site) -> laravel::Result<()> {
+    let is_on = background::realtime(site)
+        .await?
+        .is_some_and(|realtime| realtime.enabled);
+    if !is_on {
+        return Ok(());
+    }
+    let result = Process::new(["sudo", "-n", REALTIME_SCRIPT, &site.name, "on"])
+        .timeout(3.minutes())
+        .run()
+        .await?;
+    let line = if result.successful() {
+        format!("Realtime clients connect to {} now.", site.domain)
+    } else {
+        tracing::error!(site = %site.name, "cwh3-site-realtime on failed while moving the main Domain");
+        "Realtime still names the old main Domain. Press Set up again on its page.".to_owned()
+    };
+
+    log(site, &line).await
 }
 
 async fn log(site: &mut Site, line: &str) -> laravel::Result<()> {

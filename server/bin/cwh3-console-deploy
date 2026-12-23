@@ -73,6 +73,13 @@ mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
 # touches no worker that is running. Nothing happens before bootstrap.sh has set it up.
 systemctl try-restart "$QUEUE_WATCHER_UNIT" 2>/dev/null || true
 
+if [[ -f "$target/server/reverb.tar.gz" ]]; then
+	echo "==> Installing the Realtime server"
+	# Sites' live updates don't stop a Console update: the old one keeps running.
+	/opt/cwh3/bin/cwh3-realtime-install "$target/server/reverb.tar.gz" ||
+		echo "The Realtime server wasn't updated. The next server update tries again."
+fi
+
 echo "==> Bringing every Site's Caddy file up to date"
 # A Site's Caddy file is otherwise only written when the Site is created or its Domains
 # change, so older Sites would miss what this Build changed in it. A file Caddy rejects is

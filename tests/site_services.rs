@@ -150,6 +150,10 @@ async fn the_site_page_lists_its_services_as_php_does(app: Application) -> larav
             "sudo -n /opt/cwh3/bin/cwh3-site-schedule demo status",
             "enabled=no\nstate=inactive\n",
         )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-realtime demo status",
+            "enabled=yes\nstate=active\n",
+        )
         .with("systemctl is-active --quiet caddy", "")
         .with("systemctl is-active --quiet postgresql", "");
 
@@ -173,14 +177,17 @@ async fn the_site_page_lists_its_services_as_php_does(app: Application) -> larav
         .equals("service_rows.4.label", "Scheduler")
         .equals("service_rows.4.state", "Off")
         .equals("service_rows.4.detail", "Optional Service")
-        .equals("service_rows.5.label", "Storage (S3)")
-        .equals("service_rows.5.state", "Setup done")
-        .equals("service_rows.5.detail", "Bucket cwh3-demo")
-        .equals("service_rows.6.label", "CDN (CloudFront)")
-        .equals("service_rows.6.detail", "Optional Service")
-        .equals("service_rows.6.href", "/sites/demo/cdn")
-        .equals("service_rows.7.label", "Email (SES)")
-        .equals("service_rows.7.state", "Not set up");
+        .equals("service_rows.5.label", "Realtime (Reverb)")
+        .equals("service_rows.5.state", "On")
+        .equals("service_rows.5.href", "/sites/demo/realtime")
+        .equals("service_rows.6.label", "Storage (S3)")
+        .equals("service_rows.6.state", "Setup done")
+        .equals("service_rows.6.detail", "Bucket cwh3-demo")
+        .equals("service_rows.7.label", "CDN (CloudFront)")
+        .equals("service_rows.7.detail", "Optional Service")
+        .equals("service_rows.7.href", "/sites/demo/cdn")
+        .equals("service_rows.8.label", "Email (SES)")
+        .equals("service_rows.8.state", "Not set up");
 
     Ok(())
 }
@@ -218,8 +225,8 @@ async fn the_services_card_shows_the_sites_database_and_hides_pages_until_setup(
             detail.ends_with("connection") || detail.ends_with("connections")
         })
         .missing("service_rows.3.href")
-        .equals("service_rows.6.detail", "Optional Service, after Storage")
-        .missing("service_rows.6.href");
+        .equals("service_rows.7.detail", "Optional Service, after Storage")
+        .missing("service_rows.7.href");
 
     Ok(())
 }

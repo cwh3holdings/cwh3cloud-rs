@@ -414,6 +414,15 @@ install -m 440 "$release/server/sudoers/cwh3-console" /etc/sudoers.d/cwh3-consol
 visudo -cqf /etc/sudoers.d/cwh3-console.new || { echo "The sudoers rules in the Build are invalid." >&2; exit 1; }
 mv /etc/sudoers.d/cwh3-console.new /etc/sudoers.d/cwh3-console
 
+log "Installing the Realtime server"
+# One Laravel Reverb for every Site's Realtime Service. It starts when the first Site turns
+# Realtime on. Builds from before it existed don't have it.
+if [[ -f "$release/server/reverb.tar.gz" ]]; then
+	/opt/cwh3/bin/cwh3-realtime-install "$release/server/reverb.tar.gz"
+else
+	echo "This Build has no Realtime server; skipped."
+fi
+
 log "Installing the optional packages added from the Packages page"
 # None is installed until it is added there; this keeps each added one installed.
 /opt/cwh3/bin/cwh3-server-packages reinstall

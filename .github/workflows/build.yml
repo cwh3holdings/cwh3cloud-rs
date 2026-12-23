@@ -47,6 +47,9 @@ jobs:
             - name: Build frontend
               run: npm ci && npm run build
 
+            - name: Build the Realtime server
+              run: server/reverb/build.sh reverb.tar.gz
+
             - name: Build binary
               run: cargo build --release --locked
 
@@ -59,6 +62,8 @@ jobs:
                   cp -r public build/public
                   cp -r resources/views build/resources/views
                   cp -r server build/server
+                  rm -rf build/server/reverb
+                  cp reverb.tar.gz build/server/reverb.tar.gz
                   if find build \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) | grep -q .; then
                       echo "The Build contains an .env file or a key. Refusing to publish it." >&2
                       exit 1

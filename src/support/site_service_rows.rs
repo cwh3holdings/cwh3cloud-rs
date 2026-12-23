@@ -32,9 +32,10 @@ pub struct Facts<'a> {
     pub postgres_running: bool,
     pub services: Option<Services>,
     pub database: Option<&'a Database>,
-    /// Whether the queue worker and the scheduler are on, or `None` when the server couldn't say.
+    /// Whether the queue worker, the scheduler and Realtime are on, or `None` when the server couldn't say.
     pub queue_on: Option<bool>,
     pub scheduler_on: Option<bool>,
+    pub realtime_on: Option<bool>,
 }
 
 /// The Services card's rows for the Site, read from the Shared Server.
@@ -53,6 +54,11 @@ pub async fn of(
     } else {
         background::schedule(site).await?.map(|schedule| schedule.enabled)
     };
+    let realtime_on = if site.is_console() {
+        None
+    } else {
+        background::realtime(site).await?.map(|realtime| realtime.enabled)
+    };
     let facts = Facts {
         caddy_has_entry: tokio::fs::try_exists(format!("{CADDY_SITES_DIR}/{}.caddy", site.name))
             .await
@@ -63,6 +69,7 @@ pub async fn of(
         database,
         queue_on,
         scheduler_on,
+        realtime_on,
     };
 
     Ok(rows(site, &facts))
@@ -77,7 +84,7 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
         href: None,
     };
     let page = |name: &str, usable: bool| usable.then(|| format!("/sites/{}/{name}", site.name));
-    // The queue and the scheduler, like PHP's, can be turned on once the Site is set up.
+    // The queue, the scheduler and Realtime, like PHP's, can be turned on once the Site is set up.
     let set_up = !site.is_console() && site.setup_status == Some(SetupStatus::Succeeded);
     let mut rows = Vec::new();
 
@@ -185,6 +192,14 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
                 "Scheduler",
                 facts.scheduler_on,
                 "Runs the Site's scheduled tasks every minute",
+            )
+        });
+        rows.push(ServiceRow {
+            href: page("realtime", set_up),
+            ..switch(
+                "Realtime (Reverb)",
+                facts.realtime_on,
+                "Keeps browsers and apps connected for live updates",
             )
         });
     }
