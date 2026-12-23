@@ -14,7 +14,8 @@ pub struct ConfirmPassword {
     password: Password,
 }
 
-pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
+/// The question itself, which a protected page shows in its own place until it is answered.
+pub async fn page(user: &User) -> laravel::Result<Page> {
     let has_passkey = Passkey::query()
         .filter(Passkey::user_id.eq(user.id))
         .first()

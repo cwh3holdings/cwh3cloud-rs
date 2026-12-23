@@ -22,7 +22,25 @@ async fn the_security_page_asks_for_the_password_first(app: Application) -> lara
     app.get("/settings/security")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/confirm-password");
+        .assert_ok()
+        .assert_session_has("url.intended", "http://localhost/settings/security")
+        .assert_inertia()
+        .component("auth/ConfirmPassword")
+        .url("/settings/security");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_form_sent_after_the_confirmation_ran_out_goes_back_to_its_page(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.post("/settings/two-factor")
+        .from("/settings/security")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/settings/security");
+    assert!(!User::find(user.id).await?.unwrap().has_two_factor());
 
     Ok(())
 }
@@ -47,7 +65,7 @@ async fn a_wrong_password_is_not_confirmed(app: Application) -> laravel::Result<
     let user = User::factory().create().await?;
 
     app.post("/confirm-password")
-        .from("/confirm-password")
+        .from("/settings/security")
         .acting_as(&user)
         .form([("password", "wrong")])
         .await

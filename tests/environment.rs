@@ -39,7 +39,8 @@ async fn the_environment_asks_for_the_password_first(app: Application) -> larave
     app.get("/sites/demo/environment")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/confirm-password");
+        .assert_inertia()
+        .component("auth/ConfirmPassword");
 
     processes.assert_nothing_ran();
     Ok(())
