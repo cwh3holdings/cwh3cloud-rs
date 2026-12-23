@@ -1,6 +1,8 @@
 import { Link, router, useForm } from '@inertiajs/react';
+import { LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { type DomainProgress, DomainProgressDetail, TONE_BADGES } from '@/components/domain-status';
 import { AppLayout } from '@/components/layouts';
 import { SectionHeader, Text, TextLink } from '@/components/typography';
 import {
@@ -19,6 +21,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useDomainProgress } from '@/hooks/use-domain-progress';
 
 type Props = {
     site: {
@@ -31,13 +34,19 @@ type Props = {
     server_ip: string | null;
     is_busy: boolean;
     certificates: { domain: string; certificate: { state: CertificateState } | null }[];
+    statuses: DomainProgress[];
 };
 
 type CertificateState = 'valid' | 'renewal-overdue' | 'wrong-domain' | 'expired';
 
 type Role = 'redirect' | 'serve';
 
-function DomainLink({ domain }: { domain: string }) {
+function DomainLink({ domain, status }: { domain: string; status: DomainProgress | undefined }) {
+    if (status?.step === 'dns') {
+        // Opened too early, the visitor's own computer remembers that the Domain doesn't exist.
+        return <span className="truncate font-medium">{domain}</span>;
+    }
+
     return (
         <TextLink href={`https://${domain}`} target="_blank" rel="noreferrer" className="truncate">
             {domain}
@@ -45,36 +54,52 @@ function DomainLink({ domain }: { domain: string }) {
     );
 }
 
-/** The certificate Caddy serves for a Domain, linking to its Certificate page. */
+/** The certificate Caddy serves for a Domain, or how far the Domain has come, linking to its Certificate page. */
 function CertificateBadge({
     site,
     domain,
     certificates,
+    status,
 }: {
     site: Props['site'];
     domain: string;
     certificates: Props['certificates'];
+    status: DomainProgress | undefined;
 }) {
     const state = certificates.find((row) => row.domain === domain)?.certificate?.state;
-    const [variant, label]: ['green' | 'amber' | 'red', string] =
-        state === 'valid'
-            ? ['green', 'Certificate valid']
-            : state === 'renewal-overdue'
-              ? ['amber', 'Certificate not renewed']
-              : state === 'expired'
-                ? ['red', 'Certificate expired']
-                : state === 'wrong-domain'
-                  ? ['red', 'Wrong certificate']
-                  : ['red', 'No certificate'];
+    const [variant, label]: ['green' | 'amber' | 'red' | 'blue', string] =
+        state === 'renewal-overdue'
+            ? ['amber', 'Certificate not renewed']
+            : state === 'expired'
+              ? ['red', 'Certificate expired']
+              : state === 'wrong-domain'
+                ? ['red', 'Wrong certificate']
+                : state === 'valid' || status?.step === 'site'
+                  ? ['green', 'Certificate valid']
+                  : status
+                    ? [TONE_BADGES[status.tone], status.label]
+                    : ['red', 'No certificate'];
 
     return (
         <Link
             href={`/sites/${site.name}/domains/${encodeURIComponent(domain)}/certificate`}
             title="Certificate details"
         >
-            <Badge variant={variant}>{label}</Badge>
+            <Badge variant={variant}>
+                {variant === 'blue' && <LoaderCircle className="animate-spin" />}
+                {label}
+            </Badge>
         </Link>
     );
+}
+
+/** Under a Domain that has no certificate yet: what is happening, or what it needs. */
+function Progress({ status }: { status: DomainProgress | undefined }) {
+    return status && status.step !== 'site' ? (
+        <div className="basis-full space-y-1.5" aria-live="polite">
+            <DomainProgressDetail status={status} />
+        </div>
+    ) : null;
 }
 
 function Remove({
@@ -180,16 +205,22 @@ function MakeMain({
     );
 }
 
-export default function Domains({ site, server_ip, is_busy, certificates }: Props) {
+export default function Domains({ site, server_ip, is_busy, certificates, statuses }: Props) {
     const [mainError, setMainError] = useState<string | null>(null);
 
     useEffect(() => {
         if (!is_busy) {
             return;
         }
-        const timer = window.setInterval(() => router.reload({ only: ['site', 'is_busy', 'certificates'] }), 3000);
+        const timer = window.setInterval(
+            () => router.reload({ only: ['site', 'is_busy', 'certificates', 'statuses'] }),
+            3000,
+        );
         return () => window.clearInterval(timer);
     }, [is_busy]);
+
+    const domains = useDomainProgress(site.name, statuses);
+    const progress = (domain: string) => domains.find((status) => status.domain === domain);
 
     const form = useForm<{ domain: string; role: Role }>({ domain: '', role: 'redirect' });
     const roles: { value: Role; label: string; description: string }[] = [
@@ -234,26 +265,44 @@ export default function Domains({ site, server_ip, is_busy, certificates }: Prop
 
             <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
                 <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-                    <DomainLink domain={site.domain} />
+                    <DomainLink domain={site.domain} status={progress(site.domain)} />
                     <Badge variant="green">Main</Badge>
-                    <CertificateBadge site={site} domain={site.domain} certificates={certificates} />
+                    <CertificateBadge
+                        site={site}
+                        domain={site.domain}
+                        certificates={certificates}
+                        status={progress(site.domain)}
+                    />
+                    <Progress status={progress(site.domain)} />
                 </div>
                 {site.aliases.map((domain) => (
                     <div key={`serve-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                        <DomainLink domain={domain} />
+                        <DomainLink domain={domain} status={progress(domain)} />
                         <Text>Serves this Site</Text>
-                        <CertificateBadge site={site} domain={domain} certificates={certificates} />
+                        <CertificateBadge
+                            site={site}
+                            domain={domain}
+                            certificates={certificates}
+                            status={progress(domain)}
+                        />
                         <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
                         <Remove site={site} domain={domain} what="answering for this Site" disabled={is_busy} />
+                        <Progress status={progress(domain)} />
                     </div>
                 ))}
                 {site.redirect_domains.map((domain) => (
                     <div key={`redirect-${domain}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                        <DomainLink domain={domain} />
+                        <DomainLink domain={domain} status={progress(domain)} />
                         <Text>Redirects to {site.domain}</Text>
-                        <CertificateBadge site={site} domain={domain} certificates={certificates} />
+                        <CertificateBadge
+                            site={site}
+                            domain={domain}
+                            certificates={certificates}
+                            status={progress(domain)}
+                        />
                         <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
                         <Remove site={site} domain={domain} what="redirecting to this Site" disabled={is_busy} />
+                        <Progress status={progress(domain)} />
                     </div>
                 ))}
             </div>

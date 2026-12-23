@@ -22,7 +22,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { shortSha, timeAgo } from '@/lib/time';
-import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
+import { type DomainProgress, DomainStatusList } from '@/components/domain-status';
+import { useDomainProgress } from '@/hooks/use-domain-progress';
 import { useServerUpdating } from '@/components/server-update';
 import { type Services, ServicesProblem, isDown, isWorkerDown } from '@/components/site-services';
 import { formatBytes } from '@/lib/bytes';
@@ -264,7 +265,7 @@ export default function Show({
     is_busy: boolean;
     server_ip: string | null;
     is_console: boolean;
-    domain_statuses: DomainStatus[];
+    domain_statuses: DomainProgress[];
     services: Services;
     service_rows: ServiceRow[];
     database: { name: string; size: number | null; connections: number } | null;
@@ -293,6 +294,8 @@ export default function Show({
         return () => window.clearInterval(timer);
     }, []);
 
+    const domains = useDomainProgress(site.name, domain_statuses);
+    const mainDomain = domains.find((status) => status.domain === site.domain);
     const appIsDown = services !== null && isDown(services.app);
     const workerIsDown = isWorkerDown(services, useServerUpdating());
 
@@ -301,9 +304,13 @@ export default function Show({
             title={site.name}
             description={
                 <>
-                    <TextLink href={`https://${site.domain}`} target="_blank" rel="noreferrer">
-                        {site.domain}
-                    </TextLink>
+                    {mainDomain?.step === 'dns' ? (
+                        site.domain
+                    ) : (
+                        <TextLink href={`https://${site.domain}`} target="_blank" rel="noreferrer">
+                            {site.domain}
+                        </TextLink>
+                    )}
                     {' · '}
                     <TextLink href={`https://github.com/${site.repository}`} target="_blank" rel="noreferrer">
                         {site.repository}
@@ -416,28 +423,7 @@ export default function Show({
                             </Link>
                         )}
                     </Heading>
-                    <ul className="space-y-1">
-                        {domain_statuses.map((status) => (
-                            <DomainStatusRow key={status.domain} status={status} linkClassName="relative z-10" />
-                        ))}
-                        {site.redirect_domains.map((domain) => (
-                            <li key={domain} className="flex items-center gap-2 text-sm">
-                                <span className="size-2 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-600" />
-                                <TextLink
-                                    href={`https://${domain}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="relative z-10 truncate"
-                                >
-                                    {domain}
-                                </TextLink>
-                                <Text className="ms-auto shrink-0 text-xs">Redirects</Text>
-                            </li>
-                        ))}
-                    </ul>
-                    <Text className="text-xs">
-                        Checked with a request to /up on each Domain over HTTPS, each time this page loads.
-                    </Text>
+                    <DomainStatusList domains={domains} linkClassName="relative z-10" note />
                     {!is_console && <Text className="text-sm">Add or remove Domains →</Text>}
                 </div>
 

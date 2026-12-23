@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::http::handlers::caddy_ask;
 use crate::models::{CertificateAsk, Site};
-use crate::support::{caddy, domain_dns, shared_server};
+use crate::support::domain_dns::{self, Lookup};
+use crate::support::{caddy, domain_progress, shared_server};
 
 /// How many of Caddy's questions and log lines the page shows.
 const ASKS: u64 = 20;
@@ -21,7 +22,8 @@ pub struct DomainParams {
 
 #[derive(Serialize)]
 struct Dns {
-    /// What the Domain resolves to on this server, or `None` when the lookup failed.
+    /// What the Domain resolves to now, nothing when it has no record, or `None` when DNS didn't
+    /// answer.
     addresses: Option<Vec<String>>,
     /// This server's own addresses.
     server: Vec<String>,
@@ -61,7 +63,11 @@ pub async fn show(site: Site, Params(params): Params<DomainParams>) -> laravel::
     let answer = caddy_ask::decide(&domain).await?;
 
     let server = domain_dns::server_addresses().await;
-    let addresses = domain_dns::lookup(&domain).await;
+    let addresses = match domain_dns::lookup(&domain, &server).await {
+        Lookup::Found(addresses) => Some(addresses),
+        Lookup::NotFound => Some(Vec::new()),
+        Lookup::Failed => None,
+    };
     let dns = Dns {
         points_here: addresses
             .as_deref()
@@ -70,6 +76,8 @@ pub async fn show(site: Site, Params(params): Params<DomainParams>) -> laravel::
         server: server.iter().map(ToString::to_string).collect(),
     };
 
+    // Just this Domain, so the page doesn't wait on the Site's other ones.
+    let statuses = domain_progress::of_domain(&site, &domain).await?;
     let log = caddy::domain_log(&domain, LOG_LINES).await;
     let asks = CertificateAsk::recent(&domain, ASKS).await?;
 
@@ -83,6 +91,7 @@ pub async fn show(site: Site, Params(params): Params<DomainParams>) -> laravel::
             certificate,
             dns,
             answer,
+            statuses,
             ask_url,
             ask_check,
             asks,

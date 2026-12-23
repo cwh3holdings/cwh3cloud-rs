@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use laravel::db::Json;
 use laravel::inertia::{self, Page, props};
 use laravel::model::update;
@@ -7,6 +9,7 @@ use laravel::validation::invalid;
 
 use crate::jobs::SetUpSite;
 use crate::models::Site;
+use crate::support::domain_progress::{self, DomainProgress, Stage};
 use crate::support::{caddy, shared_server};
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-domains";
@@ -19,10 +22,21 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
         return Err(laravel::abort(404));
     }
 
-    let certificates: Vec<DomainCertificate> = caddy::certificates(site.all_domains().map(str::to_owned).collect())
-        .await
-        .into_iter()
-        .map(|(domain, certificate)| DomainCertificate { domain, certificate })
+    // The checks come first: they know which Domains to leave alone while Caddy gets a certificate.
+    let statuses = domain_progress::of(&site).await?;
+    let answering = statuses
+        .iter()
+        .filter(|status| status.check.status.is_some() || status.stage == Stage::CertificateBroken)
+        .map(|status| status.check.domain.clone())
+        .collect();
+    let mut found: HashMap<String, Option<caddy::Certificate>> =
+        caddy::certificates(answering).await.into_iter().collect();
+    let certificates: Vec<DomainCertificate> = site
+        .all_domains()
+        .map(|domain| DomainCertificate {
+            domain: domain.to_owned(),
+            certificate: found.remove(domain).flatten(),
+        })
         .collect();
 
     Ok(inertia::render(
@@ -32,8 +46,15 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
             site,
             server_ip => shared_server::public_ipv4().await,
             certificates,
+            statuses,
         },
     ))
+}
+
+/// How far each of the Site's Domains has come, which the pages that show it ask for every few
+/// seconds while one is on its way.
+pub async fn progress(site: Site) -> laravel::Result<laravel::http::Json<Vec<DomainProgress>>> {
+    Ok(laravel::http::Json(domain_progress::of(&site).await?))
 }
 
 /// The certificate Caddy serves for one of the Site's Domains, if any.

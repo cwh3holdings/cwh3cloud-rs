@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
 
-use crate::support::shared_server;
+use crate::support::{dns_client, shared_server};
 
 /// Caddy waits on the answer during a visitor's TLS handshake, so the lookup can't take long.
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -35,18 +35,52 @@ pub async fn server_addresses() -> Vec<IpAddr> {
 /// Whether every address `domain` resolves to is in `server`. It needs no application, so it can
 /// run in a spawned task.
 pub async fn resolves_to(domain: &str, server: &[IpAddr]) -> bool {
-    lookup(domain)
-        .await
-        .is_some_and(|addresses| all_ours(&addresses, server))
+    all_ours(lookup(domain, server).await.addresses(), server)
 }
 
-/// The addresses `domain` resolves to on this server, or `None` when the lookup fails or takes
-/// too long.
-pub async fn lookup(domain: &str) -> Option<Vec<IpAddr>> {
-    let found = tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((domain, 443)))
-        .await
-        .ok()?
-        .ok()?;
+/// What looking a Domain up came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Found(Vec<IpAddr>),
+    /// DNS says the Domain has no address.
+    NotFound,
+    /// DNS gave no answer, so nothing is known.
+    Failed,
+}
+
+impl Lookup {
+    pub fn addresses(&self) -> &[IpAddr] {
+        match self {
+            Self::Found(addresses) => addresses,
+            _ => &[],
+        }
+    }
+}
+
+/// Looks `domain` up. This server's resolver may still remember a "not found" from before the
+/// record was added, or the address from before it was changed, so unless its answer is already
+/// this server, the zone's own DNS servers have the last word.
+pub async fn lookup(domain: &str, server: &[IpAddr]) -> Lookup {
+    let resolved = resolve(domain).await;
+    if all_ours(resolved.addresses(), server) {
+        return resolved;
+    }
+
+    match dns_client::addresses(domain).await {
+        Some(addresses) if addresses.is_empty() => Lookup::NotFound,
+        Some(addresses) => Lookup::Found(addresses),
+        None => resolved,
+    }
+}
+
+/// What this server's resolver says about `domain`.
+async fn resolve(domain: &str) -> Lookup {
+    let found = match tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((domain, 443))).await {
+        Err(_) => return Lookup::Failed,
+        Ok(Err(error)) if is_temporary(&error) => return Lookup::Failed,
+        Ok(Err(_)) => return Lookup::NotFound,
+        Ok(Ok(found)) => found,
+    };
     let mut addresses: Vec<IpAddr> = Vec::new();
     for address in found.map(|address| address.ip().to_canonical()) {
         if !addresses.contains(&address) {
@@ -54,7 +88,17 @@ pub async fn lookup(domain: &str) -> Option<Vec<IpAddr>> {
         }
     }
 
-    Some(addresses)
+    if addresses.is_empty() {
+        Lookup::NotFound
+    } else {
+        Lookup::Found(addresses)
+    }
+}
+
+/// Whether a lookup failed because DNS couldn't be asked (EAI_AGAIN), rather than because it has
+/// no such name. The standard library only says which in words.
+fn is_temporary(error: &std::io::Error) -> bool {
+    error.to_string().contains("Temporary failure")
 }
 
 /// Whether `addresses` isn't empty and each one is in `server`.

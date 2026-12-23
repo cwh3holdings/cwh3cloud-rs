@@ -2,7 +2,7 @@
 //! Laravel's health route `/up` on each Domain, all at once. Unlike the check on a Site's local
 //! port, this also catches DNS that points elsewhere and a missing or broken certificate.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use laravel::http::client::{self, reqwest};
@@ -10,7 +10,8 @@ use laravel::stream::{self, StreamExt};
 use serde::Serialize;
 use tokio::net::TcpStream;
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a Domain gets to answer.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many Domains are asked at the same time.
 const AT_ONCE: usize = 16;
@@ -57,17 +58,31 @@ where
         }
     }
 
-    stream::iter(unique).map(check_one).buffered(AT_ONCE).collect().await
+    stream::iter(unique)
+        .map(|domain| check_one(domain, Vec::new(), TIMEOUT))
+        .buffered(AT_ONCE)
+        .collect()
+        .await
 }
 
-async fn check_one(domain: String) -> DomainStatus {
+/// Checks one Domain at `addresses`, or at the ones this server's resolver gives when there are
+/// none. The resolver can still say "not found" for a while after a record was added.
+pub async fn check_one(domain: String, addresses: Vec<IpAddr>, timeout: Duration) -> DomainStatus {
+    let addresses: Vec<SocketAddr> = addresses.into_iter().map(|address| (address, 443).into()).collect();
+    let name = domain.clone();
+    let at = addresses.clone();
     let started = Instant::now();
     let response = client::get(format!("https://{domain}/up"))
-        .timeout(TIMEOUT)
-        .configure_transport(|transport| {
-            transport
+        .timeout(timeout)
+        .configure_transport(move |transport| {
+            let transport = transport
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(TIMEOUT)
+                .connect_timeout(timeout);
+            if at.is_empty() {
+                transport
+            } else {
+                transport.resolve_to_addrs(&name, &at)
+            }
         })
         .await;
 
@@ -83,7 +98,7 @@ async fn check_one(domain: String) -> DomainStatus {
             let problem = if error.is_timeout() {
                 Problem::Timeout
             } else {
-                find_problem(&domain).await
+                find_problem(&domain, addresses).await
             };
             DomainStatus {
                 domain,
@@ -98,11 +113,15 @@ async fn check_one(domain: String) -> DomainStatus {
 
 /// Retraces a failed request one step at a time: DNS, then a plain connection on port 443. When
 /// both work, what failed was the HTTPS request itself.
-async fn find_problem(domain: &str) -> Problem {
-    let addresses: Vec<SocketAddr> = match tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((domain, 443))).await {
-        Err(_) => return Problem::Timeout,
-        Ok(Err(_)) => return Problem::NoDns,
-        Ok(Ok(addresses)) => addresses.collect(),
+async fn find_problem(domain: &str, addresses: Vec<SocketAddr>) -> Problem {
+    let addresses = if addresses.is_empty() {
+        match tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((domain, 443))).await {
+            Err(_) => return Problem::Timeout,
+            Ok(Err(_)) => return Problem::NoDns,
+            Ok(Ok(addresses)) => addresses.collect(),
+        }
+    } else {
+        addresses
     };
     if addresses.is_empty() {
         return Problem::NoDns;
@@ -121,12 +140,12 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_cant_exist_has_no_dns() {
         // .invalid is reserved and never resolves.
-        assert_eq!(find_problem("nothing.invalid").await, Problem::NoDns);
+        assert_eq!(find_problem("nothing.invalid", Vec::new()).await, Problem::NoDns);
     }
 
     #[tokio::test]
     async fn a_closed_port_has_no_connection() {
         // Nothing listens on 443 in a test run, and localhost always resolves.
-        assert_eq!(find_problem("localhost").await, Problem::NoConnection);
+        assert_eq!(find_problem("localhost", Vec::new()).await, Problem::NoConnection);
     }
 }

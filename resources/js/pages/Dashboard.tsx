@@ -11,7 +11,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { duration, shortSha, timeAgo, timeFromNow } from '@/lib/time';
-import { type DomainStatus, DomainStatusRow } from '@/components/domain-status';
+import { type DomainProgress, DomainStatusList } from '@/components/domain-status';
+import { useDomainProgress } from '@/hooks/use-domain-progress';
 import { useServerUpdating } from '@/components/server-update';
 import { type Services, servicesBadge } from '@/components/site-services';
 
@@ -19,7 +20,7 @@ type Site = {
     name: string;
     repository: string;
     branch: string;
-    domains: DomainStatus[];
+    domains: DomainProgress[];
     setup_status: 'queued' | 'running' | 'succeeded' | 'failed' | null;
     live_commit: string | null;
     deployed_at: string | null;
@@ -439,6 +440,7 @@ function ServerLogin({ command, siteNames }: { command: string | null; siteNames
 /** One badge that sums up the Site: still being set up, its app not running, down, partly down or up. */
 function summary(
     site: Site,
+    domains: DomainProgress[],
     serverUpdating: boolean,
 ): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
     if (site.setup_status === 'failed') {
@@ -451,23 +453,31 @@ function summary(
     if (servicesProblem && servicesProblem[0] === 'red') {
         return servicesProblem;
     }
-    if (site.domains.length === 0) {
+    if (domains.length === 0) {
         return ['zinc', 'No Domains known'];
     }
-    if (!site.domains.some((domain) => domain.up)) {
-        return ['red', 'Down'];
+    const has = (tone: DomainProgress['tone']) => domains.some((domain) => domain.tone === tone);
+    if (!has('ok')) {
+        if (has('error')) {
+            return ['red', 'Down'];
+        }
+        return has('progress') ? ['blue', 'Coming up'] : ['amber', 'Waiting for you'];
     }
     if (servicesProblem) {
         return servicesProblem;
     }
-    if (site.domains.some((domain) => !domain.up)) {
+    if (has('error')) {
         return ['amber', 'Partly down'];
+    }
+    if (has('attention')) {
+        return ['amber', 'A Domain needs you'];
     }
     return ['green', 'Up'];
 }
 
 function SiteCard({ site }: { site: Site }) {
-    const [variant, label] = summary(site, useServerUpdating());
+    const domains = useDomainProgress(site.name, site.domains);
+    const [variant, label] = summary(site, domains, useServerUpdating());
     const sha = shortSha(site.live_commit);
 
     return (
@@ -487,11 +497,7 @@ function SiteCard({ site }: { site: Site }) {
                 <Badge variant={variant}>{label}</Badge>
             </div>
 
-            <ul className="space-y-1">
-                {site.domains.map((status) => (
-                    <DomainStatusRow key={status.domain} status={status} linkClassName="relative z-10" />
-                ))}
-            </ul>
+            <DomainStatusList domains={domains} linkClassName="relative z-10" />
 
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
                 <dt className="text-zinc-500 dark:text-zinc-400">Live</dt>

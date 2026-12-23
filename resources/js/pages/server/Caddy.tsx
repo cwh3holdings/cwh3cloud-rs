@@ -42,6 +42,8 @@ type DomainRow = {
     redirect_to: string | null;
     certificate: Certificate | null;
     last_attempt: CertificateAttempt | null;
+    /** When Caddy started on the certificate it is getting right now. */
+    getting_since: string | null;
     waiting_for_dns: boolean;
     last_ask: { answer: 'allowed' | 'unknown_domain' | 'dns_elsewhere'; last_asked_at: string } | null;
 };
@@ -53,7 +55,7 @@ type Props = {
     domains: DomainRow[];
 };
 
-type BadgeVariant = 'green' | 'amber' | 'red' | 'zinc';
+type BadgeVariant = 'green' | 'amber' | 'red' | 'blue' | 'zinc';
 
 const REFRESH_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -81,6 +83,9 @@ function certificateBadge(row: DomainRow, running: boolean): [BadgeVariant, stri
     if (certificate === null) {
         if (row.waiting_for_dns) {
             return ['amber', 'Waiting for DNS'];
+        }
+        if (row.getting_since) {
+            return ['blue', 'Getting it'];
         }
         if (!running) {
             return ['zinc', 'Unknown'];
@@ -258,7 +263,10 @@ export default function Caddy({ service, version, acme_email, domains }: Props) 
                                             : ', since no Site has this Domain.'}
                                     </Text>
                                 )}
-                                {row.last_attempt?.error && (
+                                {row.getting_since && (
+                                    <Text>Caddy asked for its certificate {timeAgo(row.getting_since)}.</Text>
+                                )}
+                                {!row.getting_since && row.last_attempt?.error && (
                                     <Text className="text-red-500 dark:text-red-400">
                                         Last try {timeAgo(row.last_attempt.at)}: {row.last_attempt.error}
                                     </Text>
