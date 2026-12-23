@@ -2,6 +2,9 @@
 
 The target design, settled on 2026-12-11. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the lock-in decisions have ADRs in [docs/adr](adr/). Nothing here is built yet: each section says so when it is.
 
+## Who it is for
+The owner's own apps, or apps from people they trust. Sites share one server and one AWS account, and nothing here is hardened against a Site that is hostile or abused, so it must not be used to host apps for the general public. The separation between Sites limits accidents, not attacks. ([README](../README.md#only-host-apps-you-trust))
+
 ## Hosting
 - One **Shared Server**: Lightsail $7/mo plan (1 GB RAM, 40 GB SSD), Ubuntu 24.04 LTS, upgradable later. ([ADR-0001](adr/0001-all-sites-share-one-lightsail-server.md))
 - Caddy routes every Domain by hostname with automatic HTTPS, and proxies to each Site on its own local port (from 8101). Laravel Rust only listens on TCP. No load balancers.
