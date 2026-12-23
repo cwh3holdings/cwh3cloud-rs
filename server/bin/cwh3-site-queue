@@ -20,6 +20,8 @@
 #                                   connection=<QUEUE_CONNECTION in the .env, if set>
 #                                   waiting=<jobs due now, incl. running ones>|missing
 #                                   failed=<failed jobs>|missing
+#                                   oldest=<seconds the longest-waiting due job has waited; empty: none>
+#                                   failed_last_hour=<jobs that failed in the last hour>|missing
 #                                 (missing: the Site has no such table yet)
 #
 # The Console runs this through sudo (docs/adr/0006). The counts are read as
@@ -78,6 +80,12 @@ status)
 	[[ "$SITE_KIND" != php ]] || now="extract(epoch FROM now())"
 	echo "waiting=$(count_rows jobs "queue = '$(site_queue_name "$NAME")' AND available_at <= $now")"
 	echo "failed=$(count_rows failed_jobs "true")"
+	# For the Console's alerts. Jobs a worker has taken aren't waiting any more.
+	age="extract(epoch FROM now() - min(available_at))"
+	[[ "$SITE_KIND" != php ]] || age="extract(epoch FROM now()) - min(available_at)"
+	oldest=$(site_queue_sql "$NAME" "SELECT floor($age)::bigint FROM public.jobs WHERE queue = '$(site_queue_name "$NAME")' AND reserved_at IS NULL AND available_at <= $now" || true)
+	echo "oldest=$oldest"
+	echo "failed_last_hour=$(count_rows failed_jobs "failed_at > now() - interval '1 hour'")"
 	;;
 *)
 	die "Usage: $0 NAME on|off|status" 64

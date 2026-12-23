@@ -40,6 +40,11 @@ pub struct DkimRecord {
 pub struct Account {
     pub production: bool,
     pub max_per_day: u64,
+    pub sent_last_day: u64,
+    /// Whether SES lets the account send at all.
+    pub sending_enabled: bool,
+    /// SES's view of the account's reputation: `HEALTHY`, `PROBATION` or `SHUTDOWN`.
+    pub enforcement: String,
 }
 
 /// The address the Site's email comes from unless its code says otherwise.
@@ -170,6 +175,30 @@ impl SiteEmail {
         Some(parse_account(&body))
     }
 
+    /// Asks SES to add an email address and send it a link that verifies it, which the sandbox
+    /// needs before it can be written to. An address SES already has is left as it is.
+    pub async fn verify_address(&self, address: &str) -> Result<(), Refusal> {
+        let body = serde_json::json!({ "EmailIdentity": address }).to_string();
+        match self.send("POST", "/v2/email/identities", &body).await {
+            Err(refusal) if refusal.code.as_deref() != Some("AlreadyExistsException") => Err(refusal),
+            _ => Ok(()),
+        }
+    }
+
+    /// Sends one plain-text email.
+    pub async fn send_text(&self, from: &str, to: &str, subject: &str, text: &str) -> Result<(), Refusal> {
+        let body = serde_json::json!({
+            "FromEmailAddress": from,
+            "Destination": { "ToAddresses": [to] },
+            "Content": { "Simple": {
+                "Subject": { "Data": subject, "Charset": "UTF-8" },
+                "Body": { "Text": { "Data": text, "Charset": "UTF-8" } },
+            } },
+        })
+        .to_string();
+        self.send("POST", "/v2/email/outbound-emails", &body).await.map(|_| ())
+    }
+
     async fn send(&self, method: &str, path: &str, body: &str) -> Result<String, Refusal> {
         let mut request = Request::new("ses", "Amazon SES", SES_HOST, method, path);
         if !body.is_empty() {
@@ -203,6 +232,9 @@ fn parse_account(body: &str) -> Account {
     Account {
         production: json["ProductionAccessEnabled"].as_bool().unwrap_or(false),
         max_per_day: json["SendQuota"]["Max24HourSend"].as_f64().unwrap_or(0.0) as u64,
+        sent_last_day: json["SendQuota"]["SentLast24Hours"].as_f64().unwrap_or(0.0) as u64,
+        sending_enabled: json["SendingEnabled"].as_bool().unwrap_or(true),
+        enforcement: json["EnforcementStatus"].as_str().unwrap_or("HEALTHY").to_owned(),
     }
 }
 
@@ -247,12 +279,17 @@ mod tests {
 
     #[test]
     fn the_account_says_whether_it_left_the_sandbox() {
-        let account = parse_account(r#"{"ProductionAccessEnabled":true,"SendQuota":{"Max24HourSend":50000.0}}"#);
+        let account = parse_account(
+            r#"{"ProductionAccessEnabled":true,"SendingEnabled":false,"EnforcementStatus":"SHUTDOWN","SendQuota":{"Max24HourSend":50000.0,"SentLast24Hours":12.0}}"#,
+        );
         assert_eq!(
             account,
             Account {
                 production: true,
-                max_per_day: 50000
+                max_per_day: 50000,
+                sent_last_day: 12,
+                sending_enabled: false,
+                enforcement: "SHUTDOWN".to_owned(),
             }
         );
     }

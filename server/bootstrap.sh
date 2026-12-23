@@ -521,12 +521,13 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 EOF
-# The scheduler runs the Console's every-minute tasks, such as auto-deploying new Builds.
+# The scheduler runs the Console's every-minute tasks: the checks behind its alerts. It only wants
+# Postgres, not requires it, so that it can still say that Postgres is down.
 cat >/etc/systemd/system/cwh3-console-schedule.service <<EOF
 [Unit]
 Description=CWH3 Cloud Console scheduled tasks
 After=network.target postgresql.service
-Requires=postgresql.service
+Wants=postgresql.service
 
 [Service]
 Type=oneshot
@@ -836,7 +837,8 @@ guide_aws_key() {
 	cat <<STEPS
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
 Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and CDN (CloudFront
-in front of its bucket) when you ask on the Site's pages. It can only add A records, the DKIM
+in front of its bucket) when you ask on the Site's pages. It can also email you alerts about the
+server, from alerts@ its own domain only. It can only add A records, the DKIM
 and certificate records SES and ACM ask for and the CDN's alias records, never change or remove
 a CloudFront distribution, and only makes
 buckets, IAM users and CloudFront distributions for Sites, which it labels as its own and
@@ -865,13 +867,16 @@ JSON
 cat > cdn.json <<'JSON'
 $(cat "$release/server/iam/console-cdn.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
+cat > alerts.json <<'JSON'
+$(cat "$release/server/iam/console-alerts.json" 2>/dev/null || echo "(policy file missing from this Build)")
+JSON
 cat > site-boundary.json <<'JSON'
 $(cat "$release/server/iam/site-boundary.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
-sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" route53.json storage.json email.json cdn.json site-boundary.json
+sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" route53.json storage.json email.json cdn.json alerts.json site-boundary.json
 aws iam get-policy --policy-arn "arn:aws:iam::\$ACCOUNT:policy/cwh3-site-boundary" >/dev/null 2>&1 \\
   || aws iam create-policy --policy-name cwh3-site-boundary --policy-document file://site-boundary.json
-for name in route53 storage email cdn; do
+for name in route53 storage email cdn alerts; do
   ARN="arn:aws:iam::\$ACCOUNT:policy/\$USER-\$name"
   if aws iam get-policy --policy-arn "\$ARN" >/dev/null 2>&1; then
     for old in \$(aws iam list-policy-versions --policy-arn "\$ARN" --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do

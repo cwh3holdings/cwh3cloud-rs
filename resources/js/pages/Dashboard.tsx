@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { ArrowUpCircle, CheckCircle2, FolderGit2, Loader2, RotateCw, XCircle } from 'lucide-react';
+import { ArrowUpCircle, BellRing, CheckCircle2, FolderGit2, Loader2, RotateCw, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Callout } from '@/components/callout';
@@ -518,8 +518,35 @@ function SiteCard({ site }: { site: Site }) {
     );
 }
 
+/** A problem the alert checks found and that isn't over yet. */
+type OpenAlert = { title: string; detail: string; path: string; since: number };
+
+function OpenAlerts({ alerts }: { alerts: OpenAlert[] }) {
+    if (alerts.length === 0) {
+        return null;
+    }
+
+    return (
+        <Callout
+            variant="destructive"
+            icon={<BellRing />}
+            heading={alerts.length === 1 ? '1 open alert' : `${alerts.length} open alerts`}
+        >
+            <ul className="space-y-2">
+                {alerts.map((alert) => (
+                    <li key={alert.title}>
+                        <TextLink href={alert.path}>{alert.title}</TextLink>
+                        {` · started ${timeAgo(new Date(alert.since * 1000).toISOString())}. ${alert.detail}`}
+                    </li>
+                ))}
+            </ul>
+        </Callout>
+    );
+}
+
 export default function Dashboard({
     sites,
+    alerts,
     server,
     server_updates,
     server_packages,
@@ -529,6 +556,7 @@ export default function Dashboard({
     console_progress,
 }: {
     sites: Site[];
+    alerts: OpenAlert[];
     server: Server;
     server_updates: ServerUpdates;
     /** The optional Server Packages that are installed, or null where they can't be listed. */
@@ -544,7 +572,7 @@ export default function Dashboard({
         const timer = window.setInterval(
             () =>
                 router.reload({
-                    only: ['sites', 'server', 'server_updates', 'server_packages'],
+                    only: ['sites', 'alerts', 'server', 'server_updates', 'server_packages'],
                 }),
             REFRESH_MS,
         );
@@ -559,6 +587,8 @@ export default function Dashboard({
             description="How CWH3 Cloud's Sites and the Shared Server are doing. Refreshes every minute."
         >
             <div className="flex flex-col gap-10">
+                <OpenAlerts alerts={alerts} />
+
                 <ConsoleUpdateCard update={console_update} progress={console_progress} />
 
                 {!github_is_configured && (
@@ -595,6 +625,12 @@ export default function Dashboard({
                     <SectionHeader title="Shared Server">
                         <div className="flex flex-wrap items-center gap-3">
                             {server.uptime_seconds !== null && <Text>Up for {duration(server.uptime_seconds)}</Text>}
+                            <Link
+                                href="/settings/alerts"
+                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
+                            >
+                                Alerts
+                            </Link>
                             <Link
                                 href="/server/github"
                                 className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"

@@ -33,6 +33,15 @@ pub async fn database(name: &str) -> Option<Database> {
         .find(|database| database.name == name)
 }
 
+/// Whether the database answers a query within a few seconds.
+pub async fn answers() -> bool {
+    let query = async { db::query!("SELECT 1").scalar::<i32>().await };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), query).await,
+        Ok(Ok(_))
+    )
+}
+
 /// Postgres' version, uptime, connections and databases, or `None` when the
 /// Console can't reach it.
 pub async fn status() -> Option<PostgresStatus> {
