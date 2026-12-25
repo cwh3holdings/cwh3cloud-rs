@@ -98,28 +98,6 @@ async fn builds(repository: &str, branch: &str) -> Option<Vec<String>> {
         .ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::newer_than;
-
-    fn tags(tags: &[&str]) -> Vec<String> {
-        tags.iter().map(|tag| (*tag).to_owned()).collect()
-    }
-
-    #[test]
-    fn only_a_build_published_after_the_live_one_is_offered() {
-        let builds = tags(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb", "build-cccccccccccc"]);
-
-        assert_eq!(
-            newer_than(&builds, "build-aaaaaaaaaaaa").as_deref(),
-            Some("build-cccccccccccc")
-        );
-        assert_eq!(newer_than(&builds, "build-cccccccccccc"), None);
-        assert_eq!(newer_than(&builds, "build-dddddddddddd"), None);
-        assert_eq!(newer_than(&[], "build-aaaaaaaaaaaa"), None);
-    }
-}
-
 /// How long the Dashboard keeps showing how a finished update went.
 pub const SHOW_FINISHED_MINUTES: i64 = 10;
 
@@ -161,4 +139,26 @@ pub async fn progress() -> laravel::Result<Option<UpdateProgress>> {
         started_at: deployment.started_at,
         finished_at: deployment.finished_at,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newer_than;
+
+    fn tags(tags: &[&str]) -> Vec<String> {
+        tags.iter().map(|tag| (*tag).to_owned()).collect()
+    }
+
+    #[test]
+    fn only_a_build_published_after_the_live_one_is_offered() {
+        let builds = tags(&["build-aaaaaaaaaaaa", "build-bbbbbbbbbbbb", "build-cccccccccccc"]);
+
+        assert_eq!(
+            newer_than(&builds, "build-aaaaaaaaaaaa").as_deref(),
+            Some("build-cccccccccccc")
+        );
+        assert_eq!(newer_than(&builds, "build-cccccccccccc"), None);
+        assert_eq!(newer_than(&builds, "build-dddddddddddd"), None);
+        assert_eq!(newer_than(&[], "build-aaaaaaaaaaaa"), None);
+    }
 }
