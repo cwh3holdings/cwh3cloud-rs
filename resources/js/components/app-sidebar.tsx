@@ -39,6 +39,7 @@ function initials(name: string): string {
 export function AppSidebar() {
     const { url, props } = usePage<SharedProps>();
     const user = props.auth.user;
+    const [, section, currentSite] = url.split(/[/?#]/);
 
     return (
         <Sidebar>
@@ -86,7 +87,10 @@ export function AppSidebar() {
                         <SidebarMenu>
                             {props.sidebar_sites.map((site) => (
                                 <SidebarMenuItem key={site.name}>
-                                    <SidebarMenuButton asChild isActive={url.startsWith(`/sites/${site.name}`)}>
+                                    <SidebarMenuButton
+                                        asChild
+                                        isActive={section === 'sites' && currentSite === site.name}
+                                    >
                                         <Link href={`/sites/${site.name}`}>
                                             <SiteIcon domain={site.domain} />
                                             <span>{site.name}</span>

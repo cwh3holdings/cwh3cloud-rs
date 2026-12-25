@@ -188,45 +188,6 @@ impl ServerSite {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ServerSite, SiteKind};
-
-    #[test]
-    fn reads_what_the_server_has_for_a_site() {
-        let site = ServerSite::parse(
-            "port=8104\ndomain=demo.example.com\nserve=www.demo.example.com\nredirect=old.example.com\nrelease=20261217T010000Z-abc\n",
-        )
-        .unwrap();
-
-        assert_eq!(site.port, 8104);
-        assert_eq!(site.domain, "demo.example.com");
-        assert_eq!(site.serve, ["www.demo.example.com"]);
-        assert_eq!(site.redirect, ["old.example.com"]);
-        assert_eq!(site.release.as_deref(), Some("20261217T010000Z-abc"));
-        assert_eq!(site.kind, SiteKind::Rust);
-    }
-
-    #[test]
-    fn reads_what_a_site_on_the_server_runs() {
-        let site = ServerSite::parse("port=8104\nkind=php\ndomain=demo.example.com\n").unwrap();
-
-        assert_eq!(site.kind, SiteKind::Php);
-    }
-
-    #[test]
-    fn needs_a_port_and_a_main_domain() {
-        assert_eq!(ServerSite::parse("domain=demo.example.com\n"), None);
-        assert_eq!(ServerSite::parse("port=8104\n"), None);
-        assert!(
-            ServerSite::parse("port=8104\ndomain=demo.example.com\n")
-                .unwrap()
-                .release
-                .is_none()
-        );
-    }
-}
-
 const GITHUB_UNREACHABLE: &str = "GitHub couldn't be reached. Try again in a minute.";
 
 /// Stops the form unless the Console's GitHub App can read the repository, since Deployments read
@@ -435,4 +396,43 @@ pub async fn retry_setup(mut site: Site, session: Session) -> laravel::Result<Re
     SetUpSite::queue(&mut site).await?;
 
     Ok(redirect!(show, &site))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ServerSite, SiteKind};
+
+    #[test]
+    fn reads_what_the_server_has_for_a_site() {
+        let site = ServerSite::parse(
+            "port=8104\ndomain=demo.example.com\nserve=www.demo.example.com\nredirect=old.example.com\nrelease=20261217T010000Z-abc\n",
+        )
+        .unwrap();
+
+        assert_eq!(site.port, 8104);
+        assert_eq!(site.domain, "demo.example.com");
+        assert_eq!(site.serve, ["www.demo.example.com"]);
+        assert_eq!(site.redirect, ["old.example.com"]);
+        assert_eq!(site.release.as_deref(), Some("20261217T010000Z-abc"));
+        assert_eq!(site.kind, SiteKind::Rust);
+    }
+
+    #[test]
+    fn reads_what_a_site_on_the_server_runs() {
+        let site = ServerSite::parse("port=8104\nkind=php\ndomain=demo.example.com\n").unwrap();
+
+        assert_eq!(site.kind, SiteKind::Php);
+    }
+
+    #[test]
+    fn needs_a_port_and_a_main_domain() {
+        assert_eq!(ServerSite::parse("domain=demo.example.com\n"), None);
+        assert_eq!(ServerSite::parse("port=8104\n"), None);
+        assert!(
+            ServerSite::parse("port=8104\ndomain=demo.example.com\n")
+                .unwrap()
+                .release
+                .is_none()
+        );
+    }
 }
