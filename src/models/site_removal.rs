@@ -24,21 +24,30 @@ pub enum ItemStatus {
     Removing,
     Removed,
     Failed,
+    /// It couldn't be removed, and a person chose to go on without that.
+    Kept,
 }
 
-/// One thing the Shared Server removes, named as `cwh3-site-remove` names it.
+/// One thing that removing a Site removes: in AWS, or on the Shared Server, where it is named as
+/// `cwh3-site-remove` names it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemovalItem {
     pub key: String,
     pub label: String,
     pub status: ItemStatus,
-    /// What the server said about it.
+    /// What the server or AWS said about it.
     pub detail: Option<String>,
+    /// Since when AWS has needed time to finish it.
+    #[serde(default)]
+    pub waiting_since: Option<Timestamp>,
 }
 
 /// Something a removed Site leaves behind outside the Shared Server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Leftover {
+    /// Which one it is, such as `dns` or `bucket`. Empty in reports from before this was kept.
+    #[serde(default)]
+    pub key: String,
     pub label: String,
     pub names: Vec<String>,
     /// Where to look at it, or remove it by hand.
@@ -71,6 +80,12 @@ pub struct SiteRemoval {
     pub updated_at: Timestamp,
 }
 
+impl RemovalItem {
+    pub fn is_in_aws(&self) -> bool {
+        SiteRemoval::AWS_ITEMS.iter().any(|(key, _)| *key == self.key)
+    }
+}
+
 impl SiteRemoval {
     /// What removing a Site removes, in order. The Console's own record of it comes last.
     pub const ITEMS: [(&str, &str); 7] = [
@@ -81,6 +96,14 @@ impl SiteRemoval {
         ("files", "Files and Linux user"),
         ("record", "The server's record of the Site"),
         ("console", "Deployments, commands and agent tokens in the Console"),
+    ];
+
+    /// What a Site has in AWS that can be removed along with it, in order. DNS goes first, so no
+    /// address is left pointing at something that is gone.
+    pub const AWS_ITEMS: [(&str, &str); 3] = [
+        ("dns", "DNS records"),
+        ("cdn", "CDN, with its DNS records and certificate"),
+        ("user", "AWS user and its key"),
     ];
 
     /// The removal of the Site that has this name now, if it was taken offline and isn't gone.
@@ -94,13 +117,21 @@ impl SiteRemoval {
     }
 
     pub fn new_items() -> Vec<RemovalItem> {
-        Self::ITEMS
+        Self::items_with(&[])
+    }
+
+    /// The chosen AWS items, then everything on the Shared Server.
+    pub fn items_with(chosen: &[&str]) -> Vec<RemovalItem> {
+        Self::AWS_ITEMS
             .iter()
+            .filter(|(key, _)| chosen.contains(key))
+            .chain(Self::ITEMS.iter())
             .map(|(key, label)| RemovalItem {
                 key: (*key).to_owned(),
                 label: (*label).to_owned(),
                 status: ItemStatus::Waiting,
                 detail: None,
+                waiting_since: None,
             })
             .collect()
     }

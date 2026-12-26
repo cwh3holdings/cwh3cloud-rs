@@ -118,6 +118,7 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/remove", site_removals::destroy);
             route.get("/removals/{site_removal}", site_removals::progress);
             route.post("/removals/{site_removal}/retry", site_removals::retry);
+            route.post("/removals/{site_removal}/keep/{item}", site_removals::keep);
 
             // Would start the Site, or need it running.
             route.middleware(require_online_site).group(|route| {

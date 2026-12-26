@@ -1,4 +1,4 @@
-mod remove_site;
+pub mod remove_site;
 mod run_deployment;
 mod run_site_command;
 mod set_up_site;

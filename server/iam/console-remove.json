@@ -1,0 +1,73 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "RemoveSiteUsersThisConsoleMade",
+            "Effect": "Allow",
+            "Action": ["iam:DeleteUserPolicy", "iam:DeleteUser"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*",
+            "Condition": { "StringEquals": { "aws:ResourceTag/cwh3-console": "CONSOLE_DOMAIN" } }
+        },
+        {
+            "Sid": "SeeThatASiteUserIsGone",
+            "Effect": "Allow",
+            "Action": "iam:ListUserTags",
+            "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-site-*"
+        },
+        {
+            "Sid": "RemoveDistributionsThisConsoleMade",
+            "Effect": "Allow",
+            "Action": ["cloudfront:UpdateDistribution", "cloudfront:DeleteDistribution"],
+            "Resource": "arn:aws:cloudfront::ACCOUNT_ID:distribution/*",
+            "Condition": { "StringEquals": { "aws:ResourceTag/cwh3-console": "CONSOLE_DOMAIN" } }
+        },
+        {
+            "Sid": "RemoveUnusedOriginAccessControls",
+            "Effect": "Allow",
+            "Action": ["cloudfront:GetOriginAccessControl", "cloudfront:DeleteOriginAccessControl"],
+            "Resource": "arn:aws:cloudfront::ACCOUNT_ID:origin-access-control/*"
+        },
+        {
+            "Sid": "RemoveUnusedCertificates",
+            "Effect": "Allow",
+            "Action": "acm:DeleteCertificate",
+            "Resource": "arn:aws:acm:us-east-1:ACCOUNT_ID:certificate/*"
+        },
+        {
+            "Sid": "OnlyDeleteAddressAndCnameRecords",
+            "Effect": "Allow",
+            "Action": "route53:ChangeResourceRecordSets",
+            "Resource": "arn:aws:route53:::hostedzone/*",
+            "Condition": {
+                "ForAllValues:StringEquals": {
+                    "route53:ChangeResourceRecordSetsActions": ["DELETE"],
+                    "route53:ChangeResourceRecordSetsRecordTypes": ["A", "AAAA", "CNAME"]
+                }
+            }
+        },
+        {
+            "Sid": "RemoveEmptySiteBuckets",
+            "Effect": "Allow",
+            "Action": "s3:DeleteBucket",
+            "Resource": "arn:aws:s3:::cwh3cloud-*-ACCOUNT_ID"
+        },
+        {
+            "Sid": "NeverTouchBackups",
+            "Effect": "Deny",
+            "Action": "s3:*",
+            "Resource": ["arn:aws:s3:::cwh3cloud-backups-*", "arn:aws:s3:::cwh3cloud-backups-*/*"]
+        },
+        {
+            "Sid": "RemoveSendingDomains",
+            "Effect": "Allow",
+            "Action": "ses:DeleteEmailIdentity",
+            "Resource": "arn:aws:ses:us-east-1:ACCOUNT_ID:identity/*"
+        },
+        {
+            "Sid": "SeeWhetherThisPolicyIsUpToDate",
+            "Effect": "Allow",
+            "Action": ["iam:GetPolicy", "iam:GetPolicyVersion"],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:policy/CONSOLE_USER-remove"
+        }
+    ]
+}

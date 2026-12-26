@@ -1,10 +1,16 @@
 use laravel::hash::Password;
 use laravel::inertia::{self, Page, props};
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
+use laravel::db::Json;
+use serde::Deserialize;
+
 use crate::jobs::RemoveSite;
-use crate::models::{RemovalAction, SetupStatus, Site, SiteCommand, SiteCommandStatus, SiteRemoval};
+use crate::jobs::remove_site;
+use crate::models::{ItemStatus, RemovalAction, SetupStatus, Site, SiteCommand, SiteCommandStatus, SiteRemoval};
+use crate::support::site_aws::RemoveAccess;
 use crate::support::site_removal;
 
 /// The Remove Site page: what the Site has, then taking it offline, its final backup, and removing
@@ -14,6 +20,7 @@ pub async fn show(site: Site) -> laravel::Result<Response> {
         return Err(laravel::abort(404));
     }
     let removal = SiteRemoval::current(&site.name).await?;
+    let is_busy = removal.as_ref().is_some_and(SiteRemoval::is_busy);
     if let Some(removal) = &removal
         && removal.removing_at.is_some()
     {
@@ -23,8 +30,11 @@ pub async fn show(site: Site) -> laravel::Result<Response> {
     Ok(inertia::render(
         "sites/Remove",
         props! {
+            // Not while a step runs, when the page asks for its progress every other second.
+            aws => if is_busy { None } else { site_removal::aws_access().await },
+            aws_items => SiteRemoval::AWS_ITEMS.map(|(key, _)| key),
             is_backed_up => site.is_offline() && removal.as_ref().is_some_and(SiteRemoval::is_backed_up),
-            is_busy => removal.as_ref().is_some_and(SiteRemoval::is_busy),
+            is_busy,
             items => SiteRemoval::ITEMS.map(|(_, label)| label),
             leftovers => site_removal::leftovers(&site),
             removal,
@@ -66,9 +76,16 @@ pub struct ConfirmRemoval {
     name: String,
     #[validate(required, current_password)]
     password: Password,
+    /// What to remove in AWS as well (`SiteRemoval::AWS_ITEMS`).
+    #[serde(default)]
+    dns: bool,
+    #[serde(default)]
+    cdn: bool,
+    #[serde(default)]
+    user: bool,
 }
 
-/// Removes the Site from the Shared Server for good.
+/// Removes the Site from the Shared Server for good, and what was chosen in AWS.
 pub async fn destroy(mut site: Site, Valid(form): Valid<ConfirmRemoval>) -> laravel::Result<Redirect> {
     if site.is_console() {
         return Err(laravel::abort(404));
@@ -84,7 +101,16 @@ pub async fn destroy(mut site: Site, Valid(form): Valid<ConfirmRemoval>) -> lara
     if !is_ready {
         invalid!(name => "Take the Site offline and take its final backup first.");
     }
-    let removal = RemoveSite::queue(&mut site, RemovalAction::Remove).await?;
+    let leftovers = site_removal::leftovers(&site);
+    let chosen: Vec<&str> = [("dns", form.dns), ("cdn", form.cdn), ("user", form.user)]
+        .into_iter()
+        .filter(|(key, is_chosen)| *is_chosen && leftovers.iter().any(|leftover| leftover.key == *key))
+        .map(|(key, _)| key)
+        .collect();
+    if !chosen.is_empty() && site_removal::aws_access().await != Some(RemoveAccess::Ready) {
+        invalid!(name => "The Console may not remove things in AWS yet. Untick them, or give it the permission first.");
+    }
+    let removal = RemoveSite::queue_removal(&mut site, &chosen).await?;
 
     Ok(redirect!(progress, &removal))
 }
@@ -107,6 +133,33 @@ pub async fn progress(removal: SiteRemoval) -> laravel::Result<Page> {
 
 pub async fn retry(mut removal: SiteRemoval) -> laravel::Result<Redirect> {
     if removal.removing_at.is_some() && removal.status == SetupStatus::Failed {
+        RemoveSite::retry(&mut removal).await?;
+    }
+
+    Ok(redirect!(progress, &removal))
+}
+
+#[derive(Deserialize)]
+pub struct KeepItem {
+    item: String,
+}
+
+/// Goes on without removing something in AWS that failed. It is listed among what is left.
+pub async fn keep(mut removal: SiteRemoval, Params(params): Params<KeepItem>) -> laravel::Result<Redirect> {
+    let position = removal
+        .items
+        .0
+        .iter()
+        .position(|item| item.key == params.item && item.is_in_aws() && item.status == ItemStatus::Failed);
+    if let Some(index) = position
+        && removal.removing_at.is_some()
+        && removal.status == SetupStatus::Failed
+        && let Some(site) = Site::first_where(Site::name.eq(removal.site_name.as_str())).await?
+    {
+        remove_site::leave(&mut removal, &site, &params.item, None).await?;
+        let mut items = removal.items.0.clone();
+        items[index].status = ItemStatus::Kept;
+        update!(removal { items: Json(items) }).await?;
         RemoveSite::retry(&mut removal).await?;
     }
 

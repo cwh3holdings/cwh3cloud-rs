@@ -68,16 +68,19 @@ If the Console already has its key, the script shows only the backup part.
 
 ### The Console's key
 
-The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console's domain, so two Consoles in one AWS account never share a user. The user has four policies, each named after it with the ending shown here:
+The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console's domain, so two Consoles in one AWS account never share a user. The user has five policies, each named after it with the ending shown here:
 
 | Policy | What it lets the Console do |
 | --- | --- |
 | [`-route53`](iam/console-route53.json) | Add A records only. |
 | [`-storage`](iam/console-storage.json) | Make Site buckets and Site IAM users, only within the limits of [`iam/site-boundary.json`](iam/site-boundary.json). |
 | [`-email`](iam/console-email.json) | Add the domains that Sites and the Console's alerts send from to Amazon SES, and their DKIM records to Route 53. |
-| [`-cdn`](iam/console-cdn.json) | Ask for free certificates, create CloudFront distributions (but not change or remove any), let one read a Site bucket's public folder, and add the CDN's records to Route 53. |
+| [`-cdn`](iam/console-cdn.json) | Ask for free certificates, create CloudFront distributions, let one read a Site bucket's public folder, and add the CDN's records to Route 53. |
+| [`-remove`](iam/console-remove.json) | Remove what a Site had, when you remove the Site and choose to: IAM users and CloudFront distributions labeled as this Console's, certificates and buckets that nothing uses (a bucket only once it is empty), sending domains, and A, AAAA and CNAME records. |
 
 - Pasting the block again updates the policies in place.
+- A server set up before the `-remove` policy existed doesn't have it. The Remove Site page then shows a short block to paste into CloudShell once.
+- AWS can't limit deleting DNS records, certificates or sending domains to the ones the Console made, so the Console checks that itself: it deletes a record only when it points at this server or at the Site's CDN. AWS does stop it from deleting MX, TXT and NS records, and the backups.
 - The block creates the Site boundary if your account doesn't have it yet.
 - The policies are managed rather than inline because IAM allows a user only 2,048 characters of inline policy in total.
 

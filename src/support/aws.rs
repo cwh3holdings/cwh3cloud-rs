@@ -107,6 +107,12 @@ impl Aws {
 
     /// Sends a signed request and returns the response body, or AWS's reason it refused.
     pub async fn send(&self, request: Request<'_>) -> Result<String, Refusal> {
+        self.send_for_version(request).await.map(|(body, _)| body)
+    }
+
+    /// Sends a signed request and returns the response body with its `ETag`, the version that
+    /// CloudFront wants back as `If-Match` before it changes or deletes something.
+    pub async fn send_for_version(&self, request: Request<'_>) -> Result<(String, Option<String>), Refusal> {
         let amz_date = Timestamp::now().format("%Y%m%dT%H%M%SZ").to_string();
         let query = canonical_query(&request.query);
         let mut headers = request.headers.clone();
@@ -158,7 +164,8 @@ impl Aws {
             })?;
         let text = response.text().into_owned();
         if response.status().is_success() {
-            return Ok(text);
+            let version = response.header("etag").map(str::to_owned);
+            return Ok((text, version));
         }
         // XML APIs (IAM, S3, Route 53, CloudFront) put the code and message in the body; JSON ones (SES, ACM) put
         // the code in a header, sometimes followed by ":" and a link, and the message in the body.
@@ -295,6 +302,22 @@ pub(crate) fn encode(value: &str) -> String {
         .collect()
 }
 
+/// Undoes percent-encoding, as IAM uses for the policy documents it returns.
+pub(crate) fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = (bytes[at] == b'%')
+            .then(|| value.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        decoded.push(byte.unwrap_or(bytes[at]));
+        at += if byte.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 /// Escapes text for an XML body.
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -390,6 +413,7 @@ mod tests {
     fn query_values_and_forms_are_encoded_for_signing() {
         assert_eq!(encode("app.example.com."), "app.example.com.");
         assert_eq!(encode("a b/c*"), "a%20b%2Fc%2A");
+        assert_eq!(decode("%7B%22a%22%3A%201%7D 5% é"), "{\"a\": 1} 5% é");
         assert_eq!(
             form(&[("Action", "GetCallerIdentity"), ("Path", "/a b/")]),
             "Action=GetCallerIdentity&Path=%2Fa%20b%2F"

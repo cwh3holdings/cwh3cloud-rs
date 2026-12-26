@@ -838,11 +838,10 @@ guide_aws_key() {
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
 Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and CDN (CloudFront
 in front of its bucket) when you ask on the Site's pages. Its own Email sends you alerts
-about the server. It can only add A records, the DKIM
-and certificate records SES and ACM ask for and the CDN's alias records, never change or remove
-a CloudFront distribution, and only makes
-buckets, IAM users and CloudFront distributions for Sites, which it labels as its own and
-refuses to touch if another Console made them.$(backups_ready || printf '%s' "
+about the server. It can only add and delete A, AAAA and CNAME records, never
+MX, TXT or NS ones, and only makes buckets, IAM users and CloudFront distributions for Sites,
+which it labels as its own and refuses to touch if another Console made them. It removes them
+when you remove a Site and choose to.$(backups_ready || printf '%s' "
 
 The same paste also sets up the nightly database backups in S3: a private bucket of their own
 that deletes each backup after 30 days, and a second key, for this server only, that can add
@@ -867,13 +866,17 @@ JSON
 cat > cdn.json <<'JSON'
 $(cat "$release/server/iam/console-cdn.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
+cat > remove.json <<'JSON'
+$(cat "$release/server/iam/console-remove.json" 2>/dev/null || echo "(policy file missing from this Build)")
+JSON
 cat > site-boundary.json <<'JSON'
 $(cat "$release/server/iam/site-boundary.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
-sed -i "s/ACCOUNT_ID/\$ACCOUNT/g" route53.json storage.json email.json cdn.json site-boundary.json
+sed -i "s/ACCOUNT_ID/\$ACCOUNT/g; s/CONSOLE_DOMAIN/$CONSOLE_DOMAIN/g; s/CONSOLE_USER/\$USER/g" \\
+  route53.json storage.json email.json cdn.json remove.json site-boundary.json
 aws iam get-policy --policy-arn "arn:aws:iam::\$ACCOUNT:policy/cwh3-site-boundary" >/dev/null 2>&1 \\
   || aws iam create-policy --policy-name cwh3-site-boundary --policy-document file://site-boundary.json
-for name in route53 storage email cdn; do
+for name in route53 storage email cdn remove; do
   ARN="arn:aws:iam::\$ACCOUNT:policy/\$USER-\$name"
   if aws iam get-policy --policy-arn "\$ARN" >/dev/null 2>&1; then
     for old in \$(aws iam list-policy-versions --policy-arn "\$ARN" --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
