@@ -2,14 +2,23 @@ use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::Process;
-use laravel::queue::{Queueable, job};
+use laravel::queue::{Attempt, Queueable, job};
+use laravel::time::Timestamp;
 
 use crate::models::{ItemStatus, RemovalAction, SetupStatus, Site, SiteRemoval};
-use crate::support::site_removal::{self, SCRIPT};
+use crate::support::site_removal::{self, AwsRemoval, SCRIPT};
+
+/// How soon to look again at something AWS needs time for.
+const AWS_WAIT_SECONDS: i64 = 30;
+/// How long AWS may take before the item counts as failed.
+const AWS_WAIT_MINUTES: i64 = 60;
 
 /// Does one step of taking a Site offline or removing it, with `cwh3-site-remove` on the Shared
-/// Server. Removing goes through the items one by one and stops at one that fails; every item is
-/// safe to repeat, so trying again goes on from there.
+/// Server and, for what was chosen, in AWS. Removing goes through the items one by one. One that
+/// fails on the server stops the ones after it there; one that fails in AWS doesn't, but the
+/// Console keeps its record of the Site until all are done. Every item is safe to repeat, so
+/// trying again goes on from there. While AWS needs time, the job makes room for others and
+/// looks again later.
 #[derive(Queueable)]
 pub struct RemoveSite {
     pub removal: SiteRemoval,
@@ -18,6 +27,15 @@ pub struct RemoveSite {
 impl RemoveSite {
     /// Records what to do next with the Site and queues it for the worker.
     pub async fn queue(site: &mut Site, action: RemovalAction) -> laravel::Result<SiteRemoval> {
+        Self::queue_with(site, action, &[]).await
+    }
+
+    /// Queues removing the Site, along with the chosen [`SiteRemoval::AWS_ITEMS`].
+    pub async fn queue_removal(site: &mut Site, chosen: &[&str]) -> laravel::Result<SiteRemoval> {
+        Self::queue_with(site, RemovalAction::Remove, chosen).await
+    }
+
+    async fn queue_with(site: &mut Site, action: RemovalAction, chosen: &[&str]) -> laravel::Result<SiteRemoval> {
         let mut removal = match SiteRemoval::current(&site.name).await? {
             Some(removal) => removal,
             None => {
@@ -47,7 +65,13 @@ impl RemoveSite {
             RemovalAction::Remove => {
                 update!(removal {
                     removing_at: Some(laravel::now()),
-                    leftovers: Json(site_removal::leftovers(site)),
+                    items: Json(SiteRemoval::items_with(chosen)),
+                    leftovers: Json(
+                        site_removal::leftovers(site)
+                            .into_iter()
+                            .filter(|leftover| !chosen.contains(&leftover.key.as_str()))
+                            .collect()
+                    ),
                 })
                 .await?;
             }
@@ -60,6 +84,12 @@ impl RemoveSite {
 
     /// Goes on with a removal in which an item failed. The Site's row may be gone already.
     pub async fn retry(removal: &mut SiteRemoval) -> laravel::Result<()> {
+        let mut items = removal.items.0.clone();
+        for item in items.iter_mut().filter(|item| item.status == ItemStatus::Failed) {
+            item.status = ItemStatus::Waiting;
+            item.waiting_since = None;
+        }
+        update!(removal { items: Json(items) }).await?;
         Self::start(removal, RemovalAction::Remove).await
     }
 
@@ -79,9 +109,9 @@ impl RemoveSite {
     }
 }
 
-#[job(timeout = 40.minutes())]
+#[job(retry_for = 4.hours(), max_errors = 1, timeout = 40.minutes())]
 impl RemoveSite {
-    async fn handle(self) -> laravel::Result<()> {
+    async fn handle(self, attempt: &Attempt) -> laravel::Result<()> {
         let mut removal = SiteRemoval::find_or_fail(self.removal.id).await?;
         if removal.status != SetupStatus::Queued {
             return Ok(());
@@ -92,7 +122,14 @@ impl RemoveSite {
         .await?;
 
         let status = match removal.action {
-            RemovalAction::Remove => remove(&mut removal).await?,
+            RemovalAction::Remove => match remove(&mut removal).await? {
+                Some(status) => status,
+                None => {
+                    // Still queued, so the next run goes on with it.
+                    attempt.release(AWS_WAIT_SECONDS.seconds());
+                    SetupStatus::Queued
+                }
+            },
             action => {
                 let command = match action {
                     RemovalAction::TakeOffline => "offline",
@@ -179,16 +216,40 @@ async fn follow_server(removal: &mut SiteRemoval) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Removes the items that are still there, and says how it ended.
-async fn remove(removal: &mut SiteRemoval) -> laravel::Result<SetupStatus> {
+/// Removes the items that are still there, and says how it ended: `None` while AWS needs time.
+async fn remove(removal: &mut SiteRemoval) -> laravel::Result<Option<SetupStatus>> {
+    let mut has_failed = false;
+    let mut server_failed = false;
+    let mut waits = false;
     for index in 0..removal.items.0.len() {
-        if removal.items.0[index].status == ItemStatus::Removed {
+        let item = removal.items.0[index].clone();
+        match item.status {
+            ItemStatus::Removed | ItemStatus::Kept => continue,
+            // Earlier in this same removal, while AWS needed time for another item.
+            ItemStatus::Failed => {
+                has_failed = true;
+                server_failed |= !item.is_in_aws();
+                continue;
+            }
+            ItemStatus::Waiting | ItemStatus::Removing => {}
+        }
+
+        if item.is_in_aws() {
+            match remove_from_aws(removal, index).await? {
+                ItemStatus::Failed => has_failed = true,
+                ItemStatus::Removing => waits = true,
+                _ => {}
+            }
             continue;
         }
-        set_item(removal, index, ItemStatus::Removing, None).await?;
-
-        let key = removal.items.0[index].key.clone();
-        if key == "console" {
+        if server_failed {
+            continue;
+        }
+        if item.key == "console" {
+            // The Site's row says what it has in AWS, so it stays until all of that is dealt with.
+            if has_failed || waits {
+                continue;
+            }
             // The Site's Deployments, commands and agent tokens go with its row.
             if let Some(site) = Site::first_where(Site::name.eq(removal.site_name.as_str())).await? {
                 site.delete().await?;
@@ -197,8 +258,9 @@ async fn remove(removal: &mut SiteRemoval) -> laravel::Result<SetupStatus> {
             continue;
         }
 
-        let result = run(removal, &["remove", &key]).await?;
-        if key == "files"
+        set_item(removal, index, ItemStatus::Removing, None).await?;
+        let result = run(removal, &["remove", &item.key]).await?;
+        if item.key == "files"
             && let Some(server) = site_removal::server_state(&removal.site_name).await?
         {
             update!(removal {
@@ -210,16 +272,83 @@ async fn remove(removal: &mut SiteRemoval) -> laravel::Result<SetupStatus> {
             Ok(said) => set_item(removal, index, ItemStatus::Removed, Some(said)).await?,
             Err(reason) => {
                 set_item(removal, index, ItemStatus::Failed, Some(reason)).await?;
-                return Ok(SetupStatus::Failed);
+                has_failed = true;
+                server_failed = true;
             }
         }
+    }
+    if waits {
+        return Ok(None);
+    }
+    if has_failed {
+        return Ok(Some(SetupStatus::Failed));
     }
     update!(removal {
         removed_at: Some(laravel::now())
     })
     .await?;
 
-    Ok(SetupStatus::Succeeded)
+    Ok(Some(SetupStatus::Succeeded))
+}
+
+/// Removes one item in AWS, and returns its status: still `Removing` while AWS needs time.
+async fn remove_from_aws(removal: &mut SiteRemoval, index: usize) -> laravel::Result<ItemStatus> {
+    let item = removal.items.0[index].clone();
+    set_item(removal, index, ItemStatus::Removing, item.detail).await?;
+    let site = Site::query()
+        .filter(Site::name.eq(removal.site_name.as_str()))
+        .first_or_fail()
+        .await?;
+
+    let (status, detail) = match site_removal::remove_from_aws(&site, &item.key).await {
+        AwsRemoval::Removed { note, domains_left } => {
+            if !domains_left.is_empty() {
+                leave(removal, &site, &item.key, Some(domains_left)).await?;
+            }
+            (ItemStatus::Removed, note)
+        }
+        AwsRemoval::Failed(reason) => (ItemStatus::Failed, Some(reason)),
+        AwsRemoval::Waits(reason) => {
+            let now = Timestamp::now();
+            let since = item.waiting_since.unwrap_or(now);
+            if now.as_second() - since.as_second() > AWS_WAIT_MINUTES * 60 {
+                let reason = format!("AWS hasn't finished after {AWS_WAIT_MINUTES} minutes. {reason}");
+                (ItemStatus::Failed, Some(reason))
+            } else {
+                let mut items = removal.items.0.clone();
+                items[index].waiting_since = Some(since);
+                update!(removal { items: Json(items) }).await?;
+                (ItemStatus::Removing, Some(reason))
+            }
+        }
+    };
+    set_item(removal, index, status, detail).await?;
+
+    Ok(status)
+}
+
+/// Lists something in AWS among what the removed Site leaves behind, under these names if given.
+pub async fn leave(
+    removal: &mut SiteRemoval,
+    site: &Site,
+    key: &str,
+    names: Option<Vec<String>>,
+) -> laravel::Result<()> {
+    let mut leftovers = removal.leftovers.0.clone();
+    leftovers.retain(|leftover| leftover.key != key);
+    if let Some(mut leftover) = site_removal::leftovers(site)
+        .into_iter()
+        .find(|leftover| leftover.key == key)
+    {
+        if let Some(names) = names {
+            leftover.names = names;
+        }
+        leftovers.insert(0, leftover);
+    }
+    update!(removal {
+        leftovers: Json(leftovers)
+    })
+    .await
 }
 
 async fn set_item(

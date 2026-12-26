@@ -1,7 +1,7 @@
 import { TextLink } from '@/components/typography';
 
 /** Something a removed Site leaves outside the Shared Server (src/support/site_removal.rs). */
-export type Leftover = { label: string; names: string[]; url: string | null };
+export type Leftover = { key: string; label: string; names: string[]; url: string | null };
 
 export function LeftoverList({ leftovers }: { leftovers: Leftover[] }) {
     return (

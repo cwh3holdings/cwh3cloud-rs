@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::models::Site;
 use crate::support::aws::{Aws, REGION, Refusal, Request, blocks, escape, first, hex, unescape};
+use crate::support::route53::{self, Deleted};
 use crate::support::site_aws::OWNER_TAG;
 use crate::support::site_storage::SiteStorage;
 
@@ -58,6 +59,15 @@ pub struct Distribution {
     pub arn: String,
     /// Its own name, such as d111111abcdef8.cloudfront.net.
     pub domain: String,
+}
+
+/// How far removing a Site's CDN is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CdnRemoval {
+    /// AWS needs a few minutes before the next step. Holds what for.
+    Waits(String),
+    /// Holds what was left alone, and why.
+    Done(Vec<String>),
 }
 
 /// The CDN domain the page suggests: `cdn.` on the Site's main Domain, without a leading `www.`.
@@ -162,33 +172,11 @@ impl SiteCdn {
     /// Makes sure the Site has its Origin Access Control, which CloudFront signs its requests to
     /// the bucket with, and returns its ID.
     pub async fn origin_access_control(&self, site: &Site, log: &mut Vec<String>) -> Result<String, Refusal> {
-        let name = origin_access_control_name(site);
-        let mut marker: Option<String> = None;
-        loop {
-            let query: Vec<(&str, &str)> = marker.iter().map(|marker| ("Marker", marker.as_str())).collect();
-            let body = self
-                .cloudfront(
-                    "GET",
-                    &format!("/{VERSION}/origin-access-control"),
-                    &query,
-                    String::new(),
-                )
-                .await?;
-            for control in blocks(&body, "OriginAccessControlSummary") {
-                if first(control, "Name").map(unescape).as_deref() == Some(name.as_str())
-                    && let Some(id) = first(control, "Id")
-                {
-                    return Ok(id.to_owned());
-                }
-            }
-            marker = first(&body, "NextMarker")
-                .filter(|next| !next.is_empty())
-                .map(str::to_owned);
-            if marker.is_none() {
-                break;
-            }
+        if let Some(id) = self.find_origin_access_control(site).await? {
+            return Ok(id);
         }
 
+        let name = origin_access_control_name(site);
         let body = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -213,6 +201,36 @@ impl SiteCdn {
         ));
 
         Ok(id)
+    }
+
+    /// The ID of the Site's Origin Access Control, if it has one.
+    async fn find_origin_access_control(&self, site: &Site) -> Result<Option<String>, Refusal> {
+        let name = origin_access_control_name(site);
+        let mut marker: Option<String> = None;
+        loop {
+            let query: Vec<(&str, &str)> = marker.iter().map(|marker| ("Marker", marker.as_str())).collect();
+            let body = self
+                .cloudfront(
+                    "GET",
+                    &format!("/{VERSION}/origin-access-control"),
+                    &query,
+                    String::new(),
+                )
+                .await?;
+            for control in blocks(&body, "OriginAccessControlSummary") {
+                if first(control, "Name").map(unescape).as_deref() == Some(name.as_str())
+                    && let Some(id) = first(control, "Id")
+                {
+                    return Ok(Some(id.to_owned()));
+                }
+            }
+            marker = first(&body, "NextMarker")
+                .filter(|next| !next.is_empty())
+                .map(str::to_owned);
+            if marker.is_none() {
+                return Ok(None);
+            }
+        }
     }
 
     /// Finds the Site's distribution, or creates it tagged as this Console's. A distribution that
@@ -376,6 +394,283 @@ impl SiteCdn {
             code: None,
             message: "CloudFront didn't say which invalidation it made.".to_owned(),
         })
+    }
+
+    /// Removes the Site's CDN as far as it can now: its DNS records, its distribution, its Origin
+    /// Access Control, and its certificate with the record that proved the domain. CloudFront only
+    /// deletes a distribution that has been switched off at all its locations, which takes minutes,
+    /// so this returns [`CdnRemoval::Waits`] and is called again later. Every step is safe to repeat.
+    /// See <https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowToDeleteDistribution.html>.
+    pub async fn remove(&self, site: &Site, console_domain: &str) -> Result<CdnRemoval, Refusal> {
+        let failed = |message: String| Refusal { code: None, message };
+        let mut kept = Vec::new();
+
+        if let (Some(domain), Some(distribution)) = (&site.cdn_domain, &site.cdn_distribution_domain) {
+            // The distribution is checked first, so nothing changes when it isn't this Console's.
+            if let Some(id) = &site.cdn_distribution_id {
+                self.check_owner(id, console_domain).await?;
+            }
+            let deleted = route53::stop_pointing_at_cloudfront(&self.aws, domain, distribution)
+                .await
+                .map_err(failed)?;
+            if let Deleted::Kept(reason) = deleted {
+                kept.push(format!("The DNS record of {domain}, which {reason}."));
+            }
+        }
+        if let Some(id) = &site.cdn_distribution_id
+            && let Some(reason) = self.remove_distribution(id, console_domain).await?
+        {
+            return Ok(CdnRemoval::Waits(reason));
+        }
+        if let Some(note) = self.remove_origin_access_control(site).await? {
+            kept.push(note);
+        }
+        if let (Some(domain), Some(arn)) = (&site.cdn_domain, &site.cdn_certificate_arn) {
+            match self
+                .remove_certificate(domain, arn, site.cdn_distribution_id.as_deref())
+                .await?
+            {
+                CdnRemoval::Done(notes) => kept.extend(notes),
+                waits => return Ok(waits),
+            }
+        }
+
+        Ok(CdnRemoval::Done(kept))
+    }
+
+    /// Refuses a distribution that this Console didn't make. One that is gone is fine.
+    async fn check_owner(&self, id: &str, console_domain: &str) -> Result<(), Refusal> {
+        let body = match self
+            .cloudfront("GET", &format!("/{VERSION}/distribution/{id}"), &[], String::new())
+            .await
+        {
+            Ok(body) => body,
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchDistribution") => return Ok(()),
+            Err(refusal) => return Err(refusal),
+        };
+        let owner = match parse_distribution(&body) {
+            Some(distribution) => self.owner(&distribution.arn).await?,
+            None => None,
+        };
+        if owner.as_deref() == Some(console_domain) {
+            return Ok(());
+        }
+        Err(Refusal {
+            code: Some("NotThisConsoles".to_owned()),
+            message: format!(
+                "This Console didn't make the CloudFront distribution {id} (it has no {OWNER_TAG} tag for \
+                 {console_domain}), so it was left alone."
+            ),
+        })
+    }
+
+    /// Switches the distribution off, or deletes it once it is off everywhere. Returns what it
+    /// waits for, or `None` once it is gone.
+    async fn remove_distribution(&self, id: &str, console_domain: &str) -> Result<Option<String>, Refusal> {
+        self.check_owner(id, console_domain).await?;
+        let path = format!("/{VERSION}/distribution/{id}");
+        let (body, version) = match self
+            .aws
+            .send_for_version(Request::new("cloudfront", "CloudFront", CLOUDFRONT, "GET", &path))
+            .await
+        {
+            Ok(answer) => answer,
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchDistribution") => return Ok(None),
+            Err(refusal) => return Err(refusal),
+        };
+        let version = version.unwrap_or_default();
+        let unreadable = || Refusal {
+            code: None,
+            message: format!("CloudFront gave settings for {id} that the Console couldn't read."),
+        };
+        let config = config_of(&body).ok_or_else(unreadable)?;
+        let enabled = own_element(config, "Enabled").ok_or_else(unreadable)?;
+        if &config[enabled.clone()] == "true" {
+            let switched_off = format!(
+                concat!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+                    r#"<DistributionConfig xmlns="http://cloudfront.amazonaws.com/doc/{version}/">"#,
+                    "{before}false{after}</DistributionConfig>",
+                ),
+                version = VERSION,
+                before = &config[..enabled.start],
+                after = &config[enabled.end..],
+            );
+            self.aws
+                .send(
+                    Request::new("cloudfront", "CloudFront", CLOUDFRONT, "PUT", format!("{path}/config"))
+                        .header("if-match", version)
+                        .body(switched_off, "text/xml"),
+                )
+                .await?;
+            return Ok(Some(
+                "Switched the distribution off. CloudFront takes a few minutes to do that everywhere, and only then \
+                 lets it be deleted."
+                    .to_owned(),
+            ));
+        }
+        let still_waits = "The distribution is switched off. Waiting for CloudFront to do that everywhere.";
+        if first(before_config(&body), "Status") != Some("Deployed") {
+            return Ok(Some(still_waits.to_owned()));
+        }
+        match self
+            .aws
+            .send(Request::new("cloudfront", "CloudFront", CLOUDFRONT, "DELETE", &path).header("if-match", version))
+            .await
+        {
+            Ok(_) => Ok(None),
+            Err(refusal) => match refusal.code.as_deref() {
+                Some("NoSuchDistribution") => Ok(None),
+                Some("DistributionNotDisabled" | "PreconditionFailed") => Ok(Some(still_waits.to_owned())),
+                _ => Err(refusal),
+            },
+        }
+    }
+
+    /// Deletes the Site's Origin Access Control. Returns why it was left, if something else uses it.
+    async fn remove_origin_access_control(&self, site: &Site) -> Result<Option<String>, Refusal> {
+        let Some(id) = self.find_origin_access_control(site).await? else {
+            return Ok(None);
+        };
+        let path = format!("/{VERSION}/origin-access-control/{id}");
+        let is_gone = |refusal: &Refusal| refusal.code.as_deref() == Some("NoSuchOriginAccessControl");
+        let version = match self
+            .aws
+            .send_for_version(Request::new("cloudfront", "CloudFront", CLOUDFRONT, "GET", &path))
+            .await
+        {
+            Ok((_, version)) => version.unwrap_or_default(),
+            Err(refusal) if is_gone(&refusal) => return Ok(None),
+            Err(refusal) => return Err(refusal),
+        };
+        match self
+            .aws
+            .send(Request::new("cloudfront", "CloudFront", CLOUDFRONT, "DELETE", &path).header("if-match", version))
+            .await
+        {
+            Ok(_) => Ok(None),
+            Err(refusal) if is_gone(&refusal) => Ok(None),
+            Err(refusal) if refusal.code.as_deref() == Some("OriginAccessControlInUse") => Ok(Some(format!(
+                "The Origin Access Control {}, which another distribution uses.",
+                origin_access_control_name(site)
+            ))),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// Deletes the CDN domain's certificate and the record that proved the domain. A certificate
+    /// that covers other names too, or that something else uses, is left with its record.
+    async fn remove_certificate(
+        &self,
+        domain: &str,
+        arn: &str,
+        distribution_id: Option<&str>,
+    ) -> Result<CdnRemoval, Refusal> {
+        let response = match self.acm("DescribeCertificate", json!({"CertificateArn": arn})).await {
+            Ok(response) => response,
+            Err(refusal) if refusal.code.as_deref() == Some("ResourceNotFoundException") => {
+                return Ok(CdnRemoval::Done(Vec::new()));
+            }
+            Err(refusal) => return Err(refusal),
+        };
+        let certificate = &response["Certificate"];
+        let strings = |value: &serde_json::Value| -> Vec<String> {
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        };
+        let covers_only_the_cdn = certificate["DomainName"].as_str() == Some(domain)
+            && strings(&certificate["SubjectAlternativeNames"])
+                .iter()
+                .all(|name| name == domain);
+        if !covers_only_the_cdn {
+            return Ok(CdnRemoval::Done(vec![format!(
+                "The certificate for {domain}, which covers other names too."
+            )]));
+        }
+        let waits = || CdnRemoval::Waits("Waiting for AWS to see that the certificate isn't used any more.".to_owned());
+        let users = strings(&certificate["InUseBy"]);
+        if !users.is_empty() {
+            // AWS takes a while to notice that the distribution is gone.
+            let only_the_cdn = distribution_id
+                .is_some_and(|id| users.iter().all(|user| user.ends_with(&format!(":distribution/{id}"))));
+            return Ok(if only_the_cdn {
+                waits()
+            } else {
+                CdnRemoval::Done(vec![format!(
+                    "The certificate for {domain}, which something else in AWS uses."
+                )])
+            });
+        }
+
+        let mut kept = Vec::new();
+        let record = &certificate["DomainValidationOptions"][0]["ResourceRecord"];
+        if let (Some(name), Some(value)) = (record["Name"].as_str(), record["Value"].as_str()) {
+            // ACM checks the same record for every certificate of a name, also when it renews one.
+            if self.has_other_certificate(domain, arn).await? {
+                kept.push(format!(
+                    "The record {}, which another certificate needs.",
+                    name.trim_end_matches('.')
+                ));
+            } else if let Deleted::Kept(reason) = route53::delete_cname(&self.aws, name, value)
+                .await
+                .map_err(|message| Refusal { code: None, message })?
+            {
+                kept.push(format!("The record {}, which {reason}.", name.trim_end_matches('.')));
+            }
+        }
+        match self.acm("DeleteCertificate", json!({"CertificateArn": arn})).await {
+            Ok(_) => Ok(CdnRemoval::Done(kept)),
+            Err(refusal) => match refusal.code.as_deref() {
+                Some("ResourceNotFoundException") => Ok(CdnRemoval::Done(kept)),
+                Some("ResourceInUseException") => Ok(waits()),
+                _ => Err(refusal),
+            },
+        }
+    }
+
+    /// Whether ACM has another certificate that covers `domain` or everything under it.
+    async fn has_other_certificate(&self, domain: &str, arn: &str) -> Result<bool, Refusal> {
+        let mut next: Option<String> = None;
+        loop {
+            // Without this ACM lists RSA 2048 certificates only.
+            let mut request = json!({"Includes": {"keyTypes": [
+                "RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1",
+            ]}});
+            if let Some(token) = &next {
+                request["NextToken"] = json!(token);
+            }
+            let response = self.acm("ListCertificates", request).await?;
+            let is_other = |summary: &serde_json::Value| {
+                let covers = |name: &serde_json::Value| {
+                    name.as_str()
+                        .is_some_and(|name| name.strip_prefix("*.").unwrap_or(name) == domain)
+                };
+                // The list of further names is cut off at 100, so one that is cut may cover it.
+                summary["CertificateArn"].as_str() != Some(arn)
+                    && (covers(&summary["DomainName"])
+                        || summary["SubjectAlternativeNameSummaries"]
+                            .as_array()
+                            .is_some_and(|names| names.iter().any(covers))
+                        || summary["HasAdditionalSubjectAlternativeNames"].as_bool() == Some(true))
+            };
+            if response["CertificateSummaryList"]
+                .as_array()
+                .is_some_and(|summaries| summaries.iter().any(is_other))
+            {
+                return Ok(true);
+            }
+            next = response["NextToken"]
+                .as_str()
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned);
+            if next.is_none() {
+                return Ok(false);
+            }
+        }
     }
 
     /// Whether CloudFront has sent the distribution's settings to all its edge locations
@@ -559,6 +854,38 @@ fn before_config(xml: &str) -> &str {
     xml.split("<DistributionConfig").next().unwrap_or(xml)
 }
 
+/// What is inside a distribution's `<DistributionConfig>`.
+fn config_of(xml: &str) -> Option<&str> {
+    let (_, rest) = xml.split_once("<DistributionConfig")?;
+    let (_, inside) = rest.split_once('>')?;
+    Some(inside.rsplit_once("</DistributionConfig>")?.0)
+}
+
+/// Where the text of the element `tag` is, looking only at the outermost elements: a
+/// distribution's settings have an `<Enabled>` inside several others too.
+fn own_element(xml: &str, tag: &str) -> Option<std::ops::Range<usize>> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    let mut start = None;
+    while let Some(open) = xml[at..].find('<').map(|found| at + found) {
+        let close = open + xml[open..].find('>')?;
+        let inside = &xml[open + 1..close];
+        at = close + 1;
+        if let Some(name) = inside.strip_prefix('/') {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 && name.trim() == tag {
+                return start.map(|start| start..open);
+            }
+        } else if !inside.ends_with('/') && !inside.starts_with(['?', '!']) {
+            if depth == 0 && inside.split_whitespace().next() == Some(tag) {
+                start = Some(at);
+            }
+            depth += 1;
+        }
+    }
+    None
+}
+
 fn parse_distribution(xml: &str) -> Option<Distribution> {
     parse_summary(before_config(xml))
 }
@@ -627,5 +954,18 @@ mod tests {
             })
         );
         assert_eq!(first(before_config(xml), "Status"), Some("InProgress"));
+    }
+
+    #[test]
+    fn only_a_distributions_own_switch_is_found() {
+        let xml = r#"<Distribution><Id>E1</Id><DistributionConfig xmlns="x"><Origins><Items><Origin><OriginPath/>
+<OriginShield><Enabled>true</Enabled></OriginShield></Origin></Items></Origins>
+<Logging><Enabled>true</Enabled></Logging><Enabled>true</Enabled><HttpVersion>http2</HttpVersion>
+</DistributionConfig></Distribution>"#;
+        let config = config_of(xml).expect("settings");
+        let enabled = own_element(config, "Enabled").expect("a switch");
+        assert_eq!(&config[enabled.clone()], "true");
+        assert!(config[enabled.end..].starts_with("</Enabled><HttpVersion>"));
+        assert_eq!(own_element("<A><Enabled>true</Enabled></A>", "Enabled"), None);
     }
 }

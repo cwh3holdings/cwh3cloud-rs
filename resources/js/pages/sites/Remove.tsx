@@ -1,6 +1,7 @@
 import { router, useForm } from '@inertiajs/react';
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 
+import { CopyBlock } from '@/components/copy-block';
 import { FormField } from '@/components/form-field';
 import { AppLayout } from '@/components/layouts';
 import { type Leftover, LeftoverList } from '@/components/site-leftovers';
@@ -19,11 +20,14 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { formatBytes } from '@/lib/bytes';
 import { timeAgo } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
 type Action = 'take_offline' | 'put_online' | 'backup' | 'skip_backup' | 'remove';
+
+type AwsItem = 'dns' | 'cdn' | 'user';
 
 type Props = {
     site: { name: string; offline_at: string | null };
@@ -44,6 +48,10 @@ type Props = {
         scheduler: boolean;
         realtime: boolean;
     } | null;
+    /** Whether the Console may remove things in AWS. Null without an AWS key, and while a step runs. */
+    aws: { state: 'ready' } | { state: 'missing'; paste: string } | { state: 'unknown'; reason: string } | null;
+    /** The leftovers that can be removed along with the Site. */
+    aws_items: AwsItem[];
     items: string[];
     leftovers: Leftover[];
     is_backed_up: boolean;
@@ -128,9 +136,74 @@ function ConfirmButton({
     );
 }
 
-export default function Remove({ site, removal, server, items, leftovers, is_backed_up, is_busy }: Props) {
+const AWS_NOTES: Record<AwsItem, string> = {
+    dns: 'Only records in Route 53 that point at this server. Any others are left, and listed afterwards.',
+    cdn: 'Its DNS records, CloudFront distribution and certificate. CloudFront takes a few minutes. The files stay in the bucket.',
+    user: 'The user the Site reached its bucket and Amazon SES with, and its key.',
+};
+
+const CLOUDSHELL_URL = 'https://console.aws.amazon.com/cloudshell/home?region=us-east-1';
+
+/** The one-time paste that lets the Console remove things in AWS. */
+function AwsPermission({ aws }: { aws: Exclude<Props['aws'], { state: 'ready' } | null> }) {
+    const [checking, setChecking] = useState(false);
+
+    return (
+        <Alert>
+            <AlertTitle>
+                {aws.state === 'missing'
+                    ? "The Console may not remove these yet, so they'll stay."
+                    : "AWS couldn't say whether the Console may remove these, so they'll stay."}
+            </AlertTitle>
+            <AlertDescription className="space-y-3">
+                {aws.state === 'missing' ? (
+                    <>
+                        <p>
+                            To allow it, open{' '}
+                            <TextLink href={CLOUDSHELL_URL} target="_blank" rel="noreferrer">
+                                AWS CloudShell
+                            </TextLink>
+                            , paste this and press Enter. You do this once for this server, not for each Site.
+                        </p>
+                        <div className="max-h-48 w-full overflow-y-auto">
+                            <CopyBlock text={aws.paste} />
+                        </div>
+                    </>
+                ) : (
+                    <p>{aws.reason}</p>
+                )}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={checking}
+                    onClick={() =>
+                        router.reload({
+                            only: ['aws'],
+                            onStart: () => setChecking(true),
+                            onFinish: () => setChecking(false),
+                        })
+                    }
+                >
+                    {checking ? 'Checking…' : 'Check again'}
+                </Button>
+            </AlertDescription>
+        </Alert>
+    );
+}
+
+export default function Remove({
+    site,
+    removal,
+    server,
+    aws,
+    aws_items,
+    items,
+    leftovers,
+    is_backed_up,
+    is_busy,
+}: Props) {
     const [submitting, setSubmitting] = useState(false);
-    const form = useForm({ name: '', password: '' });
+    const form = useForm({ name: '', password: '', dns: true, cdn: true, user: true });
     const isOffline = site.offline_at !== null;
     const waits = is_busy || submitting;
 
@@ -139,7 +212,7 @@ export default function Remove({ site, removal, server, items, leftovers, is_bac
             return;
         }
         const timer = window.setInterval(
-            () => router.reload({ only: ['site', 'removal', 'is_busy', 'is_backed_up'] }),
+            () => router.reload({ only: ['site', 'removal', 'aws', 'is_busy', 'is_backed_up'] }),
             2000,
         );
 
@@ -159,11 +232,23 @@ export default function Remove({ site, removal, server, items, leftovers, is_bac
 
     const remove = (event: FormEvent) => {
         event.preventDefault();
+        form.transform((data) => ({
+            ...data,
+            dns: mayRemove && data.dns,
+            cdn: mayRemove && data.cdn,
+            user: mayRemove && data.user,
+        }));
         form.post(`/sites/${site.name}/remove`, {
             preserveScroll: true,
             onError: () => form.setData('password', ''),
         });
     };
+
+    const optional = leftovers.filter((leftover) => aws_items.some((key) => key === leftover.key));
+    const mayRemove = aws?.state === 'ready';
+    // Without an AWS key there is nothing to choose, so everything is listed as staying.
+    const hasChoice = optional.length > 0 && (aws !== null || is_busy);
+    const staying = hasChoice ? leftovers.filter((leftover) => !optional.includes(leftover)) : leftovers;
 
     const services = [
         server?.queue && 'queue worker',
@@ -177,7 +262,7 @@ export default function Remove({ site, removal, server, items, leftovers, is_bac
             description={
                 <>
                     <TextLink href={`/sites/${site.name}`}>{site.name}</TextLink>
-                    {' · Takes the Site offline, backs it up, and removes it from the Shared Server.'}
+                    {' · Takes the Site offline, backs it up, and removes it.'}
                 </>
             }
         >
@@ -205,8 +290,43 @@ export default function Remove({ site, removal, server, items, leftovers, is_bac
                     {server?.storage_bytes != null && ` (${formatBytes(server.storage_bytes)})`} are kept on the server
                     for 30 days, where only root can read them, and are then deleted.
                 </Text>
+                {hasChoice && (
+                    <>
+                        <Text>Removed in AWS as well, if ticked:</Text>
+                        <ul className="space-y-3 text-sm">
+                            {optional.map((leftover) => {
+                                const key = leftover.key as AwsItem;
+
+                                return (
+                                    <li key={key}>
+                                        <label className="flex items-start gap-3">
+                                            <Checkbox
+                                                className="mt-0.5"
+                                                checked={mayRemove && form.data[key]}
+                                                disabled={!mayRemove || waits}
+                                                onCheckedChange={(checked) => form.setData(key, checked === true)}
+                                            />
+                                            <span className="min-w-0">
+                                                <span className="font-medium text-zinc-800 dark:text-white">
+                                                    {leftover.label}
+                                                </span>{' '}
+                                                <span className="font-mono text-xs break-all text-zinc-500 dark:text-zinc-400">
+                                                    {leftover.names.join(', ')}
+                                                </span>
+                                                <span className="block text-zinc-500 dark:text-zinc-400">
+                                                    {AWS_NOTES[key]}
+                                                </span>
+                                            </span>
+                                        </label>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                        {aws !== null && aws.state !== 'ready' && <AwsPermission aws={aws} />}
+                    </>
+                )}
                 <Text>Not removed. These stay as they are, and you can remove them yourself:</Text>
-                <LeftoverList leftovers={leftovers} />
+                <LeftoverList leftovers={staying} />
             </Step>
 
             <Step number={2} title="Take it offline" done={isOffline && !waits ? 'Offline' : undefined}>
@@ -269,7 +389,17 @@ export default function Remove({ site, removal, server, items, leftovers, is_bac
             </Step>
 
             <Step number={4} title="Remove it">
-                <Text>This can't be undone.</Text>
+                <Text>
+                    Removes the Site from the Shared Server
+                    {mayRemove &&
+                        optional.some((leftover) => form.data[leftover.key as AwsItem]) &&
+                        `, and from AWS its ${new Intl.ListFormat('en').format(
+                            optional
+                                .filter((leftover) => form.data[leftover.key as AwsItem])
+                                .map((leftover) => leftover.label),
+                        )}`}
+                    . This can't be undone.
+                </Text>
                 <form onSubmit={remove} className="max-w-sm space-y-4">
                     <FormField
                         label={`Type ${site.name} to confirm`}

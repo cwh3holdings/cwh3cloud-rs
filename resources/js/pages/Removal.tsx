@@ -9,7 +9,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
-type ItemStatus = 'waiting' | 'removing' | 'removed' | 'failed';
+type ItemStatus = 'waiting' | 'removing' | 'removed' | 'failed' | 'kept';
+
+type Item = { key: string; label: string; status: ItemStatus; detail: string | null };
+
+/** What is removed in AWS rather than on the Shared Server (SiteRemoval::AWS_ITEMS). */
+const AWS_ITEMS = ['dns', 'cdn', 'user'];
 
 type Props = {
     removal: {
@@ -18,21 +23,71 @@ type Props = {
         backup: string | null;
         backup_in_s3: boolean;
         kept_folder: string | null;
-        items: { key: string; label: string; status: ItemStatus; detail: string | null }[];
+        items: Item[];
         leftovers: Leftover[];
         removed_at: string | null;
     };
     is_busy: boolean;
 };
 
-const ITEM_COLORS = { waiting: 'zinc', removing: 'blue', removed: 'green', failed: 'red' } as const;
-const ITEM_LABELS = { waiting: 'Waiting', removing: 'Removing…', removed: 'Removed', failed: 'Failed' };
+const ITEM_COLORS = { waiting: 'zinc', removing: 'blue', removed: 'green', failed: 'red', kept: 'zinc' } as const;
+const ITEM_LABELS = {
+    waiting: 'Waiting',
+    removing: 'Removing…',
+    removed: 'Removed',
+    failed: 'Failed',
+    kept: 'Kept',
+};
+
+function ItemList({ items, onKeep }: { items: Item[]; onKeep?: (item: Item) => void }) {
+    return (
+        <ul className="divide-y divide-zinc-200 text-sm dark:divide-zinc-700">
+            {items.map((item) => (
+                <li key={item.key} className="space-y-1 py-2">
+                    <div className="flex items-center gap-3">
+                        <span className="font-medium text-zinc-800 dark:text-white">{item.label}</span>
+                        <Badge variant={ITEM_COLORS[item.status]} className="ms-auto">
+                            {ITEM_LABELS[item.status]}
+                        </Badge>
+                    </div>
+                    {item.status === 'failed' && item.detail && (
+                        <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">
+                            {item.detail}
+                        </pre>
+                    )}
+                    {AWS_ITEMS.includes(item.key) &&
+                        (item.status === 'removing' || item.status === 'removed') &&
+                        item.detail && (
+                            <p className="whitespace-pre-line text-zinc-500 dark:text-zinc-400">{item.detail}</p>
+                        )}
+                    {item.status === 'failed' && onKeep && (
+                        <Button size="sm" variant="outline" onClick={() => onKeep(item)}>
+                            Keep it and go on
+                        </Button>
+                    )}
+                </li>
+            ))}
+        </ul>
+    );
+}
 
 /** A removal while it runs, and its report once the Site is gone. */
 export default function Removal({ removal, is_busy }: Props) {
     const [submitting, setSubmitting] = useState(false);
     const isRemoved = removal.removed_at !== null;
     const hasStopped = !is_busy && !isRemoved;
+    const inAws = removal.items.filter((item) => AWS_ITEMS.includes(item.key));
+
+    const post = (url: string) =>
+        router.post(
+            url,
+            {},
+            {
+                preserveScroll: true,
+                onStart: () => setSubmitting(true),
+                onFinish: () => setSubmitting(false),
+            },
+        );
 
     useEffect(() => {
         if (!is_busy) {
@@ -49,7 +104,7 @@ export default function Removal({ removal, is_busy }: Props) {
             title={isRemoved ? `${removal.site_name} is removed` : `Removing ${removal.site_name}`}
             description={
                 isRemoved
-                    ? 'What was removed from the Shared Server, and what is still there or in AWS.'
+                    ? 'What was removed, and what is still on the Shared Server or in AWS.'
                     : 'You can leave this page; removing goes on without it.'
             }
         >
@@ -57,21 +112,16 @@ export default function Removal({ removal, is_busy }: Props) {
                 <Alert variant="destructive" className="max-w-3xl">
                     <AlertTitle>Removing stopped before it was finished.</AlertTitle>
                     <AlertDescription>
-                        <p>The failed line below says why. Trying again goes on from there.</p>
+                        <p>
+                            {removal.items.some((item) => item.status === 'failed')
+                                ? 'The failed line below says why. Trying again goes on from there.'
+                                : 'Trying again goes on from there.'}
+                        </p>
                         <Button
                             size="sm"
                             className="mt-2"
                             disabled={submitting}
-                            onClick={() =>
-                                router.post(
-                                    `/removals/${removal.id}/retry`,
-                                    {},
-                                    {
-                                        onStart: () => setSubmitting(true),
-                                        onFinish: () => setSubmitting(false),
-                                    },
-                                )
-                            }
+                            onClick={() => post(`/removals/${removal.id}/retry`)}
                         >
                             Try again
                         </Button>
@@ -79,25 +129,23 @@ export default function Removal({ removal, is_busy }: Props) {
                 </Alert>
             )}
 
+            {inAws.length > 0 && (
+                <section className={cn(panel, 'max-w-3xl space-y-3')}>
+                    <SectionHeader title="In AWS" />
+                    <ItemList
+                        items={inAws}
+                        onKeep={
+                            hasStopped && !submitting
+                                ? (item) => post(`/removals/${removal.id}/keep/${item.key}`)
+                                : undefined
+                        }
+                    />
+                </section>
+            )}
+
             <section className={cn(panel, 'max-w-3xl space-y-3')}>
                 <SectionHeader title="On the Shared Server" />
-                <ul className="divide-y divide-zinc-200 text-sm dark:divide-zinc-700">
-                    {removal.items.map((item) => (
-                        <li key={item.key} className="space-y-1 py-2">
-                            <div className="flex items-center gap-3">
-                                <span className="font-medium text-zinc-800 dark:text-white">{item.label}</span>
-                                <Badge variant={ITEM_COLORS[item.status]} className="ms-auto">
-                                    {ITEM_LABELS[item.status]}
-                                </Badge>
-                            </div>
-                            {item.status === 'failed' && item.detail && (
-                                <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">
-                                    {item.detail}
-                                </pre>
-                            )}
-                        </li>
-                    ))}
-                </ul>
+                <ItemList items={removal.items.filter((item) => !AWS_ITEMS.includes(item.key))} />
             </section>
 
             <section className={cn(panel, 'max-w-3xl space-y-3')}>

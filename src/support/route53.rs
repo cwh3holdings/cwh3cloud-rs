@@ -1,7 +1,8 @@
 //! Points Sites' Domains at the Shared Server in Route 53, with the Console's own AWS key.
 //!
-//! The Console only ever adds A records. A name that already points somewhere else is left
-//! alone and refused, and nothing here creates a hosted zone, which would cost money.
+//! The Console only adds records, and deletes ones that point at this server or at a Site's CDN
+//! when the Site is removed. A name that already points somewhere else is left alone and refused,
+//! and nothing here creates a hosted zone, which would cost money.
 
 use crate::support::aws::{Aws, Request, blocks, escape, first, unescape};
 use crate::support::shared_server;
@@ -198,6 +199,65 @@ pub async fn point_at_cloudfront(name: &str, distribution: &str) -> Result<Strin
     ))
 }
 
+/// What became of a record that should go.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Deleted {
+    /// It is gone, or was never there.
+    Gone,
+    /// Holds why it was left alone, as the end of a sentence about the name.
+    Kept(String),
+}
+
+/// Deletes the Domain's A record if it points at the Shared Server, and leaves any other alone.
+pub async fn stop_pointing_at_server(aws: &Aws, domain: &str) -> Result<Deleted, String> {
+    let ip = shared_server::public_ipv4().await.ok_or_else(|| {
+        "The Console couldn't work out the Shared Server's IP address. Set SHARED_SERVER_IP.".to_owned()
+    })?;
+    delete_records(aws, domain, &["A"], &ip).await
+}
+
+/// Deletes the alias records that point `name` at a CloudFront distribution, and no others.
+pub async fn stop_pointing_at_cloudfront(aws: &Aws, name: &str, distribution: &str) -> Result<Deleted, String> {
+    delete_records(aws, name, &["A", "AAAA"], distribution).await
+}
+
+/// Deletes the CNAME record `name` → `value`, and no other.
+pub async fn delete_cname(aws: &Aws, name: &str, value: &str) -> Result<Deleted, String> {
+    delete_records(aws, name, &["CNAME"], value).await
+}
+
+/// Deletes the records at `name` of these types whose only value is `target`.
+async fn delete_records(aws: &Aws, name: &str, kinds: &[&str], target: &str) -> Result<Deleted, String> {
+    let route53 = Route53 { aws: aws.clone() };
+    let Some((zone, _)) = route53.hosted_zone_for(name).await? else {
+        return Ok(Deleted::Kept("isn't in Route 53".to_owned()));
+    };
+    let body = route53.record_sets(&zone, name).await?;
+    let mut ours = Vec::new();
+    let mut elsewhere = Vec::new();
+    for (record, xml) in record_sets_named(&body, &fqdn(name)) {
+        if !matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME") {
+            continue;
+        }
+        // The Console never makes a record with a routing policy, which has an identifier.
+        let is_ours = kinds.contains(&record.kind.as_str())
+            && record.values.len() == 1
+            && fqdn(&record.values[0]) == fqdn(target)
+            && first(xml, "SetIdentifier").is_none();
+        if is_ours {
+            ours.push(xml);
+        } else {
+            elsewhere.extend(record.values);
+        }
+    }
+    if !ours.is_empty() {
+        route53.delete(&zone, &ours).await?;
+    } else if !elsewhere.is_empty() {
+        return Ok(Deleted::Kept(format!("points at {}", elsewhere.join(", "))));
+    }
+    Ok(Deleted::Gone)
+}
+
 /// Whether one of the account's public hosted zones holds `domain`. `false` without an AWS key.
 pub async fn holds(domain: &str) -> bool {
     zone_name_for(domain).await.is_some()
@@ -289,16 +349,40 @@ impl Route53 {
 
     /// The record sets at exactly `domain`.
     async fn records_named(&self, zone: &str, domain: &str) -> Result<Vec<Record>, String> {
-        let name = fqdn(domain);
-        let body = self
-            .send(
-                "GET",
-                &format!("/{VERSION}/hostedzone/{zone}/rrset"),
-                &[("maxitems", "50"), ("name", &name)],
-                "",
-            )
-            .await?;
-        Ok(parse_records(&body, &name))
+        let body = self.record_sets(zone, domain).await?;
+        Ok(parse_records(&body, &fqdn(domain)))
+    }
+
+    /// Route 53's own list of record sets, which starts at `domain`.
+    async fn record_sets(&self, zone: &str, domain: &str) -> Result<String, String> {
+        self.send(
+            "GET",
+            &format!("/{VERSION}/hostedzone/{zone}/rrset"),
+            &[("maxitems", "50"), ("name", &fqdn(domain))],
+            "",
+        )
+        .await
+    }
+
+    /// Deletes record sets, given exactly as Route 53 listed them, which it asks for.
+    async fn delete(&self, zone: &str, record_sets: &[&str]) -> Result<(), String> {
+        let changes: String = record_sets
+            .iter()
+            .map(|set| format!("<Change><Action>DELETE</Action><ResourceRecordSet>{set}</ResourceRecordSet></Change>"))
+            .collect();
+        let body = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+                r#"<ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/{version}/">"#,
+                "<ChangeBatch><Comment>Deleted by the CWH3 Cloud Console</Comment><Changes>{changes}</Changes>",
+                "</ChangeBatch></ChangeResourceRecordSetsRequest>",
+            ),
+            version = VERSION,
+            changes = changes,
+        );
+        self.send("POST", &format!("/{VERSION}/hostedzone/{zone}/rrset"), &[], &body)
+            .await
+            .map(|_| ())
     }
 
     /// Adds an A record and returns the id of the change, for [`Self::wait_until_live`].
@@ -409,6 +493,14 @@ fn fqdn(domain: &str) -> String {
 }
 
 fn parse_records(xml: &str, name: &str) -> Vec<Record> {
+    record_sets_named(xml, name)
+        .into_iter()
+        .map(|(record, _)| record)
+        .collect()
+}
+
+/// The record sets at exactly `name`, each with its own XML.
+fn record_sets_named<'a>(xml: &'a str, name: &str) -> Vec<(Record, &'a str)> {
     blocks(xml, "ResourceRecordSet")
         .into_iter()
         .filter(|set| {
@@ -423,7 +515,7 @@ fn parse_records(xml: &str, name: &str) -> Vec<Record> {
             if let Some(alias) = blocks(set, "AliasTarget").first() {
                 values.extend(first(alias, "DNSName").map(unescape));
             }
-            Some(Record { kind, values })
+            Some((Record { kind, values }, set))
         })
         .collect()
 }

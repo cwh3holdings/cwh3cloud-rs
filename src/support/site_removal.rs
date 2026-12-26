@@ -6,8 +6,11 @@ use laravel::process::Process;
 use serde::Serialize;
 
 use crate::models::{Leftover, Site};
-use crate::support::aws::REGION;
-use crate::support::site_aws;
+use crate::support::aws::{Aws, REGION};
+use crate::support::route53::{self, Deleted};
+use crate::support::shared_server::console_domain;
+use crate::support::site_aws::{self, RemoveAccess, SiteAws};
+use crate::support::site_cdn::{CdnRemoval, SiteCdn};
 
 /// The root script the Console runs through sudo to take a Site offline or remove it
 /// (docs/adr/0006).
@@ -62,10 +65,12 @@ fn parse(output: &str) -> ServerState {
     state
 }
 
-/// What the Site has outside the Shared Server, which removing it leaves alone.
+/// What the Site has outside the Shared Server. Removing it leaves these alone, unless one is
+/// among [`SiteRemoval::AWS_ITEMS`] and chosen.
 pub fn leftovers(site: &Site) -> Vec<Leftover> {
     let console = format!("https://{REGION}.console.aws.amazon.com");
     let mut leftovers = vec![Leftover {
+        key: "dns".to_owned(),
         label: "DNS records".to_owned(),
         names: site.all_domains().map(str::to_owned).collect(),
         url: site
@@ -77,6 +82,7 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
     }];
     if let Some(distribution) = &site.cdn_distribution_id {
         leftovers.push(Leftover {
+            key: "cdn".to_owned(),
             label: "CDN".to_owned(),
             names: site
                 .cdn_domain
@@ -89,6 +95,7 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
     }
     if let Some(bucket) = &site.storage_bucket {
         leftovers.push(Leftover {
+            key: "bucket".to_owned(),
             label: "S3 bucket and its files".to_owned(),
             names: vec![bucket.clone()],
             url: Some(format!("{console}/s3/buckets/{bucket}")),
@@ -97,6 +104,7 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
     if site.storage_status.is_some() || site.email_status.is_some() {
         let user = site_aws::user_name(site);
         leftovers.push(Leftover {
+            key: "user".to_owned(),
             label: "AWS user and its key".to_owned(),
             url: Some(format!("{console}/iam/home#/users/details/{user}")),
             names: vec![user],
@@ -104,18 +112,91 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
     }
     if !site.email_domains.0.is_empty() {
         leftovers.push(Leftover {
+            key: "email".to_owned(),
             label: "Email domains in Amazon SES".to_owned(),
             names: site.email_domains.0.clone(),
             url: Some(format!("{console}/ses/home#/identities")),
         });
     }
     leftovers.push(Leftover {
+        key: "repository".to_owned(),
         label: "GitHub repository".to_owned(),
         names: vec![site.repository.clone()],
         url: Some(format!("https://github.com/{}", site.repository)),
     });
 
     leftovers
+}
+
+/// Whether the Console may remove things in AWS, or `None` without an AWS key or a domain of its
+/// own to know them by.
+pub async fn aws_access() -> Option<RemoveAccess> {
+    Some(
+        SiteAws::new(Aws::from_config()?)
+            .remove_access(&console_domain()?)
+            .await,
+    )
+}
+
+/// How removing something in AWS went.
+pub enum AwsRemoval {
+    Removed {
+        /// What was left alone, and why, for the report.
+        note: Option<String>,
+        /// The Domains whose DNS record is still there.
+        domains_left: Vec<String>,
+    },
+    /// AWS needs a few minutes. Holds what for.
+    Waits(String),
+    Failed(String),
+}
+
+/// Removes one of [`SiteRemoval::AWS_ITEMS`]. Safe to repeat.
+///
+/// [`SiteRemoval::AWS_ITEMS`]: crate::models::SiteRemoval::AWS_ITEMS
+pub async fn remove_from_aws(site: &Site, key: &str) -> AwsRemoval {
+    let (Some(aws), Some(console)) = (Aws::from_config(), console_domain()) else {
+        return AwsRemoval::Failed("The Console has no AWS key.".to_owned());
+    };
+    match key {
+        "dns" => remove_dns_records(&aws, site).await,
+        "cdn" => match SiteCdn::new(aws).remove(site, &console).await {
+            Ok(CdnRemoval::Done(kept)) => AwsRemoval::Removed {
+                note: (!kept.is_empty()).then(|| format!("Left alone:\n{}", kept.join("\n"))),
+                domains_left: Vec::new(),
+            },
+            Ok(CdnRemoval::Waits(reason)) => AwsRemoval::Waits(reason),
+            Err(refusal) => AwsRemoval::Failed(refusal.message),
+        },
+        "user" => match SiteAws::new(aws).remove_user(site, &console).await {
+            Ok(()) => AwsRemoval::Removed {
+                note: None,
+                domains_left: Vec::new(),
+            },
+            Err(refusal) => AwsRemoval::Failed(refusal.message),
+        },
+        _ => AwsRemoval::Failed(format!("The Console can't remove \"{key}\".")),
+    }
+}
+
+/// Deletes the A record of each of the Site's Domains that points at this server.
+async fn remove_dns_records(aws: &Aws, site: &Site) -> AwsRemoval {
+    let mut notes = Vec::new();
+    let mut domains_left = Vec::new();
+    for domain in site.all_domains().filter(|domain| !domain.is_empty()) {
+        match route53::stop_pointing_at_server(aws, domain).await {
+            Ok(Deleted::Gone) => {}
+            Ok(Deleted::Kept(reason)) => {
+                notes.push(format!("{domain}, which {reason}."));
+                domains_left.push(domain.to_owned());
+            }
+            Err(reason) => return AwsRemoval::Failed(format!("{domain}: {reason}")),
+        }
+    }
+    AwsRemoval::Removed {
+        note: (!notes.is_empty()).then(|| format!("Left alone:\n{}", notes.join("\n"))),
+        domains_left,
+    }
 }
 
 #[cfg(test)]
