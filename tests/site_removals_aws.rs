@@ -3,9 +3,10 @@ use std::sync::{Arc, Mutex};
 
 use app::jobs::RemoveSite;
 use app::models::{ItemStatus, RemovalAction, SetupStatus, Site, SiteRemoval, User};
+use app::support::site_removal::{self, CheckState};
 use laravel::db::Json;
 use laravel::http::client::{self, HttpFake, Request};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::process;
 use laravel::testing::prelude::*;
 
@@ -40,6 +41,8 @@ struct Cloud {
     certificate: bool,
     user: bool,
     changes: Vec<&'static str>,
+    /// Whether AWS answers questions about DNS records.
+    dns_answers: bool,
 }
 
 impl Cloud {
@@ -62,6 +65,7 @@ impl Cloud {
             certificate: true,
             user: true,
             changes: Vec::new(),
+            dns_answers: true,
         }))
     }
 
@@ -97,6 +101,9 @@ fn route53(cloud: &mut Cloud, request: &Request) -> client::FakeResponse {
             cloud.records.remove(&found);
         }
         return client::response().body("<R><ChangeInfo><Id>/change/C1</Id></ChangeInfo></R>");
+    }
+    if !cloud.dns_answers {
+        return error(400, "Throttling");
     }
     if request.url().contains("/rrset") {
         let sets: String = cloud
@@ -448,6 +455,94 @@ async fn removing_in_aws_needs_the_permission(app: Application) -> laravel::Resu
 
     processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-remove demo remove *");
     assert!(removal().await?.removing_at.is_none());
+    assert_eq!(cloud.lock().unwrap().names().len(), 6);
+
+    Ok(())
+}
+
+/// What the Remove Site page says about each thing in AWS, as key, name and state.
+async fn checks() -> laravel::Result<Vec<(&'static str, String, CheckState)>> {
+    let site = Site::query().first_or_fail().await?;
+    Ok(site_removal::checks(&site, true)
+        .await
+        .into_iter()
+        .map(|check| (check.key, check.name, check.state))
+        .collect())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn the_page_says_what_can_be_removed(app: Application) -> laravel::Result<()> {
+    let user = ready_to_remove().await?;
+    let mut site = Site::query().first_or_fail().await?;
+    update!(site {
+        redirect_domains: Json(vec!["demo.example.org".to_owned(), "old.example.com".to_owned()])
+    })
+    .await?;
+    let cloud = Cloud::new();
+    let _http = fake(&cloud);
+    let _processes = server();
+    let check = |key, name: &str, state| (key, name.to_owned(), state);
+
+    assert_eq!(
+        checks().await?,
+        [
+            check("dns", "demo.example.com", CheckState::Removable),
+            check("dns", "www.example.com", CheckState::Stays),
+            check("dns", "demo.example.org", CheckState::Stays),
+            check("dns", "old.example.com", CheckState::Gone),
+            check("cdn_record", "cdn.example.com", CheckState::Removable),
+            check("cdn", "E1", CheckState::Removable),
+            check("user", "cwh3-site-demo", CheckState::Removable),
+        ]
+    );
+    app.get("/sites/demo/remove")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_see("Points at 198.51.100.1")
+        .assert_see("so remove it where you manage its DNS");
+
+    // Not being able to ask isn't the same as not being in Route 53.
+    cloud.lock().unwrap().dns_answers = false;
+    cloud.lock().unwrap().owner = "other.example.com";
+    let states: Vec<CheckState> = checks().await?.into_iter().map(|(_, _, state)| state).collect();
+    assert_eq!(states[..5], [CheckState::Unknown; 5]);
+    assert_eq!(states[5..], [CheckState::Stays; 2]);
+    assert!(cloud.lock().unwrap().changes.is_empty());
+    assert_eq!(cloud.lock().unwrap().names().len(), 6);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn records_outside_route53_dont_end_as_removed(app: Application) -> laravel::Result<()> {
+    let user = ready_to_remove().await?;
+    let mut site = Site::query().first_or_fail().await?;
+    update!(site {
+        domain: "demo.example.org",
+        aliases: Json(Vec::new()),
+        cdn_domain: Some("cdn.example.org".to_owned()),
+    })
+    .await?;
+    let cloud = Cloud::new();
+    cloud.lock().unwrap().enabled = false;
+    let _http = fake(&cloud);
+    let _processes = server();
+
+    remove(&app, &user, &["dns", "cdn"]).await;
+
+    let done = removal().await?;
+    assert_eq!(done.status, SetupStatus::Succeeded);
+    assert_eq!(status(&done, "dns"), Some(ItemStatus::Kept));
+    assert_eq!(status(&done, "cdn"), Some(ItemStatus::Removed));
+    let left: Vec<(&str, &str)> = done
+        .leftovers
+        .0
+        .iter()
+        .map(|leftover| (leftover.key.as_str(), leftover.names[0].as_str()))
+        .collect();
+    assert!(left.contains(&("dns", "demo.example.org")));
+    assert!(left.contains(&("cdn_record", "cdn.example.org")));
     assert_eq!(cloud.lock().unwrap().names().len(), 6);
 
     Ok(())

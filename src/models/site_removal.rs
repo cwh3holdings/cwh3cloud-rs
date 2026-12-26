@@ -24,7 +24,8 @@ pub enum ItemStatus {
     Removing,
     Removed,
     Failed,
-    /// It couldn't be removed, and a person chose to go on without that.
+    /// It is still there: the Console leaves it alone, or it couldn't be removed and a person chose
+    /// to go on without that.
     Kept,
 }
 

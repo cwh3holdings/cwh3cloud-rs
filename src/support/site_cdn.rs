@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::models::Site;
 use crate::support::aws::{Aws, REGION, Refusal, Request, blocks, escape, first, hex, unescape};
-use crate::support::route53::{self, Deleted};
+use crate::support::route53::{self, Deleted, Kept};
 use crate::support::site_aws::OWNER_TAG;
 use crate::support::site_storage::SiteStorage;
 
@@ -66,6 +66,17 @@ pub struct Distribution {
 pub enum CdnRemoval {
     /// AWS needs a few minutes before the next step. Holds what for.
     Waits(String),
+    Done {
+        /// What was left alone, and why.
+        kept: Vec<String>,
+        /// Why the CDN domain's own DNS record was, if it was.
+        record: Option<Kept>,
+    },
+}
+
+enum CertificateRemoval {
+    /// AWS still counts something as using it.
+    Waits,
     /// Holds what was left alone, and why.
     Done(Vec<String>),
 }
@@ -404,6 +415,7 @@ impl SiteCdn {
     pub async fn remove(&self, site: &Site, console_domain: &str) -> Result<CdnRemoval, Refusal> {
         let failed = |message: String| Refusal { code: None, message };
         let mut kept = Vec::new();
+        let mut record = None;
 
         if let (Some(domain), Some(distribution)) = (&site.cdn_domain, &site.cdn_distribution_domain) {
             // The distribution is checked first, so nothing changes when it isn't this Console's.
@@ -415,6 +427,7 @@ impl SiteCdn {
                 .map_err(failed)?;
             if let Deleted::Kept(reason) = deleted {
                 kept.push(format!("The DNS record of {domain}, which {reason}."));
+                record = Some(reason);
             }
         }
         if let Some(id) = &site.cdn_distribution_id
@@ -430,16 +443,20 @@ impl SiteCdn {
                 .remove_certificate(domain, arn, site.cdn_distribution_id.as_deref())
                 .await?
             {
-                CdnRemoval::Done(notes) => kept.extend(notes),
-                waits => return Ok(waits),
+                CertificateRemoval::Done(notes) => kept.extend(notes),
+                CertificateRemoval::Waits => {
+                    return Ok(CdnRemoval::Waits(
+                        "Waiting for AWS to see that the certificate isn't used any more.".to_owned(),
+                    ));
+                }
             }
         }
 
-        Ok(CdnRemoval::Done(kept))
+        Ok(CdnRemoval::Done { kept, record })
     }
 
     /// Refuses a distribution that this Console didn't make. One that is gone is fine.
-    async fn check_owner(&self, id: &str, console_domain: &str) -> Result<(), Refusal> {
+    pub async fn check_owner(&self, id: &str, console_domain: &str) -> Result<(), Refusal> {
         let body = match self
             .cloudfront("GET", &format!("/{VERSION}/distribution/{id}"), &[], String::new())
             .await
@@ -565,11 +582,11 @@ impl SiteCdn {
         domain: &str,
         arn: &str,
         distribution_id: Option<&str>,
-    ) -> Result<CdnRemoval, Refusal> {
+    ) -> Result<CertificateRemoval, Refusal> {
         let response = match self.acm("DescribeCertificate", json!({"CertificateArn": arn})).await {
             Ok(response) => response,
             Err(refusal) if refusal.code.as_deref() == Some("ResourceNotFoundException") => {
-                return Ok(CdnRemoval::Done(Vec::new()));
+                return Ok(CertificateRemoval::Done(Vec::new()));
             }
             Err(refusal) => return Err(refusal),
         };
@@ -587,20 +604,19 @@ impl SiteCdn {
                 .iter()
                 .all(|name| name == domain);
         if !covers_only_the_cdn {
-            return Ok(CdnRemoval::Done(vec![format!(
+            return Ok(CertificateRemoval::Done(vec![format!(
                 "The certificate for {domain}, which covers other names too."
             )]));
         }
-        let waits = || CdnRemoval::Waits("Waiting for AWS to see that the certificate isn't used any more.".to_owned());
         let users = strings(&certificate["InUseBy"]);
         if !users.is_empty() {
             // AWS takes a while to notice that the distribution is gone.
             let only_the_cdn = distribution_id
                 .is_some_and(|id| users.iter().all(|user| user.ends_with(&format!(":distribution/{id}"))));
             return Ok(if only_the_cdn {
-                waits()
+                CertificateRemoval::Waits
             } else {
-                CdnRemoval::Done(vec![format!(
+                CertificateRemoval::Done(vec![format!(
                     "The certificate for {domain}, which something else in AWS uses."
                 )])
             });
@@ -623,10 +639,10 @@ impl SiteCdn {
             }
         }
         match self.acm("DeleteCertificate", json!({"CertificateArn": arn})).await {
-            Ok(_) => Ok(CdnRemoval::Done(kept)),
+            Ok(_) => Ok(CertificateRemoval::Done(kept)),
             Err(refusal) => match refusal.code.as_deref() {
-                Some("ResourceNotFoundException") => Ok(CdnRemoval::Done(kept)),
-                Some("ResourceInUseException") => Ok(waits()),
+                Some("ResourceNotFoundException") => Ok(CertificateRemoval::Done(kept)),
+                Some("ResourceInUseException") => Ok(CertificateRemoval::Waits),
                 _ => Err(refusal),
             },
         }

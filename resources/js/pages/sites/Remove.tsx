@@ -29,6 +29,15 @@ type Action = 'take_offline' | 'put_online' | 'backup' | 'skip_backup' | 'remove
 
 type AwsItem = 'dns' | 'cdn' | 'user';
 
+/** One thing the Console looked up in AWS (site_removal::AwsCheck). */
+type AwsCheck = {
+    key: AwsItem | 'cdn_record';
+    name: string;
+    state: 'removable' | 'stays' | 'gone' | 'unknown';
+    reason: string | null;
+    url: string | null;
+};
+
 type Props = {
     site: { name: string; offline_at: string | null };
     /** Null until the Site is taken offline for the first time. */
@@ -50,7 +59,9 @@ type Props = {
     } | null;
     /** Whether the Console may remove things in AWS. Null without an AWS key, and while a step runs. */
     aws: { state: 'ready' } | { state: 'missing'; paste: string } | { state: 'unknown'; reason: string } | null;
-    /** The leftovers that can be removed along with the Site. */
+    /** What can be removed there. Null whenever `aws` is. */
+    aws_checks: AwsCheck[] | null;
+    /** The leftovers that may be removed along with the Site. */
     aws_items: AwsItem[];
     items: string[];
     leftovers: Leftover[];
@@ -137,17 +148,37 @@ function ConfirmButton({
 }
 
 const AWS_NOTES: Record<AwsItem, string> = {
-    dns: 'Only records in Route 53 that point at this server. Any others are left, and listed afterwards.',
+    dns: 'Their records in Route 53, which point at this server.',
     cdn: 'Its DNS records, CloudFront distribution and certificate. CloudFront takes a few minutes. The files stay in the bucket.',
     user: 'The user the Site reached its bucket and Amazon SES with, and its key.',
 };
 
 const CLOUDSHELL_URL = 'https://console.aws.amazon.com/cloudshell/home?region=us-east-1';
 
-/** The one-time paste that lets the Console remove things in AWS. */
-function AwsPermission({ aws }: { aws: Exclude<Props['aws'], { state: 'ready' } | null> }) {
+/** Looks everything up in AWS again. */
+function CheckAgain() {
     const [checking, setChecking] = useState(false);
 
+    return (
+        <Button
+            size="sm"
+            variant="outline"
+            disabled={checking}
+            onClick={() =>
+                router.reload({
+                    only: ['aws', 'aws_checks'],
+                    onStart: () => setChecking(true),
+                    onFinish: () => setChecking(false),
+                })
+            }
+        >
+            {checking ? 'Checking…' : 'Check again'}
+        </Button>
+    );
+}
+
+/** The one-time paste that lets the Console remove things in AWS. */
+function AwsPermission({ aws }: { aws: Exclude<Props['aws'], { state: 'ready' } | null> }) {
     return (
         <Alert>
             <AlertTitle>
@@ -172,20 +203,7 @@ function AwsPermission({ aws }: { aws: Exclude<Props['aws'], { state: 'ready' } 
                 ) : (
                     <p>{aws.reason}</p>
                 )}
-                <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={checking}
-                    onClick={() =>
-                        router.reload({
-                            only: ['aws'],
-                            onStart: () => setChecking(true),
-                            onFinish: () => setChecking(false),
-                        })
-                    }
-                >
-                    {checking ? 'Checking…' : 'Check again'}
-                </Button>
+                <CheckAgain />
             </AlertDescription>
         </Alert>
     );
@@ -196,6 +214,7 @@ export default function Remove({
     removal,
     server,
     aws,
+    aws_checks,
     aws_items,
     items,
     leftovers,
@@ -204,6 +223,11 @@ export default function Remove({
 }: Props) {
     const [submitting, setSubmitting] = useState(false);
     const form = useForm({ name: '', password: '', dns: true, cdn: true, user: true });
+    // While a step runs AWS isn't asked, so what it said last stays on the page.
+    const [checks, setChecks] = useState(aws_checks);
+    if (aws_checks !== null && aws_checks !== checks) {
+        setChecks(aws_checks);
+    }
     const isOffline = site.offline_at !== null;
     const waits = is_busy || submitting;
 
@@ -212,7 +236,7 @@ export default function Remove({
             return;
         }
         const timer = window.setInterval(
-            () => router.reload({ only: ['site', 'removal', 'aws', 'is_busy', 'is_backed_up'] }),
+            () => router.reload({ only: ['site', 'removal', 'aws', 'aws_checks', 'is_busy', 'is_backed_up'] }),
             2000,
         );
 
@@ -234,9 +258,9 @@ export default function Remove({
         event.preventDefault();
         form.transform((data) => ({
             ...data,
-            dns: mayRemove && data.dns,
-            cdn: mayRemove && data.cdn,
-            user: mayRemove && data.user,
+            dns: chosen.some((leftover) => leftover.key === 'dns'),
+            cdn: chosen.some((leftover) => leftover.key === 'cdn'),
+            user: chosen.some((leftover) => leftover.key === 'user'),
         }));
         form.post(`/sites/${site.name}/remove`, {
             preserveScroll: true,
@@ -244,11 +268,49 @@ export default function Remove({
         });
     };
 
-    const optional = leftovers.filter((leftover) => aws_items.some((key) => key === leftover.key));
     const mayRemove = aws?.state === 'ready';
-    // Without an AWS key there is nothing to choose, so everything is listed as staying.
-    const hasChoice = optional.length > 0 && (aws !== null || is_busy);
-    const staying = hasChoice ? leftovers.filter((leftover) => !optional.includes(leftover)) : leftovers;
+    const checksOf = (...keys: string[]) => (checks ?? []).filter((check) => keys.includes(check.key));
+    const unknownOf = (key: string) =>
+        checksOf(key, ...(key === 'cdn' ? ['cdn_record'] : [])).filter((check) => check.state === 'unknown');
+    // Offered unless AWS said that none of it can go. Without an AWS key there is nothing to choose.
+    const optional = leftovers
+        .filter((leftover) => aws_items.some((key) => key === leftover.key) && (aws !== null || is_busy))
+        .filter((leftover) => {
+            const found = checksOf(leftover.key);
+
+            return (
+                found.length === 0 || found.some((check) => check.state === 'removable' || check.state === 'unknown')
+            );
+        })
+        .map((leftover) =>
+            leftover.key === 'dns' && checks !== null
+                ? {
+                      ...leftover,
+                      names: checksOf('dns')
+                          .filter((check) => check.state === 'removable' || check.state === 'unknown')
+                          .map((check) => check.name),
+                  }
+                : leftover,
+        );
+    const isOptional = (key: string) => optional.some((leftover) => leftover.key === key);
+    const canRemove = (key: string) =>
+        mayRemove && checksOf(key).some((check) => check.state === 'removable') && unknownOf(key).length === 0;
+    const chosen = optional.filter((leftover) => canRemove(leftover.key) && form.data[leftover.key as AwsItem]);
+    const cdnRecord = checksOf('cdn_record')[0];
+    const staying = [
+        ...checksOf('dns')
+            .filter((check) => check.state === 'stays')
+            .map((check) => ({ ...check, label: 'DNS record', names: [check.name], note: check.reason })),
+        ...(isOptional('cdn') && cdnRecord?.state === 'stays'
+            ? [{ ...cdnRecord, label: "The CDN's DNS record", names: [cdnRecord.name], note: cdnRecord.reason }]
+            : []),
+        ...leftovers
+            .filter((leftover) => !isOptional(leftover.key))
+            .filter((leftover) => leftover.key !== 'dns' || checksOf('dns').length === 0)
+            .filter((leftover) => !checksOf(leftover.key).some((check) => check.state === 'gone'))
+            .map((leftover) => ({ ...leftover, note: checksOf(leftover.key)[0]?.reason })),
+    ];
+    const gone = checksOf('dns', 'cdn', 'user').filter((check) => check.state === 'gone');
 
     const services = [
         server?.queue && 'queue worker',
@@ -290,39 +352,78 @@ export default function Remove({
                     {server?.storage_bytes != null && ` (${formatBytes(server.storage_bytes)})`} are kept on the server
                     for 30 days, where only root can read them, and are then deleted.
                 </Text>
-                {hasChoice && (
+                {optional.length > 0 && (
                     <>
                         <Text>Removed in AWS as well, if ticked:</Text>
                         <ul className="space-y-3 text-sm">
                             {optional.map((leftover) => {
                                 const key = leftover.key as AwsItem;
+                                const unknown = unknownOf(key);
 
                                 return (
                                     <li key={key}>
-                                        <label className="flex items-start gap-3">
+                                        <label className="flex flex-wrap items-start gap-x-3 gap-y-1 sm:flex-nowrap">
                                             <Checkbox
                                                 className="mt-0.5"
-                                                checked={mayRemove && form.data[key]}
-                                                disabled={!mayRemove || waits}
+                                                checked={canRemove(key) && form.data[key]}
+                                                disabled={!canRemove(key) || waits}
                                                 onCheckedChange={(checked) => form.setData(key, checked === true)}
                                             />
-                                            <span className="min-w-0">
+                                            <span className="min-w-0 grow basis-4/5 sm:basis-0">
                                                 <span className="font-medium text-zinc-800 dark:text-white">
                                                     {leftover.label}
                                                 </span>{' '}
                                                 <span className="font-mono text-xs break-all text-zinc-500 dark:text-zinc-400">
                                                     {leftover.names.join(', ')}
                                                 </span>
-                                                <span className="block text-zinc-500 dark:text-zinc-400">
-                                                    {AWS_NOTES[key]}
-                                                </span>
+                                                {(key !== 'dns' || unknown.length === 0) && (
+                                                    <span className="block text-zinc-500 dark:text-zinc-400">
+                                                        {key === 'cdn' && cdnRecord?.state === 'stays'
+                                                            ? 'Its CloudFront distribution and certificate. CloudFront takes a few minutes. The files stay in the bucket.'
+                                                            : AWS_NOTES[key]}
+                                                    </span>
+                                                )}
+                                                {unknown.map((check) => (
+                                                    <span
+                                                        key={check.name}
+                                                        className="block text-zinc-500 dark:text-zinc-400"
+                                                    >
+                                                        {check.name}: {check.reason}
+                                                    </span>
+                                                ))}
                                             </span>
+                                            {mayRemove && (
+                                                <Badge
+                                                    variant={unknown.length > 0 ? 'amber' : 'green'}
+                                                    className="max-sm:ms-7"
+                                                >
+                                                    {unknown.length > 0 ? "Couldn't check" : 'Can be removed'}
+                                                </Badge>
+                                            )}
                                         </label>
                                     </li>
                                 );
                             })}
                         </ul>
                         {aws !== null && aws.state !== 'ready' && <AwsPermission aws={aws} />}
+                        {mayRemove && optional.some((leftover) => unknownOf(leftover.key).length > 0) && (
+                            <div className="space-y-2">
+                                <Text>What couldn't be checked can't be ticked, and stays.</Text>
+                                <CheckAgain />
+                            </div>
+                        )}
+                    </>
+                )}
+                {gone.length > 0 && (
+                    <>
+                        <Text>Nothing to remove for these:</Text>
+                        <ul className="list-disc space-y-1 ps-6 text-sm text-zinc-600 dark:text-zinc-300">
+                            {gone.map((check) => (
+                                <li key={check.name}>
+                                    <span className="font-mono text-xs break-all">{check.name}</span>: {check.reason}
+                                </li>
+                            ))}
+                        </ul>
                     </>
                 )}
                 <Text>Not removed. These stay as they are, and you can remove them yourself:</Text>
@@ -391,13 +492,8 @@ export default function Remove({
             <Step number={4} title="Remove it">
                 <Text>
                     Removes the Site from the Shared Server
-                    {mayRemove &&
-                        optional.some((leftover) => form.data[leftover.key as AwsItem]) &&
-                        `, and from AWS its ${new Intl.ListFormat('en').format(
-                            optional
-                                .filter((leftover) => form.data[leftover.key as AwsItem])
-                                .map((leftover) => leftover.label),
-                        )}`}
+                    {chosen.length > 0 &&
+                        `, and from AWS its ${new Intl.ListFormat('en').format(chosen.map((leftover) => leftover.label))}`}
                     . This can't be undone.
                 </Text>
                 <form onSubmit={remove} className="max-w-sm space-y-4">

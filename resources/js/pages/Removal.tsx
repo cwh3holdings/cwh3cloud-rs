@@ -36,7 +36,7 @@ const ITEM_LABELS = {
     removing: 'Removing…',
     removed: 'Removed',
     failed: 'Failed',
-    kept: 'Kept',
+    kept: 'Not removed',
 };
 
 function ItemList({ items, onKeep }: { items: Item[]; onKeep?: (item: Item) => void }) {
@@ -56,7 +56,7 @@ function ItemList({ items, onKeep }: { items: Item[]; onKeep?: (item: Item) => v
                         </pre>
                     )}
                     {AWS_ITEMS.includes(item.key) &&
-                        (item.status === 'removing' || item.status === 'removed') &&
+                        ['removing', 'removed', 'kept'].includes(item.status) &&
                         item.detail && (
                             <p className="whitespace-pre-line text-zinc-500 dark:text-zinc-400">{item.detail}</p>
                         )}
