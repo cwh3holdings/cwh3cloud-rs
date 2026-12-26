@@ -1,6 +1,6 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { ChevronRight, RadioTower, Undo2 } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { AppLayout } from '@/components/layouts';
 import { Heading, Text, TextLink, linkedPanel, panel } from '@/components/typography';
@@ -120,18 +120,25 @@ function RevertButton({ site, deployment, disabled }: { site: Site; deployment: 
     );
 }
 
+function isLiveDeployment(site: Site, deployment: Deployment): boolean {
+    return deployment.release !== null && deployment.release === site.live_release;
+}
+
 function DeploymentEntry({
     site,
     deployment,
     isFirst,
     isBusy,
+    canDeployAgain,
 }: {
     site: Site;
     deployment: Deployment;
     isFirst: boolean;
     isBusy: boolean;
+    /** Whether the live Deployment offers its Build again, because Deploy is off. */
+    canDeployAgain: boolean;
 }) {
-    const isLive = deployment.release !== null && deployment.release === site.live_release;
+    const isLive = isLiveDeployment(site, deployment);
 
     return (
         <details
@@ -164,6 +171,19 @@ function DeploymentEntry({
                     <Text>
                         {deployment.trigger === 'push' ? 'Push' : 'Manual'} · {timeAgo(deployment.created_at)}
                     </Text>
+                    {isLive && canDeployAgain && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                router.post(`/sites/${site.name}/deployments`);
+                            }}
+                        >
+                            Deploy again
+                        </Button>
+                    )}
                     {deployment.status === 'succeeded' &&
                         !isLive &&
                         (deployment.can_revert ? (
@@ -259,6 +279,7 @@ export default function Show({
     service_rows,
     database,
     github_is_configured,
+    newest_build_is_live,
 }: {
     site: Site;
     deployments: Deployment[];
@@ -270,6 +291,8 @@ export default function Show({
     service_rows: ServiceRow[];
     database: { name: string; size: number | null; connections: number } | null;
     github_is_configured: boolean;
+    /** Missing until GitHub has been asked, right after the page opens. */
+    newest_build_is_live?: boolean;
 }) {
     useEffect(() => {
         if (!is_busy) {
@@ -293,6 +316,24 @@ export default function Show({
         );
         return () => window.clearInterval(timer);
     }, []);
+
+    // Asks again whether there is a newer Build: once a minute, and as soon as a Deployment ends.
+    const wasBusy = useRef(is_busy);
+    useEffect(() => {
+        const ask = () => router.reload({ only: ['newest_build_is_live'] });
+        if (wasBusy.current && !is_busy) {
+            ask();
+        }
+        wasBusy.current = is_busy;
+        const timer = window.setInterval(ask, 60_000);
+        return () => window.clearInterval(timer);
+    }, [is_busy]);
+
+    const canDeploy = github_is_configured || is_console;
+    // Without the live Deployment in the list there is no Deploy again, so Deploy stays on.
+    const hasDeployAgain =
+        !is_console && deployments.some((entry) => entry.kind === 'deploy' && isLiveDeployment(site, entry));
+    const isUpToDate = newest_build_is_live === true && (is_console || hasDeployAgain);
 
     const domains = useDomainProgress(site.name, domain_statuses);
     const mainDomain = domains.find((status) => status.domain === site.domain);
@@ -319,12 +360,15 @@ export default function Show({
                 </>
             }
             actions={
-                <Button
-                    disabled={is_busy || !(github_is_configured || is_console)}
-                    onClick={() => router.post(`/sites/${site.name}/deployments`)}
-                >
-                    Deploy
-                </Button>
+                <div className="flex items-center gap-3">
+                    {canDeploy && isUpToDate && !is_busy && <Text>The newest Build is live</Text>}
+                    <Button
+                        disabled={is_busy || !canDeploy || isUpToDate || newest_build_is_live === undefined}
+                        onClick={() => router.post(`/sites/${site.name}/deployments`)}
+                    >
+                        Deploy
+                    </Button>
+                </div>
             }
         >
             {!github_is_configured && !is_console && (
@@ -563,6 +607,7 @@ export default function Show({
                                 deployment={deployment}
                                 isFirst={index === 0}
                                 isBusy={is_busy}
+                                canDeployAgain={canDeploy && isUpToDate && !is_console}
                             />
                         ) : (
                             <RevertEntry key={deployment.id} revert={deployment} deployments={deployments} />

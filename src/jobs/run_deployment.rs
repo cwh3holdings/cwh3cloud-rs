@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 
 use crate::jobs::UpdateServerIfChanged;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, Site, console_release_commit};
-use crate::support::{console_update, github};
+use crate::support::{console_update, github, newest_build};
 
 /// Runs a Deploy or a Revert through the Shared Server's root scripts, and records its log.
 ///
@@ -133,6 +133,8 @@ impl RunDeployment {
                     console_update::forget().await;
                     // The new Build checks, once it is running, whether its server setup differs.
                     UpdateServerIfChanged.dispatch().delay(1.minutes()).await?;
+                } else {
+                    newest_build::forget(&site).await;
                 }
                 update!(deployment {
                     release: Some(live.release)
