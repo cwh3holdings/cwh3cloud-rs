@@ -6,8 +6,8 @@ use laravel::process::Process;
 use serde::Serialize;
 
 use crate::models::{Leftover, Site};
-use crate::support::aws::{Aws, REGION};
-use crate::support::route53::{self, Deleted};
+use crate::support::aws::{Aws, REGION, Refusal};
+use crate::support::route53::{self, Deleted, Kept, Prospect};
 use crate::support::shared_server::console_domain;
 use crate::support::site_aws::{self, RemoveAccess, SiteAws};
 use crate::support::site_cdn::{CdnRemoval, SiteCdn};
@@ -78,7 +78,7 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
             .0
             .values()
             .any(|note| note.outcome.is_in_route53())
-            .then(|| format!("{console}/route53/v2/hostedzones")),
+            .then(hosted_zones_url),
     }];
     if let Some(distribution) = &site.cdn_distribution_id {
         leftovers.push(Leftover {
@@ -128,6 +128,14 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
     leftovers
 }
 
+fn hosted_zones_url() -> String {
+    format!("https://{REGION}.console.aws.amazon.com/route53/v2/hostedzones")
+}
+
+fn left_alone(notes: &[String]) -> Option<String> {
+    (!notes.is_empty()).then(|| format!("Left alone:\n{}", notes.join("\n")))
+}
+
 /// Whether the Console may remove things in AWS, or `None` without an AWS key or a domain of its
 /// own to know them by.
 pub async fn aws_access() -> Option<RemoveAccess> {
@@ -138,13 +146,129 @@ pub async fn aws_access() -> Option<RemoveAccess> {
     )
 }
 
+/// Whether removing something in AWS would work, as far as AWS can say beforehand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Removable,
+    /// It is there, and the Console leaves it alone.
+    Stays,
+    /// It isn't there, so there is nothing to remove.
+    Gone,
+    /// AWS couldn't be asked.
+    Unknown,
+}
+
+/// One thing the Remove Site page looked up in AWS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AwsCheck {
+    /// The one of [`SiteRemoval::AWS_ITEMS`] it goes with, or `cdn_record` for the CDN domain's
+    /// DNS record.
+    ///
+    /// [`SiteRemoval::AWS_ITEMS`]: crate::models::SiteRemoval::AWS_ITEMS
+    pub key: &'static str,
+    pub name: String,
+    pub state: CheckState,
+    /// Why it can't be removed, or couldn't be checked.
+    pub reason: Option<String>,
+    /// Where to look at a DNS record that stays, if it is in Route 53.
+    pub url: Option<String>,
+}
+
+/// Looks up what can be removed in AWS along with the Site, and changes nothing. DNS records can
+/// be checked with the key the Console always had; the rest only once it `may_remove`.
+pub async fn checks(site: &Site, may_remove: bool) -> Vec<AwsCheck> {
+    let (Some(aws), Some(console)) = (Aws::from_config(), console_domain()) else {
+        return Vec::new();
+    };
+    let domains: Vec<&str> = site.all_domains().filter(|domain| !domain.is_empty()).collect();
+    let cdn = site.cdn_domain.as_deref().zip(site.cdn_distribution_domain.as_deref());
+    let distribution = site.cdn_distribution_id.as_deref().filter(|_| may_remove);
+    let has_user = may_remove && (site.storage_status.is_some() || site.email_status.is_some());
+
+    let (records, distribution, user) = tokio::join!(
+        route53::prospects(&aws, &domains, cdn),
+        async {
+            let id = distribution?;
+            let checked = SiteCdn::new(aws.clone()).check_owner(id, &console).await;
+            Some(owned_check("cdn", id.to_owned(), checked.map(|()| true)))
+        },
+        async {
+            if !has_user {
+                return None;
+            }
+            let checked = SiteAws::new(aws.clone()).check_owner(site, &console).await;
+            Some(owned_check("user", site_aws::user_name(site), checked))
+        },
+    );
+    let (domain_records, cdn_record) = records;
+    let mut checks: Vec<AwsCheck> = domains
+        .iter()
+        .zip(domain_records)
+        .map(|(domain, prospect)| record_check("dns", domain, prospect))
+        .collect();
+    if let Some(((domain, _), prospect)) = cdn.zip(cdn_record) {
+        checks.push(record_check("cdn_record", domain, prospect));
+    }
+    checks.extend(distribution);
+    checks.extend(user);
+
+    checks
+}
+
+fn record_check(key: &'static str, domain: &str, prospect: Prospect) -> AwsCheck {
+    let url = matches!(prospect, Prospect::Keeps(Kept::Elsewhere(_))).then(hosted_zones_url);
+    let (state, reason) = match prospect {
+        Prospect::Deletes => (CheckState::Removable, None),
+        Prospect::NoRecord => (CheckState::Gone, Some("Route 53 has no record for it.".to_owned())),
+        Prospect::Keeps(Kept::NotInRoute53) => (
+            CheckState::Stays,
+            Some("Not in this AWS account's Route 53, so remove it where you manage its DNS.".to_owned()),
+        ),
+        Prospect::Keeps(Kept::Elsewhere(target)) => (
+            CheckState::Stays,
+            Some(format!("Points at {target}, so the Console leaves it alone.")),
+        ),
+        Prospect::Unknown(reason) => (CheckState::Unknown, Some(reason)),
+    };
+    AwsCheck {
+        key,
+        name: domain.to_owned(),
+        state,
+        reason,
+        url,
+    }
+}
+
+/// What a look at the owner's label says: whether the thing is there, or why it can't be removed.
+fn owned_check(key: &'static str, name: String, checked: Result<bool, Refusal>) -> AwsCheck {
+    let (state, reason) = match checked {
+        Ok(true) => (CheckState::Removable, None),
+        Ok(false) => (CheckState::Gone, Some("It isn't in AWS any more.".to_owned())),
+        Err(refusal) if refusal.code.as_deref() == Some("NotThisConsoles") => (
+            CheckState::Stays,
+            Some("It isn't labeled as made by this Console, so the Console leaves it alone.".to_owned()),
+        ),
+        Err(refusal) => (CheckState::Unknown, Some(refusal.message)),
+    };
+    AwsCheck {
+        key,
+        name,
+        state,
+        reason,
+        url: None,
+    }
+}
+
 /// How removing something in AWS went.
 pub enum AwsRemoval {
-    Removed {
+    Done {
+        /// Whether anything was removed, rather than all of it left alone.
+        removed: bool,
         /// What was left alone, and why, for the report.
         note: Option<String>,
-        /// The Domains whose DNS record is still there.
-        domains_left: Vec<String>,
+        /// The DNS records that are still there.
+        left: Option<Leftover>,
     },
     /// AWS needs a few minutes. Holds what for.
     Waits(String),
@@ -161,17 +285,24 @@ pub async fn remove_from_aws(site: &Site, key: &str) -> AwsRemoval {
     match key {
         "dns" => remove_dns_records(&aws, site).await,
         "cdn" => match SiteCdn::new(aws).remove(site, &console).await {
-            Ok(CdnRemoval::Done(kept)) => AwsRemoval::Removed {
-                note: (!kept.is_empty()).then(|| format!("Left alone:\n{}", kept.join("\n"))),
-                domains_left: Vec::new(),
+            Ok(CdnRemoval::Done { kept, record }) => AwsRemoval::Done {
+                removed: true,
+                note: left_alone(&kept),
+                left: record.map(|reason| Leftover {
+                    key: "cdn_record".to_owned(),
+                    label: "The CDN's DNS record".to_owned(),
+                    names: site.cdn_domain.iter().cloned().collect(),
+                    url: (reason != Kept::NotInRoute53).then(hosted_zones_url),
+                }),
             },
             Ok(CdnRemoval::Waits(reason)) => AwsRemoval::Waits(reason),
             Err(refusal) => AwsRemoval::Failed(refusal.message),
         },
         "user" => match SiteAws::new(aws).remove_user(site, &console).await {
-            Ok(()) => AwsRemoval::Removed {
+            Ok(()) => AwsRemoval::Done {
+                removed: true,
                 note: None,
-                domains_left: Vec::new(),
+                left: None,
             },
             Err(refusal) => AwsRemoval::Failed(refusal.message),
         },
@@ -182,20 +313,30 @@ pub async fn remove_from_aws(site: &Site, key: &str) -> AwsRemoval {
 /// Deletes the A record of each of the Site's Domains that points at this server.
 async fn remove_dns_records(aws: &Aws, site: &Site) -> AwsRemoval {
     let mut notes = Vec::new();
-    let mut domains_left = Vec::new();
+    let mut names = Vec::new();
+    let mut removed = false;
+    let mut is_in_route53 = false;
     for domain in site.all_domains().filter(|domain| !domain.is_empty()) {
         match route53::stop_pointing_at_server(aws, domain).await {
-            Ok(Deleted::Gone) => {}
+            Ok(Deleted::Now) => removed = true,
+            Ok(Deleted::NoRecord) => notes.push(format!("{domain}, which has no record in Route 53.")),
             Ok(Deleted::Kept(reason)) => {
                 notes.push(format!("{domain}, which {reason}."));
-                domains_left.push(domain.to_owned());
+                names.push(domain.to_owned());
+                is_in_route53 |= reason != Kept::NotInRoute53;
             }
             Err(reason) => return AwsRemoval::Failed(format!("{domain}: {reason}")),
         }
     }
-    AwsRemoval::Removed {
-        note: (!notes.is_empty()).then(|| format!("Left alone:\n{}", notes.join("\n"))),
-        domains_left,
+    AwsRemoval::Done {
+        removed,
+        note: left_alone(&notes),
+        left: (!names.is_empty()).then(|| Leftover {
+            key: "dns".to_owned(),
+            label: "DNS records".to_owned(),
+            names,
+            url: is_in_route53.then(hosted_zones_url),
+        }),
     }
 }
 

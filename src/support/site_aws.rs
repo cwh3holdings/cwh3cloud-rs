@@ -246,19 +246,8 @@ impl SiteAws {
     pub async fn remove_user(&self, site: &Site, console_domain: &str) -> Result<(), Refusal> {
         let user = user_name(site);
         let is_gone = |refusal: &Refusal| refusal.code.as_deref() == Some("NoSuchEntity");
-        let tags = match self.iam(&[("Action", "ListUserTags"), ("UserName", &user)]).await {
-            Ok(tags) => tags,
-            Err(refusal) if is_gone(&refusal) => return Ok(()),
-            Err(refusal) => return Err(refusal),
-        };
-        if owner(&tags).as_deref() != Some(console_domain) {
-            return Err(Refusal {
-                code: Some("NotThisConsoles".to_owned()),
-                message: format!(
-                    "This Console didn't make the IAM user {user} (it has no {OWNER_TAG} tag for {console_domain}), \
-                     so it was left alone."
-                ),
-            });
+        if !self.check_owner(site, console_domain).await? {
+            return Ok(());
         }
 
         let listed = self.iam(&[("Action", "ListAccessKeys"), ("UserName", &user)]).await?;
@@ -287,6 +276,28 @@ impl SiteAws {
             Err(refusal) if !is_gone(&refusal) => Err(refusal),
             _ => Ok(()),
         }
+    }
+
+    /// Whether the Site's IAM user is there. Refuses one that another Console made.
+    pub async fn check_owner(&self, site: &Site, console_domain: &str) -> Result<bool, Refusal> {
+        let user = user_name(site);
+        let is_gone = |refusal: &Refusal| refusal.code.as_deref() == Some("NoSuchEntity");
+        let tags = match self.iam(&[("Action", "ListUserTags"), ("UserName", &user)]).await {
+            Ok(tags) => tags,
+            Err(refusal) if is_gone(&refusal) => return Ok(false),
+            Err(refusal) => return Err(refusal),
+        };
+        if owner(&tags).as_deref() != Some(console_domain) {
+            return Err(Refusal {
+                code: Some("NotThisConsoles".to_owned()),
+                message: format!(
+                    "This Console didn't make the IAM user {user} (it has no {OWNER_TAG} tag for {console_domain}), \
+                     so it was left alone."
+                ),
+            });
+        }
+
+        Ok(true)
     }
 
     async fn iam(&self, fields: &[(&str, &str)]) -> Result<String, Refusal> {

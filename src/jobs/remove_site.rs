@@ -5,7 +5,7 @@ use laravel::process::Process;
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::Timestamp;
 
-use crate::models::{ItemStatus, RemovalAction, SetupStatus, Site, SiteRemoval};
+use crate::models::{ItemStatus, Leftover, RemovalAction, SetupStatus, Site, SiteRemoval};
 use crate::support::site_removal::{self, AwsRemoval, SCRIPT};
 
 /// How soon to look again at something AWS needs time for.
@@ -301,11 +301,11 @@ async fn remove_from_aws(removal: &mut SiteRemoval, index: usize) -> laravel::Re
         .await?;
 
     let (status, detail) = match site_removal::remove_from_aws(&site, &item.key).await {
-        AwsRemoval::Removed { note, domains_left } => {
-            if !domains_left.is_empty() {
-                leave(removal, &site, &item.key, Some(domains_left)).await?;
+        AwsRemoval::Done { removed, note, left } => {
+            if let Some(left) = left {
+                leave(removal, left).await?;
             }
-            (ItemStatus::Removed, note)
+            (if removed { ItemStatus::Removed } else { ItemStatus::Kept }, note)
         }
         AwsRemoval::Failed(reason) => (ItemStatus::Failed, Some(reason)),
         AwsRemoval::Waits(reason) => {
@@ -327,24 +327,11 @@ async fn remove_from_aws(removal: &mut SiteRemoval, index: usize) -> laravel::Re
     Ok(status)
 }
 
-/// Lists something in AWS among what the removed Site leaves behind, under these names if given.
-pub async fn leave(
-    removal: &mut SiteRemoval,
-    site: &Site,
-    key: &str,
-    names: Option<Vec<String>>,
-) -> laravel::Result<()> {
+/// Lists something in AWS among what the removed Site leaves behind.
+pub async fn leave(removal: &mut SiteRemoval, left: Leftover) -> laravel::Result<()> {
     let mut leftovers = removal.leftovers.0.clone();
-    leftovers.retain(|leftover| leftover.key != key);
-    if let Some(mut leftover) = site_removal::leftovers(site)
-        .into_iter()
-        .find(|leftover| leftover.key == key)
-    {
-        if let Some(names) = names {
-            leftover.names = names;
-        }
-        leftovers.insert(0, leftover);
-    }
+    leftovers.retain(|leftover| leftover.key != left.key);
+    leftovers.insert(0, left);
     update!(removal {
         leftovers: Json(leftovers)
     })

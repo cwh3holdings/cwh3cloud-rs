@@ -27,11 +27,22 @@ pub async fn show(site: Site) -> laravel::Result<Response> {
         return Ok(redirect!(progress, removal).into_response());
     }
 
+    // Not while a step runs, when the page asks for its progress every other second.
+    let aws = if is_busy {
+        None
+    } else {
+        site_removal::aws_access().await
+    };
+    let aws_checks = match &aws {
+        Some(access) => Some(site_removal::checks(&site, *access == RemoveAccess::Ready).await),
+        None => None,
+    };
+
     Ok(inertia::render(
         "sites/Remove",
         props! {
-            // Not while a step runs, when the page asks for its progress every other second.
-            aws => if is_busy { None } else { site_removal::aws_access().await },
+            aws,
+            aws_checks,
             aws_items => SiteRemoval::AWS_ITEMS.map(|(key, _)| key),
             is_backed_up => site.is_offline() && removal.as_ref().is_some_and(SiteRemoval::is_backed_up),
             is_busy,
@@ -156,7 +167,12 @@ pub async fn keep(mut removal: SiteRemoval, Params(params): Params<KeepItem>) ->
         && removal.status == SetupStatus::Failed
         && let Some(site) = Site::first_where(Site::name.eq(removal.site_name.as_str())).await?
     {
-        remove_site::leave(&mut removal, &site, &params.item, None).await?;
+        let left = site_removal::leftovers(&site)
+            .into_iter()
+            .find(|leftover| leftover.key == params.item);
+        if let Some(left) = left {
+            remove_site::leave(&mut removal, left).await?;
+        }
         let mut items = removal.items.0.clone();
         items[index].status = ItemStatus::Kept;
         update!(removal { items: Json(items) }).await?;

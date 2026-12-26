@@ -4,6 +4,8 @@
 //! when the Site is removed. A name that already points somewhere else is left alone and refused,
 //! and nothing here creates a hosted zone, which would cost money.
 
+use std::fmt;
+
 use crate::support::aws::{Aws, Request, blocks, escape, first, unescape};
 use crate::support::shared_server;
 
@@ -199,21 +201,73 @@ pub async fn point_at_cloudfront(name: &str, distribution: &str) -> Result<Strin
     ))
 }
 
+/// Why a record is left alone. Reads as the end of a sentence about its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    NotInRoute53,
+    /// Holds what it points at instead.
+    Elsewhere(String),
+}
+
+impl fmt::Display for Kept {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInRoute53 => write!(formatter, "isn't in this AWS account's Route 53"),
+            Self::Elsewhere(target) => write!(formatter, "points at {target}"),
+        }
+    }
+}
+
 /// What became of a record that should go.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Deleted {
-    /// It is gone, or was never there.
-    Gone,
-    /// Holds why it was left alone, as the end of a sentence about the name.
-    Kept(String),
+    Now,
+    /// There was no record at that name.
+    NoRecord,
+    Kept(Kept),
+}
+
+/// What deleting a record would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prospect {
+    Deletes,
+    NoRecord,
+    Keeps(Kept),
+    /// Route 53 couldn't be asked. Holds why.
+    Unknown(String),
 }
 
 /// Deletes the Domain's A record if it points at the Shared Server, and leaves any other alone.
 pub async fn stop_pointing_at_server(aws: &Aws, domain: &str) -> Result<Deleted, String> {
-    let ip = shared_server::public_ipv4().await.ok_or_else(|| {
-        "The Console couldn't work out the Shared Server's IP address. Set SHARED_SERVER_IP.".to_owned()
-    })?;
-    delete_records(aws, domain, &["A"], &ip).await
+    delete_records(aws, domain, &["A"], &server_ip().await?).await
+}
+
+/// What [`stop_pointing_at_server`] would do for each Domain and, for a CDN's domain and its
+/// distribution, [`stop_pointing_at_cloudfront`]. Changes nothing, and lists the hosted zones only
+/// once, because Route 53 answers just a few requests a second.
+pub async fn prospects(aws: &Aws, domains: &[&str], cdn: Option<(&str, &str)>) -> (Vec<Prospect>, Option<Prospect>) {
+    let route53 = Route53 { aws: aws.clone() };
+    let zones = route53.zones().await;
+    let ip = server_ip().await;
+    let mut server = Vec::new();
+    for domain in domains {
+        server.push(route53.prospect(&zones, domain, &["A"], &ip).await);
+    }
+    let cdn = match cdn {
+        Some((name, distribution)) => {
+            let target = Ok(distribution.to_owned());
+            Some(route53.prospect(&zones, name, &["A", "AAAA"], &target).await)
+        }
+        None => None,
+    };
+
+    (server, cdn)
+}
+
+async fn server_ip() -> Result<String, String> {
+    shared_server::public_ipv4()
+        .await
+        .ok_or_else(|| "The Console couldn't work out the Shared Server's IP address. Set SHARED_SERVER_IP.".to_owned())
 }
 
 /// Deletes the alias records that point `name` at a CloudFront distribution, and no others.
@@ -230,12 +284,27 @@ pub async fn delete_cname(aws: &Aws, name: &str, value: &str) -> Result<Deleted,
 async fn delete_records(aws: &Aws, name: &str, kinds: &[&str], target: &str) -> Result<Deleted, String> {
     let route53 = Route53 { aws: aws.clone() };
     let Some((zone, _)) = route53.hosted_zone_for(name).await? else {
-        return Ok(Deleted::Kept("isn't in Route 53".to_owned()));
+        return Ok(Deleted::Kept(Kept::NotInRoute53));
     };
     let body = route53.record_sets(&zone, name).await?;
+    let (ours, elsewhere) = split_records(&body, name, kinds, target);
+    if !ours.is_empty() {
+        route53.delete(&zone, &ours).await?;
+        return Ok(Deleted::Now);
+    }
+    Ok(if elsewhere.is_empty() {
+        Deleted::NoRecord
+    } else {
+        Deleted::Kept(Kept::Elsewhere(elsewhere.join(", ")))
+    })
+}
+
+/// The record sets at `name` of these types whose only value is `target`, as Route 53's own XML,
+/// and what its other address records point at.
+fn split_records<'a>(body: &'a str, name: &str, kinds: &[&str], target: &str) -> (Vec<&'a str>, Vec<String>) {
     let mut ours = Vec::new();
     let mut elsewhere = Vec::new();
-    for (record, xml) in record_sets_named(&body, &fqdn(name)) {
+    for (record, xml) in record_sets_named(body, &fqdn(name)) {
         if !matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME") {
             continue;
         }
@@ -250,12 +319,8 @@ async fn delete_records(aws: &Aws, name: &str, kinds: &[&str], target: &str) -> 
             elsewhere.extend(record.values);
         }
     }
-    if !ours.is_empty() {
-        route53.delete(&zone, &ours).await?;
-    } else if !elsewhere.is_empty() {
-        return Ok(Deleted::Kept(format!("points at {}", elsewhere.join(", "))));
-    }
-    Ok(Deleted::Gone)
+
+    (ours, elsewhere)
 }
 
 /// Whether one of the account's public hosted zones holds `domain`. `false` without an AWS key.
@@ -310,8 +375,12 @@ impl Route53 {
     /// The public hosted zone with the longest name that holds `domain`, as its id and its name
     /// (without the final dot).
     async fn hosted_zone_for(&self, domain: &str) -> Result<Option<(String, String)>, String> {
-        let name = fqdn(domain);
-        let mut best: Option<(String, String)> = None;
+        Ok(zone_of(&self.zones().await?, domain))
+    }
+
+    /// The account's public hosted zones, as their ids and names (with the final dot).
+    async fn zones(&self) -> Result<Vec<(String, String)>, String> {
+        let mut zones = Vec::new();
         let mut marker: Option<String> = None;
         loop {
             let query = marker
@@ -326,15 +395,10 @@ impl Route53 {
                 let (Some(id), Some(zone_name)) = (first(zone, "Id"), first(zone, "Name")) else {
                     continue;
                 };
-                let zone_name = zone_name.to_ascii_lowercase();
-                let holds = name == zone_name || name.ends_with(&format!(".{zone_name}"));
-                if holds
-                    && best
-                        .as_ref()
-                        .is_none_or(|(_, best_name)| zone_name.len() > best_name.len())
-                {
-                    best = Some((id.trim_start_matches("/hostedzone/").to_owned(), zone_name));
-                }
+                zones.push((
+                    id.trim_start_matches("/hostedzone/").to_owned(),
+                    zone_name.to_ascii_lowercase(),
+                ));
             }
             if first(&body, "IsTruncated") != Some("true") {
                 break;
@@ -344,7 +408,35 @@ impl Route53 {
                 break;
             }
         }
-        Ok(best.map(|(id, name)| (id, name.trim_end_matches('.').to_owned())))
+        Ok(zones)
+    }
+
+    async fn prospect(
+        &self,
+        zones: &Result<Vec<(String, String)>, String>,
+        name: &str,
+        kinds: &[&str],
+        target: &Result<String, String>,
+    ) -> Prospect {
+        let (zones, target) = match (zones, target) {
+            (Ok(zones), Ok(target)) => (zones, target),
+            (Err(reason), _) | (_, Err(reason)) => return Prospect::Unknown(reason.clone()),
+        };
+        let Some((zone, _)) = zone_of(zones, name) else {
+            return Prospect::Keeps(Kept::NotInRoute53);
+        };
+        let body = match self.record_sets(&zone, name).await {
+            Ok(body) => body,
+            Err(reason) => return Prospect::Unknown(reason),
+        };
+        let (ours, elsewhere) = split_records(&body, name, kinds, target);
+        if !ours.is_empty() {
+            Prospect::Deletes
+        } else if elsewhere.is_empty() {
+            Prospect::NoRecord
+        } else {
+            Prospect::Keeps(Kept::Elsewhere(elsewhere.join(", ")))
+        }
     }
 
     /// The record sets at exactly `domain`.
@@ -490,6 +582,16 @@ impl Route53 {
 
 fn fqdn(domain: &str) -> String {
     format!("{}.", domain.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// The zone with the longest name that holds `domain`, as its id and its name (without the final dot).
+fn zone_of(zones: &[(String, String)], domain: &str) -> Option<(String, String)> {
+    let name = fqdn(domain);
+    zones
+        .iter()
+        .filter(|(_, zone)| name == *zone || name.ends_with(&format!(".{zone}")))
+        .max_by_key(|(_, zone)| zone.len())
+        .map(|(id, zone)| (id.clone(), zone.trim_end_matches('.').to_owned()))
 }
 
 fn parse_records(xml: &str, name: &str) -> Vec<Record> {
