@@ -82,6 +82,9 @@ pub struct Site {
     pub live_release: Option<String>,
     pub live_commit: Option<String>,
     pub deployed_at: Option<Timestamp>,
+    /// Since when the Site has been offline: its app is stopped and visitors see a short note.
+    /// `None` while it is online.
+    pub offline_at: Option<Timestamp>,
     /// Where setting the Site up stands. `None` for a Site set up before the Console tracked it,
     /// and for the Console itself.
     pub setup_status: Option<SetupStatus>,
@@ -131,6 +134,13 @@ pub struct Site {
     pub updated_at: Timestamp,
 }
 
+impl DnsOutcome {
+    /// Whether the record is in the Console's own Route 53.
+    pub fn is_in_route53(self) -> bool {
+        matches!(self, Self::Added | Self::AlreadyThere)
+    }
+}
+
 impl SiteKind {
     pub fn label(self) -> &'static str {
         match self {
@@ -159,6 +169,10 @@ impl Site {
         std::iter::once(self.domain.clone())
             .chain(self.aliases.0.iter().cloned())
             .collect()
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.offline_at.is_some()
     }
 
     /// Whether the Site is waiting for, or in the middle of, being set up.

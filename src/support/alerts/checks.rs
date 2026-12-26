@@ -131,7 +131,7 @@ pub async fn run(state: &mut State, has_database: bool, now: i64) -> Vec<Finding
 async fn sites_checks(state: &mut State, sites: &[Site], now: i64) -> Vec<Finding> {
     let mut findings = answering(sites).await;
     if state.is_due("queues", QUEUES_EVERY, now) {
-        for site in sites.iter().filter(|site| !site.is_console()) {
+        for site in sites.iter().filter(|site| !site.is_console() && !site.is_offline()) {
             if let Ok(Some(status)) = background::queue(site).await {
                 findings.extend(queue(&site.name, &status));
             }
@@ -165,7 +165,7 @@ async fn sites_checks(state: &mut State, sites: &[Site], now: i64) -> Vec<Findin
 async fn answering(sites: &[Site]) -> Vec<Finding> {
     let deployed: Vec<&Site> = sites
         .iter()
-        .filter(|site| site.port > 0 && site.live_release.is_some())
+        .filter(|site| site.port > 0 && site.live_release.is_some() && !site.is_offline())
         .collect();
     let answers = task::map(&deployed, deployed.len().max(1), async |site| {
         let response = client::get(format!("http://127.0.0.1:{}/up", site.port))

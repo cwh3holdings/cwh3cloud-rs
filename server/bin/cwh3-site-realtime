@@ -156,6 +156,7 @@ fi
 
 case "$ACTION" in
 on)
+	refuse_offline "$NAME"
 	# Keep the Site's own values, so apps already on people's phones keep working.
 	id=$(env_value REVERB_APP_ID)
 	key=$(env_value REVERB_APP_KEY)

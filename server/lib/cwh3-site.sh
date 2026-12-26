@@ -92,6 +92,24 @@ write_site_conf() {
 	mv "$conf.new" "$conf"
 }
 
+# While a Site is offline (cwh3-site-remove NAME offline), this file says what
+# was on before, and how far removing it has come.
+site_offline_file() {
+	echo "$SITES_CONF_DIR/$1.offline"
+}
+
+# Stops a script that would start an offline Site or change its data.
+refuse_offline() {
+	[[ ! -f "$(site_offline_file "$1")" ]] || die "'$1' is offline. Put it back online first." 65
+}
+
+# What Caddy answers for an offline Site.
+OFFLINE_NOTE="This site is offline."
+
+# Where cwh3-site-remove keeps the files of a removed Site, and for how long.
+REMOVED_DIR=/var/lib/cwh3/removed
+REMOVED_KEPT_DAYS=30
+
 # Waits up to 30 seconds for the Site to answer /up on its port.
 wait_until_up() {
 	local port="$1"
@@ -366,20 +384,35 @@ CADDY
 # running, and logs each request to /var/log/caddy/NAME.log (JSON, one per
 # line), which cwh3-site-inspect reads for the Console's MCP server. Each
 # Domain gets its certificate on demand, at the first HTTPS visit the Console
-# allows (see on_demand_tls_block), rather than when Caddy reloads.
+# allows (see on_demand_tls_block), rather than when Caddy reloads. For a Site
+# that is offline, Caddy only says so.
 #
 # A Rust Site answers HTTP on its port itself. PHP-FPM doesn't speak HTTP, so
 # for a PHP Site Caddy also answers on 127.0.0.1:PORT, which the Console and
 # wait_until_up ask for /up like any other Site's.
 write_site_caddy() {
-	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main realtime redirect_status=permanent
+	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main realtime redirect_status=permanent offline=0
+	[[ ! -f "$(site_offline_file "$name")" ]] || offline=1
 	main="${served%% *}"
 	realtime=$(realtime_caddy_route "$name")
 	realtime="${realtime:+$realtime$'\n'}"
 	ensure_on_demand_ask
 	install -d -m 755 "$CADDY_SITES_DIR"
 	{
-		if [[ "$kind" == php ]]; then
+		if ((offline)); then
+			cat <<CADDY
+${served// /, } {
+	tls {
+		on_demand
+	}
+	header Cache-Control no-store
+	respond "$OFFLINE_NOTE" 503
+	log {
+		output file /var/log/caddy/$name.log
+	}
+}
+CADDY
+		elif [[ "$kind" == php ]]; then
 			# As the PHP Console does: a redirected POST stays a POST, and the
 			# app's own headers are left alone.
 			redirect_status=308
@@ -430,7 +463,7 @@ ${redirected// /, } {
 }
 CADDY
 		fi
-		if [[ "$kind" == php ]]; then
+		if [[ "$kind" == php ]] && ! ((offline)); then
 			cat <<CADDY
 
 http://127.0.0.1:$port {

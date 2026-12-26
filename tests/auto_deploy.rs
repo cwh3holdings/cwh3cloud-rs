@@ -84,6 +84,25 @@ async fn a_push_to_the_sites_branch_deploys_that_commit(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_push_doesnt_deploy_a_site_that_is_offline(app: Application) -> laravel::Result<()> {
+    let mut site = demo_site(true).await?;
+    update!(site {
+        offline_at: Some(laravel::now())
+    })
+    .await?;
+    let queue = queue::fake();
+
+    deliver(&app, "push", &push("example/demo", "refs/heads/main"))
+        .await
+        .assert_accepted()
+        .assert_json(json!({ "deploying": [] }));
+
+    queue.assert_nothing_pushed();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_delivery_with_a_wrong_signature_is_refused(app: Application) -> laravel::Result<()> {
     demo_site(true).await?;
     let queue = queue::fake();

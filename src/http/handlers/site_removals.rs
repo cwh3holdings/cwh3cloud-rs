@@ -1,0 +1,157 @@
+use laravel::hash::Password;
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use laravel::validation::invalid;
+
+use crate::jobs::RemoveSite;
+use crate::models::{RemovalAction, SetupStatus, Site, SiteCommand, SiteCommandStatus, SiteRemoval};
+use crate::support::site_removal;
+
+/// The Remove Site page: what the Site has, then taking it offline, its final backup, and removing
+/// it. Once removing has started, the removal's own page takes over.
+pub async fn show(site: Site) -> laravel::Result<Response> {
+    if site.is_console() {
+        return Err(laravel::abort(404));
+    }
+    let removal = SiteRemoval::current(&site.name).await?;
+    if let Some(removal) = &removal
+        && removal.removing_at.is_some()
+    {
+        return Ok(redirect!(progress, removal).into_response());
+    }
+
+    Ok(inertia::render(
+        "sites/Remove",
+        props! {
+            is_backed_up => site.is_offline() && removal.as_ref().is_some_and(SiteRemoval::is_backed_up),
+            is_busy => removal.as_ref().is_some_and(SiteRemoval::is_busy),
+            items => SiteRemoval::ITEMS.map(|(_, label)| label),
+            leftovers => site_removal::leftovers(&site),
+            removal,
+            server => site_removal::server_state(&site.name).await?,
+            site,
+        },
+    )
+    .into_response())
+}
+
+pub async fn take_offline(site: Site, session: Session) -> laravel::Result<Redirect> {
+    if !site.is_console() && site.is_offline() {
+        return Ok(redirect!(show, &site));
+    }
+    if let Some(problem) = still_working(&site).await? {
+        session.flash("status", problem.to_owned());
+        return Ok(redirect!(show, &site));
+    }
+
+    step(site, session, RemovalAction::TakeOffline).await
+}
+
+pub async fn put_online(site: Site, session: Session) -> laravel::Result<Redirect> {
+    offline_step(site, session, RemovalAction::PutOnline).await
+}
+
+pub async fn back_up(site: Site, session: Session) -> laravel::Result<Redirect> {
+    offline_step(site, session, RemovalAction::Backup).await
+}
+
+pub async fn skip_backup(site: Site, session: Session) -> laravel::Result<Redirect> {
+    offline_step(site, session, RemovalAction::SkipBackup).await
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ConfirmRemoval {
+    #[validate(required)]
+    name: String,
+    #[validate(required, current_password)]
+    password: Password,
+}
+
+/// Removes the Site from the Shared Server for good.
+pub async fn destroy(mut site: Site, Valid(form): Valid<ConfirmRemoval>) -> laravel::Result<Redirect> {
+    if site.is_console() {
+        return Err(laravel::abort(404));
+    }
+    if form.name.trim() != site.name {
+        invalid!(name => format!("Type {} to remove it.", site.name));
+    }
+    let removal = SiteRemoval::current(&site.name).await?;
+    let is_ready = site.is_offline()
+        && removal
+            .as_ref()
+            .is_some_and(|removal| removal.is_backed_up() && !removal.is_busy() && removal.removing_at.is_none());
+    if !is_ready {
+        invalid!(name => "Take the Site offline and take its final backup first.");
+    }
+    let removal = RemoveSite::queue(&mut site, RemovalAction::Remove).await?;
+
+    Ok(redirect!(progress, &removal))
+}
+
+/// A removal that has started: what is removed so far, then the report. It stays after the Site is
+/// gone.
+pub async fn progress(removal: SiteRemoval) -> laravel::Result<Page> {
+    if removal.removing_at.is_none() {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(inertia::render(
+        "Removal",
+        props! {
+            is_busy => removal.is_busy(),
+            removal,
+        },
+    ))
+}
+
+pub async fn retry(mut removal: SiteRemoval) -> laravel::Result<Redirect> {
+    if removal.removing_at.is_some() && removal.status == SetupStatus::Failed {
+        RemoveSite::retry(&mut removal).await?;
+    }
+
+    Ok(redirect!(progress, &removal))
+}
+
+/// Queues a step that only makes sense while the Site is offline.
+async fn offline_step(site: Site, session: Session, action: RemovalAction) -> laravel::Result<Redirect> {
+    if !site.is_console() && !site.is_offline() {
+        return Ok(redirect!(show, &site));
+    }
+
+    step(site, session, action).await
+}
+
+async fn step(mut site: Site, session: Session, action: RemovalAction) -> laravel::Result<Redirect> {
+    if site.is_console() {
+        return Err(laravel::abort(404));
+    }
+    match SiteRemoval::current(&site.name).await? {
+        Some(removal) if removal.is_busy() => {
+            session.flash("status", "Wait for the current step to finish.".to_owned());
+        }
+        Some(removal) if removal.removing_at.is_some() => {}
+        _ => {
+            RemoveSite::queue(&mut site, action).await?;
+        }
+    }
+
+    Ok(redirect!(show, &site))
+}
+
+/// What the Console is still doing for the Site, which has to finish before it goes offline.
+async fn still_working(site: &Site) -> laravel::Result<Option<&'static str>> {
+    if site.is_busy().await? {
+        return Ok(Some("Wait for the current setup, Deployment or Revert to finish."));
+    }
+    if site.is_setting_up_storage() || site.is_setting_up_email() || site.is_setting_up_cdn() {
+        return Ok(Some("Wait for the Service that is being set up."));
+    }
+    let runs_command = SiteCommand::query()
+        .filter(SiteCommand::site_id.eq(site.id))
+        .filter(SiteCommand::status.is_in([SiteCommandStatus::Queued, SiteCommandStatus::Running]))
+        .exists()
+        .await?;
+
+    Ok(runs_command.then_some("Wait for the Site's command to finish."))
+}

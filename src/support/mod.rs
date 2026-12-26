@@ -35,6 +35,7 @@ pub mod site_log_files;
 pub mod site_logs;
 pub mod site_main_domain;
 pub mod site_query;
+pub mod site_removal;
 pub mod site_service_rows;
 pub mod site_services;
 pub mod site_storage;

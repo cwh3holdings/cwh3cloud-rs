@@ -335,3 +335,28 @@ async fn the_outside_check_must_be_an_https_address(app: Application) -> laravel
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_aws)]
+async fn a_site_that_is_offline_isnt_reported_down(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("http://127.0.0.1:*", client::response().status(503));
+    let _processes = process::fake();
+    for (name, port, offline_at) in [("shop", 8101, None), ("demo", 8102, Some(laravel::now()))] {
+        create!(Site {
+            name: name,
+            repository: format!("example/{name}"),
+            domain: format!("{name}.example.com"),
+            port: port,
+            live_release: Some("20261226T190000Z-abc".to_owned()),
+            offline_at: offline_at,
+        })
+        .await?;
+    }
+
+    alerts::run().await?;
+
+    let state = alerts::state().await;
+    assert!(state.alerts.contains_key("site:shop"));
+    assert!(!state.alerts.contains_key("site:demo"));
+
+    Ok(())
+}

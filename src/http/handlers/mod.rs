@@ -32,6 +32,7 @@ pub mod server_postgres;
 pub mod server_restart;
 pub mod server_updates;
 pub mod settings;
+pub mod site_removals;
 pub mod sites;
 pub mod skills;
 pub mod storage;

@@ -28,6 +28,7 @@ load_site "$1"
 # One Deployment or Revert per Site at a time.
 exec 9>"/run/lock/cwh3-site-$SITE_NAME.lock"
 flock -n 9 || die "Another Deployment of '$SITE_NAME' is running." 75
+refuse_offline "$SITE_NAME"
 
 work=$(mktemp -d /root/cwh3-deploy.XXXXXX)
 release=""

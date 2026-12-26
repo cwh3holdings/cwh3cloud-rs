@@ -206,7 +206,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
             server_tool(
                 "list-sites",
                 "List the Sites",
-                "Every Site with its main Domain, GitHub repository, live Release, its last Deployment's status and whether it answers on /up.",
+                "Every Site with its main Domain, GitHub repository, live Release, its last Deployment's status, whether it answers on /up, and since when it is offline if it was taken offline.",
             ),
         );
         tools.push(server_tool(
@@ -315,6 +315,7 @@ async fn list_sites() -> laravel::Result<Vec<Value>> {
             "auto_deploy": site.auto_deploy,
             "live_release": site.live_release,
             "deployed_at": site.deployed_at,
+            "offline_since": site.offline_at,
             "last_deployment": last.as_ref().map(|deployment| summary(deployment, None)),
             "answers_up": response_ms.is_some(),
             "response_ms": response_ms,
@@ -362,6 +363,7 @@ async fn get_site(site: &Site) -> laravel::Result<Value> {
         "live_release": site.live_release,
         "live_commit": site.live_commit,
         "deployed_at": site.deployed_at,
+        "offline_since": site.offline_at,
         "answers_up": response_ms.is_some(),
         "response_ms": response_ms,
         "domains_over_https": over_https,

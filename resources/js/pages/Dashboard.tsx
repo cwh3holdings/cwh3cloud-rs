@@ -25,6 +25,7 @@ type Site = {
     live_commit: string | null;
     deployed_at: string | null;
     auto_deploy: boolean;
+    offline_at: string | null;
     services: Services;
 };
 
@@ -443,6 +444,9 @@ function summary(
     domains: DomainProgress[],
     serverUpdating: boolean,
 ): [variant: 'red' | 'blue' | 'zinc' | 'amber' | 'green', label: string] {
+    if (site.offline_at) {
+        return ['zinc', 'Offline'];
+    }
     if (site.setup_status === 'failed') {
         return ['red', 'Setup failed'];
     }

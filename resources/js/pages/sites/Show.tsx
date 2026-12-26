@@ -42,6 +42,7 @@ type Site = {
     live_commit: string | null;
     deployed_at: string | null;
     auto_deploy: boolean;
+    offline_at: string | null;
     setup_status: Status | null;
     setup_output: string;
     storage_bucket: string | null;
@@ -329,7 +330,8 @@ export default function Show({
         return () => window.clearInterval(timer);
     }, [is_busy]);
 
-    const canDeploy = github_is_configured || is_console;
+    const isOffline = site.offline_at !== null;
+    const canDeploy = (github_is_configured || is_console) && !isOffline;
     // Without the live Deployment in the list there is no Deploy again, so Deploy stays on.
     const hasDeployAgain =
         !is_console && deployments.some((entry) => entry.kind === 'deploy' && isLiveDeployment(site, entry));
@@ -376,6 +378,18 @@ export default function Show({
                     <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
                     <AlertDescription>
                         <TextLink href="/server/github">Set up the GitHub App</TextLink>
+                    </AlertDescription>
+                </Alert>
+            )}
+
+            {isOffline && (
+                <Alert>
+                    <AlertTitle>This Site was taken offline {timeAgo(site.offline_at ?? '')}.</AlertTitle>
+                    <AlertDescription>
+                        <p>
+                            Visitors see a short note, pushes don't deploy it and its alerts are paused.{' '}
+                            <TextLink href={`/sites/${site.name}/remove`}>Put it back online, or remove it</TextLink>
+                        </p>
                     </AlertDescription>
                 </Alert>
             )}
@@ -615,6 +629,16 @@ export default function Show({
                     )
                 )}
             </div>
+
+            {!is_console && (
+                <div className={cn(panel, 'flex flex-wrap items-center gap-x-3 gap-y-2')}>
+                    <Heading>Remove Site</Heading>
+                    <Text>Take it offline, or remove it from the Shared Server in steps.</Text>
+                    <Button asChild variant="outline" size="sm" className="ms-auto">
+                        <Link href={`/sites/${site.name}/remove`}>Remove Site…</Link>
+                    </Button>
+                </div>
+            )}
         </AppLayout>
     );
 }
