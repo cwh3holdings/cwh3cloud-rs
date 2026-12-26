@@ -336,3 +336,99 @@ async fn a_site_still_needs_the_app(app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+
+/// The demo Site running the Build of `commit`, while its newest Build is build-bbbbbbbbbbbb.
+async fn demo_site_running(commit: &str) -> laravel::Result<Site> {
+    let mut site = demo_site().await?;
+    laravel::model::update!(site {
+        live_release: Some(format!("20261212230000-{commit}")),
+        live_commit: Some(commit.to_owned()),
+    })
+    .await?;
+
+    Ok(site)
+}
+
+#[laravel::test]
+async fn the_site_page_says_when_the_newest_build_is_live(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let mut site = demo_site_running("bbbbbbbbbbbb").await?;
+    let _http = app::testing::fake_github().with("api.github.com/repos/example/demo/releases*", releases());
+    let _processes = process::fake();
+
+    // The page itself doesn't wait for GitHub.
+    let page = app
+        .get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia();
+    page.missing("newest_build_is_live")
+        .reload_only(&["newest_build_is_live"])
+        .await
+        .equals("newest_build_is_live", true);
+
+    // A Site added from the server has a Release but no recorded commit.
+    laravel::model::update!(site { live_commit: None }).await?;
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .reload_only(&["newest_build_is_live"])
+        .await
+        .equals("newest_build_is_live", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_newer_build_or_a_first_deployment_can_be_deployed(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let mut site = demo_site_running("aaaaaaaaaaaa").await?;
+    let _http = app::testing::fake_github().with("api.github.com/repos/example/demo/releases*", releases());
+    let _processes = process::fake();
+
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .reload_only(&["newest_build_is_live"])
+        .await
+        .equals("newest_build_is_live", false);
+
+    laravel::model::update!(site {
+        live_release: None,
+        live_commit: None
+    })
+    .await?;
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .reload_only(&["newest_build_is_live"])
+        .await
+        .equals("newest_build_is_live", false);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploy_stays_on_when_github_cant_be_asked(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    demo_site_running("bbbbbbbbbbbb").await?;
+    let _http = app::testing::fake_github().with(
+        "api.github.com/repos/example/demo/releases*",
+        laravel::http::client::response().status(500),
+    );
+    let _processes = process::fake();
+
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .reload_only(&["newest_build_is_live"])
+        .await
+        .equals("newest_build_is_live", false);
+
+    Ok(())
+}

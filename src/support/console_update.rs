@@ -1,7 +1,7 @@
 //! Whether a newer Console Build than the live one is published, so the Dashboard can offer
 //! **Update now** without a GitHub App: the Console's repository is public, so its releases can be
 //! read with no sign-in. The answer is cached, and nothing asks GitHub unless someone opens the
-//! Dashboard.
+//! Dashboard or the Console's Site page.
 
 use laravel::cache;
 use laravel::prelude::*;
@@ -16,7 +16,7 @@ use crate::support::github;
 pub const CACHE_KEY: &str = "console:newest-build";
 
 /// How long one answer from GitHub is reused. GitHub allows 60 requests an hour without a sign-in.
-pub const CHECK_EVERY_MINUTES: i64 = 15;
+pub const CHECK_EVERY_MINUTES: i64 = 5;
 
 /// A newer Console Build than the live one.
 #[derive(Debug, Serialize, PartialEq)]
@@ -52,8 +52,8 @@ pub async fn available() -> laravel::Result<Option<ConsoleUpdate>> {
     }))
 }
 
-/// Whether the live Console Build is the newest one GitHub lists, so **Update now** has nothing to
-/// install. `false` when that can't be told, such as when GitHub can't be asked.
+/// Whether the live Console Build is the newest one GitHub lists, so **Update now** and **Deploy** have
+/// nothing to install. `false` when that can't be told, such as when GitHub can't be asked.
 pub async fn is_current(console: &Site) -> bool {
     let Some(live) = console.live_release.as_deref() else {
         return false;

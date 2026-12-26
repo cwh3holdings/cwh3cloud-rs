@@ -14,6 +14,7 @@ pub mod domain_dns;
 pub mod domain_progress;
 pub mod github;
 pub mod github_app_setup;
+pub mod newest_build;
 pub mod passkeys;
 pub mod postgres;
 pub mod route53;
