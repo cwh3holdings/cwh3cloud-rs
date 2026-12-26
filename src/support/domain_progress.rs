@@ -85,6 +85,8 @@ pub enum Stage {
     CertificateBroken,
     WaitingForDeployment,
     NotAnswering,
+    /// The Site was taken offline, so its Domains aren't checked.
+    Offline,
     Answering,
 }
 
@@ -165,6 +167,18 @@ struct Shared {
 }
 
 async fn check_one(site: &Site, domain: &str, shared: &Shared) -> laravel::Result<DomainProgress> {
+    if site.is_offline() {
+        let mut progress = say(
+            Stage::Offline,
+            Tone::Attention,
+            Step::Site,
+            "Offline",
+            Some("The Site was taken offline, so visitors see a short note.".to_owned()),
+        );
+        progress.check = no_answer(domain, None);
+        progress.check_again = None;
+        return Ok(progress);
+    }
     let mut facts = Facts {
         domain,
         redirects: site.redirect_domains.0.iter().any(|redirect| redirect == domain),

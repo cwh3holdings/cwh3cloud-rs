@@ -156,6 +156,7 @@ restore)
 	# a database that is being swapped out.
 	exec 9>"/run/lock/cwh3-site-$NAME.lock"
 	flock -n 9 || die "A Deployment of '$NAME' is running. Try again once it has finished." 75
+	refuse_offline "$NAME"
 
 	LOADING="$NAME-restoring"
 	REPLACED="$NAME-replaced"
@@ -240,6 +241,7 @@ query)
 		flock -n 8 || die "A backup or restore of '$NAME' is running. Try again once it has finished." 75
 		exec 9>"/run/lock/cwh3-site-$NAME.lock"
 		flock -n 9 || die "A Deployment of '$NAME' is running. Try again once it has finished." 75
+		refuse_offline "$NAME"
 		BEGIN="BEGIN;" END="COMMIT;" READ_ONLY=off
 	else
 		BEGIN="BEGIN TRANSACTION READ ONLY;" END="ROLLBACK;" READ_ONLY=on

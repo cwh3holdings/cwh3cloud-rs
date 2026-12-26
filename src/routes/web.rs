@@ -8,9 +8,9 @@ use crate::http::handlers::{
     agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, database_data,
     deployments, domains, email, environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue,
     realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart,
-    server_updates, sites, skills, storage,
+    server_updates, site_removals, sites, skills, storage,
 };
-use crate::http::middleware::{require_password_confirmation, require_two_factor};
+use crate::http::middleware::{require_online_site, require_password_confirmation, require_two_factor};
 
 pub fn routes(route: &mut Router) {
     // The GitHub App's webhook deliveries, checked by their signature instead of a login.
@@ -87,11 +87,8 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}", sites::show);
             route.put("/sites/{site}/auto-deploy", auto_deploy::update);
             route.put("/sites/{site}/repository", sites::update_repository);
-            route.post("/sites/{site}/setup", sites::retry_setup);
             route.post("/console/update", deployments::update_console);
             route.get("/console/update", deployments::console_update_status);
-            route.post("/sites/{site}/deployments", deployments::store);
-            route.post("/sites/{site}/deployments/{deployment}/revert", deployments::revert);
             route.get("/sites/{site}/logs", logs::show);
             route.get("/sites/{site}/agents", agents::show);
             route.post("/sites/{site}/agents", agents::store);
@@ -101,29 +98,45 @@ pub fn routes(route: &mut Router) {
             route.post("/oauth/authorize", oauth::authorize_store);
             route.get("/sites/{site}/domains", domains::show);
             route.get("/sites/{site}/domains/progress", domains::progress);
-            route.post("/sites/{site}/domains", domains::store);
-            route.delete("/sites/{site}/domains/{domain}", domains::destroy);
             route.get("/sites/{site}/domains/{domain}/certificate", certificates::show);
-            route.put("/sites/{site}/main-domain", main_domain::update);
             route.get("/sites/{site}/commands", commands::show);
-            route.post("/sites/{site}/commands", commands::store);
             route.get("/sites/{site}/database", database::show);
             route.get("/sites/{site}/backups", backups::index);
             route.post("/sites/{site}/backups", backups::store);
-            route.post("/sites/{site}/backups/restore", backups::restore);
             route.get("/sites/{site}/queue", queue::show);
-            route.post("/sites/{site}/queue", queue::update);
             route.get("/sites/{site}/realtime", realtime::show);
-            route.post("/sites/{site}/realtime", realtime::update);
             route.get("/sites/{site}/scheduler", scheduler::show);
-            route.post("/sites/{site}/scheduler", scheduler::update);
             route.get("/sites/{site}/cdn", cdn::show);
-            route.post("/sites/{site}/cdn", cdn::set_up);
-            route.post("/sites/{site}/cdn/clear-cache", cdn::clear_cache);
             route.get("/sites/{site}/email", email::show);
-            route.post("/sites/{site}/email", email::set_up);
             route.get("/sites/{site}/storage", storage::show);
-            route.post("/sites/{site}/storage", storage::set_up);
+
+            route.get("/sites/{site}/remove", site_removals::show);
+            route.post("/sites/{site}/remove/offline", site_removals::take_offline);
+            route.post("/sites/{site}/remove/online", site_removals::put_online);
+            route.post("/sites/{site}/remove/backup", site_removals::back_up);
+            route.post("/sites/{site}/remove/skip-backup", site_removals::skip_backup);
+            route.post("/sites/{site}/remove", site_removals::destroy);
+            route.get("/removals/{site_removal}", site_removals::progress);
+            route.post("/removals/{site_removal}/retry", site_removals::retry);
+
+            // Would start the Site, or need it running.
+            route.middleware(require_online_site).group(|route| {
+                route.post("/sites/{site}/setup", sites::retry_setup);
+                route.post("/sites/{site}/deployments", deployments::store);
+                route.post("/sites/{site}/deployments/{deployment}/revert", deployments::revert);
+                route.post("/sites/{site}/domains", domains::store);
+                route.delete("/sites/{site}/domains/{domain}", domains::destroy);
+                route.put("/sites/{site}/main-domain", main_domain::update);
+                route.post("/sites/{site}/commands", commands::store);
+                route.post("/sites/{site}/backups/restore", backups::restore);
+                route.post("/sites/{site}/queue", queue::update);
+                route.post("/sites/{site}/realtime", realtime::update);
+                route.post("/sites/{site}/scheduler", scheduler::update);
+                route.post("/sites/{site}/cdn", cdn::set_up);
+                route.post("/sites/{site}/cdn/clear-cache", cdn::clear_cache);
+                route.post("/sites/{site}/email", email::set_up);
+                route.post("/sites/{site}/storage", storage::set_up);
+            });
 
             // Shows or rewrites secrets (a .env, or a database's rows), so it asks for the password again (every 3 hours at most).
             route.middleware(require_password_confirmation).group(|route| {

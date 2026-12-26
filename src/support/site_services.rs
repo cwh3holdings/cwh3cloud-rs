@@ -59,10 +59,11 @@ pub fn units(site: &Site) -> (String, String) {
 }
 
 /// How the Site's services are doing, or `None` while there is nothing to run: until a Rust Site's
-/// first Deployment, or until a PHP Site, which starts with a placeholder page, is set up.
+/// first Deployment, or until a PHP Site, which starts with a placeholder page, is set up, and
+/// while the Site is offline.
 pub async fn of(site: &Site) -> Option<Services> {
     let shows_placeholder = site.is_php() && site.setup_status == Some(SetupStatus::Succeeded);
-    if site.live_release.is_none() && !site.is_console() && !shows_placeholder {
+    if site.is_offline() || (site.live_release.is_none() && !site.is_console() && !shows_placeholder) {
         return None;
     }
     let (app, worker) = units(site);

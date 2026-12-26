@@ -53,6 +53,7 @@ count_rows() {
 
 case "$ACTION" in
 on)
+	refuse_offline "$NAME"
 	write_site_worker_unit "$NAME" "$SITE_KIND"
 	# reenable, so one turned on before the watcher existed stops starting with the server.
 	systemctl reenable "$SITE_WORKER_UNIT" >/dev/null 2>&1

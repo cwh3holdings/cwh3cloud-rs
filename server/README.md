@@ -145,6 +145,8 @@ sudo /opt/cwh3/bin/cwh3-site-logs shop files
 sudo /opt/cwh3/bin/cwh3-site-logs shop file php-fpm.log 10000
 sudo /opt/cwh3/bin/cwh3-site-queue demo status
 sudo /opt/cwh3/bin/cwh3-site-realtime demo status
+sudo /opt/cwh3/bin/cwh3-site-remove demo status
+sudo /opt/cwh3/bin/cwh3-site-remove demo offline
 sudo /opt/cwh3/bin/cwh3-site-schedule demo on
 sudo /opt/cwh3/bin/cwh3-site-schedule demo output
 sudo /opt/cwh3/bin/cwh3-site-caddy-refresh

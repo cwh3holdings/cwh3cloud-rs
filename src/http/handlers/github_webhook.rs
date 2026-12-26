@@ -62,6 +62,7 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
     let repository = push.repository.full_name.to_lowercase();
     let sites: Vec<Site> = Site::query()
         .filter(Site::auto_deploy.eq(true))
+        .filter(Site::offline_at.is_null())
         .get()
         .await?
         .into_iter()

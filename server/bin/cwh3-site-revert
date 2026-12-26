@@ -21,6 +21,7 @@ fi
 
 exec 9>"/run/lock/cwh3-site-$SITE_NAME.lock"
 flock -n 9 || die "A Deployment of '$SITE_NAME' is running." 75
+refuse_offline "$SITE_NAME"
 
 previous=$(current_release "$SITE_HOME")
 [[ "$previous" != "$RELEASE" ]] || die "$RELEASE is already live." 65

@@ -6,6 +6,8 @@
 # Until then, or when a copy fails, the newest 7 of each stay on this server
 # (see backup_database and copy_backup_offsite in lib/cwh3-site.sh).
 #
+# It also deletes the files kept from Sites removed more than 30 days ago.
+#
 # How the run ended is written to /var/lib/cwh3/last-backup as
 # finished=<UTC time> and result=succeeded|failed, for the Console.
 set -euo pipefail
@@ -29,6 +31,8 @@ databases=("$CONSOLE_USER")
 for conf in "$SITES_CONF_DIR"/*.conf; do
 	[[ -e "$conf" ]] || continue
 	name=$(basename "$conf" .conf)
+	# One that is being removed has its final backup, and maybe no database any more.
+	! grep -qsx 'removing=yes' "$(site_offline_file "$name")" || continue
 	[[ "$name" =~ ^[a-z][a-z0-9_]{1,30}$ ]] && databases+=("$name")
 done
 
@@ -51,5 +55,10 @@ for db in "${databases[@]}"; do
 	fi
 	exec 9>&-
 done
+
+# The files of Sites removed more than 30 days ago (cwh3-site-remove).
+if [[ -d "$REMOVED_DIR" ]]; then
+	find "$REMOVED_DIR" -mindepth 1 -maxdepth 1 -type d -mtime "+$REMOVED_KEPT_DAYS" -exec rm -rf {} + || failed=1
+fi
 
 exit "$failed"

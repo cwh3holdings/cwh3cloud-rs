@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# Takes a Site offline, puts it back online, and removes it from the Shared
+# Server, one item at a time, for the Console's Remove Site page. It only
+# touches this server: what the Site has in AWS stays.
+#
+#   cwh3-site-remove NAME status     prints key=value lines:
+#                                      offline=yes|no
+#                                      removing=yes|no, yes once an item is
+#                                        being removed
+#                                      backup=<name>|none, its final backup, or
+#                                        none when that was skipped
+#                                      backups_in=s3|server
+#                                      kept=<folder its files were moved to>
+#                                      database_bytes=<size of its database>
+#                                      storage_bytes=<size of shared/storage>
+#                                      queue=on|off, scheduler=on|off and
+#                                        realtime=on|off, for an offline Site
+#                                        as they were before
+#   cwh3-site-remove NAME offline    stops its app, queue worker and scheduler,
+#                                    and has Caddy answer that it is offline.
+#                                    It stays so when the server restarts
+#   cwh3-site-remove NAME online     undoes that
+#   cwh3-site-remove NAME backup     takes its final backup, while it is offline
+#   cwh3-site-remove NAME no-backup  goes on without one
+#   cwh3-site-remove NAME remove ITEM
+#                                    removes one item, in this order:
+#       services   its app, queue worker and scheduler
+#       realtime   its app in the shared Reverb
+#       web        its Caddy file and request log
+#       database   its database and database role
+#       files      its folder and Linux user. Its .env, its earlier .env files,
+#                  shared/storage and any database backups on this server are
+#                  kept in /var/lib/cwh3/removed/NAME-<time>, which only root
+#                  can read; cwh3-backup-databases deletes it after 30 days
+#       record     what the server knows about the Site, which frees its name
+#
+# Removing needs the Site to be offline with a final backup, or no-backup, and
+# can't be undone from here. Each item is safe to repeat, so one that failed is
+# simply tried again. How far a Site is stands in /etc/cwh3/sites/NAME.offline,
+# which also makes the other scripts refuse to start it (refuse_offline in
+# lib/cwh3-site.sh).
+#
+# The Console runs this through sudo (docs/adr/0006), so it is safe with any
+# arguments.
+#
+# Exit codes: 64 usage, 65 bad input, 75 the Site is busy.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+BIN=$(dirname "$(readlink -f "$0")")
+USAGE="Usage: $0 NAME status|offline|online|backup|no-backup | NAME remove services|realtime|web|database|files|record"
+# sudo keeps the caller's working directory, which postgres may not open.
+cd /
+
+require_root
+[[ $# -ge 2 ]] || die "$USAGE" 64
+NAME="$1"
+ACTION="$2"
+ITEM="${3:-}"
+case "$ACTION" in
+status | offline | online | backup | no-backup) [[ $# -eq 2 ]] || die "$USAGE" 64 ;;
+remove) [[ $# -eq 3 && "$ITEM" =~ ^(services|realtime|web|database|files|record)$ ]] || die "$USAGE" 64 ;;
+*) die "$USAGE" 64 ;;
+esac
+check_site_name "$NAME"
+# The last item may be asked for again after it worked, if the Console stopped just then.
+if [[ "$ITEM" == record && ! -f "$SITES_CONF_DIR/$NAME.conf" ]] && ! id "$NAME" >/dev/null 2>&1; then
+	echo "$NAME is no longer on this server."
+	exit 0
+fi
+load_site "$NAME"
+STATE=$(site_offline_file "$NAME")
+
+# state KEY
+state() {
+	[[ -f "$STATE" ]] || return 0
+	sed -n "s/^$1=//p" "$STATE" | tail -n 1
+}
+
+# set_state KEY VALUE
+set_state() {
+	{
+		grep -v "^$1=" "$STATE" || true
+		echo "$1=$2"
+	} >"$STATE.new"
+	mv "$STATE.new" "$STATE"
+}
+
+psql_root() {
+	runuser -u postgres -- env PGOPTIONS='-c client_min_messages=warning' \
+		psql -X -q -t -A -v ON_ERROR_STOP=1 "$@" </dev/null
+}
+
+on_or_off() {
+	if [[ "$(systemctl is-enabled "$1" 2>/dev/null || true)" == enabled ]]; then echo on; else echo off; fi
+}
+
+realtime_on_or_off() {
+	if [[ -n "$(realtime_caddy_route "$NAME")" ]]; then echo on; else echo off; fi
+}
+
+# Takes the locks a Deployment, and a backup or restore, hold.
+lock_site() {
+	exec 9>"/run/lock/cwh3-site-$NAME.lock"
+	flock -n 9 || die "A Deployment of '$NAME' is running. Try again once it has finished." 75
+	exec 8>"/run/lock/cwh3-backup-$NAME.lock"
+	flock -n 8 || die "A backup or restore of '$NAME' is running. Try again once it has finished." 75
+}
+
+# refresh_caddy offline|online
+# Rewrites the Site's Caddy file, keeping its Domains, and makes sure it says so.
+refresh_caddy() {
+	local file="$CADDY_SITES_DIR/$NAME.caddy" output now=online
+	output=$("$BIN/cwh3-site-caddy-refresh" 2>&1) || die "$output"
+	! grep -qsF "$OFFLINE_NOTE" "$file" || now=offline
+	[[ "$now" == "$1" ]] || die "Caddy still has $NAME $now: $output"
+}
+
+stop_units() {
+	local unit
+	# The timer first, so it can't start another run. Disabling the worker keeps
+	# cwh3-queue-watcher from starting it. A job that is running gets to finish.
+	systemctl disable --now "$SITE_SCHEDULE_TIMER" >/dev/null 2>&1 || true
+	systemctl disable "$SITE_WORKER_UNIT" >/dev/null 2>&1 || true
+	systemctl disable "$SITE_UNIT" >/dev/null 2>&1 || true
+	for unit in "$SITE_WORKER_UNIT" "$SITE_SCHEDULE_UNIT" "$SITE_UNIT"; do
+		systemctl stop "$unit" >/dev/null 2>&1 || true
+	done
+	for unit in "$SITE_SCHEDULE_TIMER" "$SITE_WORKER_UNIT" "$SITE_SCHEDULE_UNIT" "$SITE_UNIT"; do
+		case "$(systemctl is-active "$unit" 2>/dev/null || true)" in
+		active | activating | reloading | deactivating) die "$unit didn't stop; see: journalctl -u $unit" ;;
+		esac
+	done
+}
+
+# Prints the folder the Site's files are kept in, making it the first time.
+kept_folder() {
+	local kept
+	kept=$(state kept)
+	if [[ -z "$kept" ]]; then
+		kept="$REMOVED_DIR/$NAME-$(date -u +%Y%m%dT%H%M%SZ)"
+		set_state kept "$kept"
+	fi
+	[[ "$kept" =~ ^"$REMOVED_DIR/$NAME-"[0-9]{8}T[0-9]{6}Z$ ]] || die "$STATE names a folder this script didn't make."
+	install -d -m 700 -o root -g root "$REMOVED_DIR" "$kept"
+	echo "$kept"
+}
+
+# keep FROM TO
+# Moves FROM to TO, unless an earlier try already did.
+keep() {
+	if [[ -e "$1" && ! -L "$1" && ! -e "$2" ]]; then
+		mv -T "$1" "$2"
+	fi
+}
+
+case "$ACTION" in
+status)
+	if [[ -f "$STATE" ]]; then
+		echo offline=yes
+		echo "queue=$(state queue)"
+		echo "scheduler=$(state scheduler)"
+		echo "realtime=$(state realtime)"
+	else
+		echo offline=no
+		echo "queue=$(on_or_off "$SITE_WORKER_UNIT")"
+		echo "scheduler=$(on_or_off "$SITE_SCHEDULE_TIMER")"
+		echo "realtime=$(realtime_on_or_off)"
+	fi
+	removing=$(state removing)
+	echo "removing=${removing:-no}"
+	echo "backup=$(state backup)"
+	if [[ -n "$(backup_bucket)" ]]; then echo backups_in=s3; else echo backups_in=server; fi
+	echo "kept=$(state kept)"
+	echo "database_bytes=$(psql_root -c "SELECT pg_database_size(oid) FROM pg_database WHERE datname = '$NAME'" 2>/dev/null || true)"
+	storage=
+	if [[ -d "$SITE_HOME/shared/storage" && ! -L "$SITE_HOME/shared" ]]; then
+		storage=$({ du -sb "$SITE_HOME/shared/storage" 2>/dev/null || true; } | cut -f1)
+	fi
+	echo "storage_bytes=$storage"
+	;;
+offline)
+	lock_site
+	if [[ ! -f "$STATE" ]]; then
+		# Noted before anything stops, so putting it back online turns the same ones on.
+		printf 'queue=%s\nscheduler=%s\nrealtime=%s\n' "$(on_or_off "$SITE_WORKER_UNIT")" \
+			"$(on_or_off "$SITE_SCHEDULE_TIMER")" "$(realtime_on_or_off)" >"$STATE.new"
+		mv "$STATE.new" "$STATE"
+		if ! (refresh_caddy offline); then
+			rm -f "$STATE"
+			die "$NAME is still online."
+		fi
+	else
+		refresh_caddy offline
+	fi
+	echo "Visitors now see that the Site is offline."
+	stop_units
+	echo "Stopped the app, its queue worker and its scheduler."
+	;;
+online)
+	lock_site
+	if [[ ! -f "$STATE" ]]; then
+		echo "$NAME is already online."
+		exit 0
+	fi
+	[[ "$(state removing)" != yes ]] || die "Removing $NAME has started, so it can't be put back online." 65
+	systemctl enable "$SITE_UNIT" >/dev/null 2>&1 || die "Couldn't turn on $SITE_UNIT."
+	systemctl reset-failed "$SITE_UNIT" >/dev/null 2>&1 || true
+	# A Site without a Release has nothing to start yet (ConditionPathExists).
+	systemctl start "$SITE_UNIT" || die "The app didn't start; see: journalctl -u $SITE_UNIT"
+	if [[ "$(state queue)" == on ]]; then
+		systemctl enable "$SITE_WORKER_UNIT" >/dev/null 2>&1
+	fi
+	if [[ "$(state scheduler)" == on ]]; then
+		systemctl enable --now "$SITE_SCHEDULE_TIMER" >/dev/null 2>&1
+	fi
+	mv "$STATE" "$STATE.old"
+	if ! (refresh_caddy online); then
+		mv "$STATE.old" "$STATE"
+		stop_units
+		die "$NAME is still offline."
+	fi
+	rm -f "$STATE.old"
+	echo "The Site is back online."
+	if [[ -e "$SITE_HOME/current" ]] && ! wait_for_site; then
+		echo "Its app doesn't answer /up yet. Check its logs."
+	fi
+	;;
+backup)
+	[[ -f "$STATE" ]] || die "Take $NAME offline first, so nothing changes after its final backup." 65
+	[[ "$(state removing)" != yes ]] || die "Removing $NAME has started." 65
+	lock_site
+	dump=$(backup_database "$NAME")
+	runuser -u postgres -- pg_restore --list <"$dump" >/dev/null || die "The final backup can't be read back."
+	copy_backup_offsite "$dump" || die "The final backup didn't reach S3. Try again, or go on without it."
+	name=$(basename "$dump" .dump)
+	set_state backup "$name"
+	echo "Took the final backup, $name."
+	;;
+no-backup)
+	[[ -f "$STATE" ]] || die "Take $NAME offline first." 65
+	[[ "$(state removing)" != yes ]] || die "Removing $NAME has started." 65
+	lock_site
+	set_state backup none
+	echo "Going on without a final backup."
+	;;
+remove)
+	[[ -f "$STATE" ]] || die "Take $NAME offline before removing it." 65
+	[[ -n "$(state backup)" ]] || die "Take a final backup of $NAME before removing it." 65
+	lock_site
+	set_state removing yes
+	case "$ITEM" in
+	services)
+		stop_units
+		rm -f "/etc/systemd/system/$SITE_UNIT" "/etc/systemd/system/$SITE_WORKER_UNIT" \
+			"/etc/systemd/system/$SITE_SCHEDULE_UNIT" "/etc/systemd/system/$SITE_SCHEDULE_TIMER" \
+			"$PHP_FPM_CONF_DIR/$NAME.conf"
+		# A PHP Site's socket folder (php_site_socket).
+		rm -rf "/run/cwh3-site-${NAME:?}"
+		systemctl daemon-reload
+		systemctl reset-failed "$SITE_UNIT" "$SITE_WORKER_UNIT" "$SITE_SCHEDULE_UNIT" >/dev/null 2>&1 || true
+		echo "Removed its app, queue worker and scheduler."
+		;;
+	realtime)
+		if [[ "$(realtime_on_or_off)" == on ]]; then
+			"$BIN/cwh3-site-realtime" "$NAME" off >/dev/null
+			echo "Removed its Realtime app."
+		else
+			echo "Realtime wasn't on."
+		fi
+		;;
+	web)
+		exec 7>"/run/lock/cwh3-site-domains-$NAME.lock"
+		flock 7
+		rm -f "$CADDY_SITES_DIR/$NAME.caddy" "$CADDY_SITES_DIR/$NAME.caddy.new"
+		validate_caddy || die "Caddy rejects its config without $NAME; see: caddy validate --config $CADDYFILE"
+		systemctl reload caddy
+		# A Site's name has no hyphen, so these are only its own log and the older ones Caddy rolled.
+		rm -f "/var/log/caddy/$NAME.log" "/var/log/caddy/$NAME"-*.log "/var/log/caddy/$NAME"-*.log.gz
+		echo "Removed its Domains from Caddy, and its request log."
+		;;
+	database)
+		psql_root -c "DROP DATABASE IF EXISTS \"$NAME\" WITH (FORCE)" \
+			-c "DROP DATABASE IF EXISTS \"$NAME-restoring\" WITH (FORCE)" \
+			-c "DROP DATABASE IF EXISTS \"$NAME-replaced\" WITH (FORCE)" \
+			-c "DROP ROLE IF EXISTS \"$NAME\""
+		echo "Removed its database and database role."
+		;;
+	files)
+		[[ ! -f "/etc/systemd/system/$SITE_UNIT" ]] || die "Remove the services first." 65
+		kept=$(kept_folder)
+		if id "$NAME" >/dev/null 2>&1; then
+			for _ in $(seq 1 20); do
+				pkill -KILL -U "$NAME" || break
+				sleep 0.25
+			done
+			! pgrep -U "$NAME" >/dev/null || die "Some of $NAME's programs don't stop."
+		fi
+		# Out of the Site's reach first, in one step. The rest happens where only
+		# root can go, so no link the Site left can lead it somewhere else.
+		if [[ -d "$SITE_HOME" ]]; then
+			[[ ! -e "$kept/home" ]] || die "$kept/home is in the way."
+			mv -T "$SITE_HOME" "$kept/home"
+		fi
+		if [[ ! -L "$kept/home/shared" ]]; then
+			keep "$kept/home/shared/.env" "$kept/env"
+			keep "$kept/home/shared/storage" "$kept/storage"
+		fi
+		rm -rf "${kept:?}/home"
+		keep "$ENV_HISTORY_DIR/$NAME" "$kept/env-history"
+		rmdir "$BACKUPS_DIR/$NAME" 2>/dev/null || keep "$BACKUPS_DIR/$NAME" "$kept/database-backups"
+		chown -hR root:root "$kept"
+		# The 30 days start now, whatever the moved files' own dates.
+		touch "$kept"
+		rm -f "/var/spool/cron/crontabs/$NAME"
+		if id "$NAME" >/dev/null 2>&1; then
+			userdel "$NAME"
+		fi
+		if getent group "$NAME" >/dev/null; then
+			groupdel "$NAME"
+		fi
+		echo "Removed its folder and Linux user. Its .env and storage stay in $kept for $REMOVED_KEPT_DAYS days."
+		;;
+	record)
+		if id "$NAME" >/dev/null 2>&1 || [[ -e "$SITE_HOME" || -e "$CADDY_SITES_DIR/$NAME.caddy" || -e "/etc/systemd/system/$SITE_UNIT" ]] ||
+			[[ "$(psql_root -c "SELECT count(*) FROM pg_database WHERE datname = '$NAME'")" != 0 ]]; then
+			die "$NAME still has something on this server. Remove the other items first." 65
+		fi
+		rm -f "$SITES_CONF_DIR/$NAME.conf" "$STATE" "$STATE.old"
+		echo "$NAME is no longer on this server."
+		;;
+	esac
+	;;
+esac

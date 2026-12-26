@@ -44,6 +44,7 @@ fi
 # nothing listens on.
 if [[ -f "$conf" ]]; then
 	load_site "$NAME"
+	refuse_offline "$NAME"
 	port="$SITE_PORT"
 	[[ -z "$KIND" || "$KIND" == "$SITE_KIND" ]] || die "'$NAME' is already a $SITE_KIND Site, which can't be changed." 65
 	KIND="$SITE_KIND"
