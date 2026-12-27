@@ -610,6 +610,26 @@ AccuracySec=1s
 [Install]
 WantedBy=timers.target
 EOF
+# Every minute, how much memory is in use is added to /var/lib/cwh3/memory-history for the Console's Memory page.
+cat >/etc/systemd/system/cwh3-memory-history.service <<EOF
+[Unit]
+Description=Record CWH3 Cloud memory use
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cwh3/bin/cwh3-memory-sample
+EOF
+cat >/etc/systemd/system/cwh3-memory-history.timer <<EOF
+[Unit]
+Description=Record CWH3 Cloud memory use every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
 # Every day, the AWS CLI (which comes from outside apt) is checked for a new release, for the
 # Console's Dashboard and Updates page.
 cat >/etc/systemd/system/cwh3-tool-updates.service <<EOF
@@ -637,7 +657,7 @@ EOF
 systemctl daemon-reload
 ln -sfn "$release" "$CONSOLE_HOME/current"
 systemctl enable cwh3-console cwh3-console-worker cwh3-queue-watcher >/dev/null
-systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer cwh3-cpu-history.timer cwh3-tool-updates.timer >/dev/null
+systemctl enable --now cwh3-console-schedule.timer cwh3-backup-databases.timer cwh3-cpu-history.timer cwh3-memory-history.timer cwh3-tool-updates.timer >/dev/null
 systemctl restart cwh3-console cwh3-console-worker
 
 for _ in $(seq 1 30); do

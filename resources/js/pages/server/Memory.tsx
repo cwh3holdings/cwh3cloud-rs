@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import { AppLayout } from '@/components/layouts';
+import { HistoryChart, Legend, RangeButtons, type Recording, RecordingAlert } from '@/components/server-history';
 import { Heading, panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { formatBytes } from '@/lib/bytes';
@@ -32,9 +33,19 @@ type Service = {
     swap: number | null;
 };
 
+type Slice = {
+    at: number;
+    in_use: number;
+    in_use_average: number;
+    swap_used: number;
+} | null;
+
 type Props = {
     overview: Overview | null;
     services: Service[] | null;
+    range: string;
+    recording: Recording;
+    slices: Slice[];
 };
 
 const REFRESH_MS = 30_000;
@@ -77,9 +88,14 @@ function percent(part: number, whole: number): number {
     return whole > 0 ? Math.round((part / whole) * 100) : 0;
 }
 
-export default function Memory({ overview, services }: Props) {
+export default function Memory({ overview, services, range, recording, slices }: Props) {
+    const hasHistory = slices.some((slice) => slice !== null);
+
     useEffect(() => {
-        const timer = setInterval(() => router.reload({ only: ['overview', 'services'] }), REFRESH_MS);
+        const timer = setInterval(
+            () => router.reload({ only: ['overview', 'services', 'recording', 'slices'] }),
+            REFRESH_MS,
+        );
 
         return () => clearInterval(timer);
     }, []);
@@ -90,7 +106,9 @@ export default function Memory({ overview, services }: Props) {
             description={
                 <>
                     <TextLink href="/">Shared Server</TextLink>
-                    {' · What is using memory right now. This page refreshes every 30 seconds.'}
+                    {
+                        ' · What is using memory now, and how much was in use over time. This page refreshes every 30 seconds.'
+                    }
                 </>
             }
         >
@@ -147,6 +165,57 @@ export default function Memory({ overview, services }: Props) {
                                 : `${formatBytes(overview.swap_used)} of ${formatBytes(overview.swap_total)} in use. Memory moved to disk when RAM is short, which is much slower.`}
                         </Text>
                     </div>
+                </section>
+            )}
+
+            {overview !== null && (
+                <section className="space-y-4">
+                    <SectionHeader title="Over time" />
+                    <RangeButtons href="/server/memory" range={range} />
+                    <RecordingAlert kind="memory" recording={recording} hasHistory={hasHistory} />
+                    {hasHistory && (
+                        <>
+                            <div className={cn(panel, 'space-y-3')}>
+                                <SectionHeader title="In use">
+                                    <Legend
+                                        items={[
+                                            ['Highest', 'bg-blue-500'],
+                                            ['Average', 'bg-blue-300'],
+                                        ]}
+                                    />
+                                </SectionHeader>
+                                <HistoryChart
+                                    slices={slices}
+                                    top={overview.total}
+                                    lines={[
+                                        { value: (slice) => slice.in_use_average, className: 'stroke-blue-300' },
+                                        { value: (slice) => slice.in_use, className: 'stroke-blue-500' },
+                                    ]}
+                                />
+                                <Text>
+                                    0 to {formatBytes(overview.total)}, without cache Linux can free. Over long ranges
+                                    each point is the highest minute in it.
+                                </Text>
+                            </div>
+
+                            {overview.swap_total > 0 && (
+                                <div className={cn(panel, 'space-y-3')}>
+                                    <SectionHeader title="Swap">
+                                        <Legend items={[['In use', 'bg-purple-500']]} />
+                                    </SectionHeader>
+                                    <HistoryChart
+                                        slices={slices}
+                                        top={overview.swap_total}
+                                        lines={[{ value: (slice) => slice.swap_used, className: 'stroke-purple-500' }]}
+                                    />
+                                    <Text>
+                                        0 to {formatBytes(overview.swap_total)}. Swap that keeps climbing means programs
+                                        need more memory than the server has.
+                                    </Text>
+                                </div>
+                            )}
+                        </>
+                    )}
                 </section>
             )}
 

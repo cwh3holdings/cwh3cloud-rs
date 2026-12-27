@@ -3,10 +3,9 @@
 
 use serde::Serialize;
 
-pub const HISTORY_PATH: &str = "/var/lib/cwh3/cpu-history";
+use crate::support::history::{self, CURRENT_FOR_SECONDS};
 
-/// A sample older than this isn't shown as the current value.
-const CURRENT_FOR_SECONDS: i64 = 180;
+pub const HISTORY_PATH: &str = "/var/lib/cwh3/cpu-history";
 
 /// One minute: the share of CPU time used and stolen, in percent, and the 1-minute load.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -54,34 +53,27 @@ pub fn latest(history: &str, now: i64) -> Option<Sample> {
 /// The last `seconds` before `now` split into `count` equal slices, oldest first.
 /// A slice with no samples is `None`, so the chart shows a gap.
 pub fn slices(history: &str, now: i64, seconds: i64, count: usize) -> Vec<Option<Slice>> {
-    let start = now - seconds;
-    let width = seconds as f64 / count as f64;
-    let mut grouped: Vec<Vec<Sample>> = vec![Vec::new(); count];
-    for sample in samples(history, start) {
-        let index = (((sample.at - start) as f64 / width).floor() as usize).min(count - 1);
-        grouped[index].push(sample);
-    }
-
-    grouped
-        .into_iter()
-        .enumerate()
-        .map(|(index, samples)| {
-            if samples.is_empty() {
-                return None;
-            }
+    let samples = samples(history, now - seconds);
+    history::slices(
+        samples,
+        |sample| sample.at,
+        now,
+        seconds,
+        count,
+        |at, samples| {
             let highest = |value: fn(&Sample) -> f64| samples.iter().map(value).fold(0.0, f64::max);
             let average = samples.iter().map(|sample| sample.used).sum::<f64>() / samples.len() as f64;
 
-            Some(Slice {
-                at: (start as f64 + (index + 1) as f64 * width).round() as i64,
+            Slice {
+                at,
                 used: highest(|sample| sample.used),
                 used_average: (average * 10.0).round() / 10.0,
                 steal: highest(|sample| sample.steal),
                 load: highest(|sample| sample.load),
                 samples: samples.len(),
-            })
-        })
-        .collect()
+            }
+        },
+    )
 }
 
 #[cfg(test)]
