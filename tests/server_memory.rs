@@ -15,7 +15,10 @@ async fn the_memory_page_shows_the_servers_memory(app: Application) -> laravel::
         .assert_inertia()
         .component("server/Memory")
         .has("overview.total")
-        .has("services");
+        .has("services")
+        .equals("range", "24h")
+        .has("recording.state")
+        .has("slices.359");
 
     Ok(())
 }
