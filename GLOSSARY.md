@@ -58,6 +58,12 @@ _Avoid_: Version, tag (and in the Console, Release itself)
 Making an earlier Deployment live again by switching back to the Release it left on the server and restarting the Site, without downloading or rebuilding anything.
 _Avoid_: Rollback, undo
 
+### Moving a Site
+
+**Move Code**:
+A code, made on a Site's page in the Console it is on now and shown there once, that lets another server's Console ask for that Site. It works once and for one hour, only from the same AWS account, and that other server still has to be approved before it can read anything.
+_Avoid_: Transfer key, migration token
+
 ### Running things on a Site
 
 **Command**:

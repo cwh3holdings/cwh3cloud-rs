@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { FormField } from '@/components/form-field';
 import { AppLayout } from '@/components/layouts';
+import { TextLink } from '@/components/typography';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 
@@ -220,7 +221,11 @@ export default function Create() {
                 )}
             </Form>
 
-            <details className="mt-10 max-w-lg">
+            <p className="mt-10 max-w-lg text-sm text-muted-foreground">
+                Already running on another CWH3 Cloud server? <TextLink href="/moves/create">Move a Site here</TextLink>
+            </p>
+
+            <details className="mt-4 max-w-lg">
                 <summary className="cursor-pointer text-sm text-muted-foreground">
                     Connect a Site that was created on the server by hand
                 </summary>

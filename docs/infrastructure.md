@@ -30,6 +30,13 @@ The owner's own apps, or apps from people they trust. Sites share one server and
 - Runs unprivileged and gets root only through whitelisted scripts in `server/bin` via `sudo`. ([ADR-0006](adr/0006-console-gets-root-through-whitelisted-scripts.md))
 - A one-time `bootstrap` script, run by hand, sets up a fresh server and installs the Console as the first Site. It is also how the server gets rebuilt.
 
+## Moving a Site here from another server
+- Both servers have to be in the same AWS account, since the Site's bucket, CDN and email setup stay where they are. Each server keeps its own Console.
+- Built so far: connecting the two Consoles and checking that this server can take the Site. Nothing is copied or switched yet.
+- "Move a Site here", on the Create a Site page, takes the other Console's address and a Move Code from it, and sends `POST https://<other Console>/moves/connect` with the code, this Console's domain and a signed `sts:GetCallerIdentity` request. The other Console passes that request to AWS and compares the accounts, so no key is ever sent. The signature covers both Consoles' domains (`x-cwh3-move-from` and `x-cwh3-move-to`), so it is no use to or from anyone else.
+- It gets a token back, kept encrypted. `GET /moves/site` with it answers `waiting` until this server is approved on the other Console, and then the Site's settings, never its `.env` or data.
+- The move's page then checks that the Site's name and Domains are free here, that the Console can read its repo, that GitHub Actions has built it, and Server Packages, disk space and memory.
+
 ## A Site on disk
 
 ```

@@ -8,7 +8,7 @@ use crate::http::handlers::{
     agents, alert_settings, alerts, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard,
     database, database_data, deployments, domains, email, environment, github_app, github_webhook, logs, main_domain,
     maintenance, oauth, passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages,
-    server_postgres, server_restart, server_updates, site_removals, sites, skills, storage,
+    server_postgres, server_restart, server_updates, site_moves, site_removals, sites, skills, storage,
 };
 use crate::http::middleware::{require_online_site, require_password_confirmation, require_two_factor};
 
@@ -84,6 +84,10 @@ pub fn routes(route: &mut Router) {
             route.post("/server/updates", server_updates::store);
             route.post("/server/updates/ubuntu", server_updates::install_ubuntu);
             route.get("/sites/create", sites::create);
+            route.get("/moves/create", site_moves::create);
+            route.post("/moves", site_moves::store);
+            route.get("/moves/{site_move}", site_moves::show);
+            route.delete("/moves/{site_move}", site_moves::destroy);
             route.get("/repositories/kind", sites::detect_kind);
             route.post("/sites", sites::store);
             route.post("/sites/connect", sites::connect);

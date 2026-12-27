@@ -6,6 +6,7 @@ pub(crate) mod oauth;
 mod passkey;
 mod site;
 mod site_command;
+mod site_move;
 mod site_removal;
 mod user;
 
@@ -20,5 +21,6 @@ pub use site::{
     running_console_release,
 };
 pub use site_command::{SiteCommand, SiteCommandStatus};
+pub use site_move::SiteMove;
 pub use site_removal::{ItemStatus, Leftover, RemovalAction, RemovalItem, SiteRemoval};
 pub use user::{User, UserFactory};
