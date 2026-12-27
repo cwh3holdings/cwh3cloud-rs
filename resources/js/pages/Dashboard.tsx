@@ -634,7 +634,7 @@ export default function Dashboard({
                         <div className="flex flex-wrap items-center gap-3">
                             {server.uptime_seconds !== null && <Text>Up for {duration(server.uptime_seconds)}</Text>}
                             <Link
-                                href="/settings/alerts"
+                                href="/alerts"
                                 className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
                             >
                                 Alerts

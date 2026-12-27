@@ -1,4 +1,6 @@
 pub mod agents;
+pub mod alert_settings;
+pub mod alerts;
 pub mod auth;
 pub mod auto_deploy;
 pub mod backups;

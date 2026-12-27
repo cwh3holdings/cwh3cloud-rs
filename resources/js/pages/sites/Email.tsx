@@ -321,7 +321,7 @@ export default function Email({
                     {is_console ? (
                         <Text>
                             Choose where alerts go, and send a test, on the{' '}
-                            <TextLink href="/settings/alerts">Alerts page</TextLink>.
+                            <TextLink href="/alerts/settings">Alert settings page</TextLink>.
                         </Text>
                     ) : (
                         <div className="max-w-2xl space-y-2">

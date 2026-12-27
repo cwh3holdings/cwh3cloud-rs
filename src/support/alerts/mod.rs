@@ -253,7 +253,7 @@ fn compose(updates: &[Update], app_url: &str) -> (String, String) {
     }
     text.push_str("You get one email when a problem starts, one a day while it lasts, and one when it's over.\n");
     text.push_str(&format!(
-        "Change where these go: {}/settings/alerts\n",
+        "Change where these go: {}/alerts/settings\n",
         app_url.trim_end_matches('/')
     ));
 

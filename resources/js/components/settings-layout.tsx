@@ -10,7 +10,6 @@ const PAGES = [
     { href: '/settings/profile', label: 'Profile' },
     { href: '/settings/security', label: 'Security' },
     { href: '/settings/appearance', label: 'Appearance' },
-    { href: '/settings/alerts', label: 'Alerts' },
 ];
 
 export function SettingsLayout({

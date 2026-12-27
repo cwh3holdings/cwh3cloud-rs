@@ -228,14 +228,14 @@ async fn the_consoles_email_is_set_up_like_a_sites_and_sends_alerts(app: Applica
     let http = aws(200);
 
     // Before Email is set up, alerts can't be turned on.
-    app.put("/settings/alerts")
-        .from("/settings/alerts")
+    app.put("/alerts/settings")
+        .from("/alerts/settings")
         .acting_as(&user)
         .form([("email", "ada@example.com"), ("outside_check_url", "")])
         .await
         .assert_redirect_back_with_errors(&["email"]);
     assert!(AlertSettings::current().await?.is_none());
-    app.get("/settings/alerts")
+    app.get("/alerts/settings")
         .acting_as(&user)
         .await
         .assert_inertia()
@@ -276,15 +276,15 @@ async fn the_consoles_email_is_set_up_like_a_sites_and_sends_alerts(app: Applica
         .missing("site.email_key_id")
         .missing("site.email_secret");
 
-    app.put("/settings/alerts")
+    app.put("/alerts/settings")
         .acting_as(&user)
         .form([("email", "ada@example.com"), ("outside_check_url", "")])
         .await
-        .assert_redirect_to("/settings/alerts");
-    app.post("/settings/alerts/test")
+        .assert_redirect_to("/alerts/settings");
+    app.post("/alerts/settings/test")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/settings/alerts");
+        .assert_redirect_to("/alerts/settings");
     assert_eq!(sent_with_sender(&http), 1);
     assert!(AlertSettings::current().await?.unwrap().tested_at.is_some());
 
@@ -302,11 +302,11 @@ async fn the_sandbox_needs_an_address_elsewhere_verified(app: Application) -> la
     console_with_email().await?;
     let http = aws(200);
 
-    app.put("/settings/alerts")
+    app.put("/alerts/settings")
         .acting_as(&user)
         .form([("email", "ada@example.net"), ("outside_check_url", "")])
         .await
-        .assert_redirect_to("/settings/alerts");
+        .assert_redirect_to("/alerts/settings");
 
     let saved = AlertSettings::current().await?.unwrap();
     assert_eq!(saved.from_address, "alerts@example.com");
@@ -315,20 +315,20 @@ async fn the_sandbox_needs_an_address_elsewhere_verified(app: Application) -> la
         request.method() == "POST"
             && String::from_utf8_lossy(request.body()) == r#"{"EmailIdentity":"ada@example.net"}"#
     });
-    app.get("/settings/alerts")
+    app.get("/alerts/settings")
         .acting_as(&user)
         .await
         .assert_ok()
         .assert_inertia()
-        .component("settings/Alerts")
+        .component("alerts/Settings")
         .equals("is_on", true)
         .equals("sender.state", "ready")
         .equals("email", "ada@example.net");
 
-    app.delete("/settings/alerts")
+    app.delete("/alerts/settings")
         .acting_as(&user)
         .await
-        .assert_redirect_to("/settings/alerts");
+        .assert_redirect_to("/alerts/settings");
     assert!(AlertSettings::current().await?.is_none());
 
     Ok(())
@@ -338,8 +338,8 @@ async fn the_sandbox_needs_an_address_elsewhere_verified(app: Application) -> la
 async fn the_outside_check_must_be_an_https_address(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
 
-    app.put("/settings/alerts")
-        .from("/settings/alerts")
+    app.put("/alerts/settings")
+        .from("/alerts/settings")
         .acting_as(&user)
         .form([("email", "ada@example.com"), ("outside_check_url", "http://127.0.0.1/")])
         .await
@@ -386,15 +386,15 @@ async fn an_unverified_domain_keeps_alerts_off_and_shows_the_records_to_add(app:
         "<ListHostedZonesResponse><HostedZones/><IsTruncated>false</IsTruncated></ListHostedZonesResponse>",
     );
 
-    app.put("/settings/alerts")
-        .from("/settings/alerts")
+    app.put("/alerts/settings")
+        .from("/alerts/settings")
         .acting_as(&user)
         .form([("email", "ada@example.com"), ("outside_check_url", "")])
         .await
         .assert_redirect_back_with_errors(&["email"]);
     assert!(AlertSettings::current().await?.is_none());
 
-    app.get("/settings/alerts")
+    app.get("/alerts/settings")
         .acting_as(&user)
         .await
         .assert_inertia()
@@ -409,6 +409,46 @@ async fn an_unverified_domain_keeps_alerts_off_and_shows_the_records_to_add(app:
         .await
         .assert_inertia()
         .equals("domains.0.is_in_route53", false);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn the_alerts_page_lists_what_fired_and_says_when_alerts_arent_set_up(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    laravel::db::query!(
+        "INSERT INTO failed_jobs (job_id, connection, queue, payload, error, failed_at) VALUES (1, 'database', 'default', '{{}}', 'Oh no', now())"
+    )
+    .insert()
+    .await?;
+    let _processes = process::fake();
+    let _http = aws(200);
+    alerts::run().await?;
+
+    app.get("/alerts")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("alerts/Index")
+        .equals("is_on", false)
+        .has("open.0.title")
+        .has_count("past", 0);
+
+    console_with_email().await?;
+    settings().await?;
+    app.get("/alerts")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("is_on", true)
+        .equals("can_send", true)
+        .equals("email", "ada@example.com");
+    // Emails sent before the page moved link to the old address.
+    app.get("/settings/alerts")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/alerts/settings");
 
     Ok(())
 }

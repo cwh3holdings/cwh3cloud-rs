@@ -15,6 +15,8 @@ const REMIND_EVERY_SECONDS: i64 = 86_400;
 const GAP_SECONDS: i64 = 300;
 /// An alert whose check says nothing for this long is dropped, such as one about a Site that is gone.
 const FORGET_AFTER_SECONDS: i64 = 86_400;
+/// How many alerts that are over are kept.
+const PAST_ALERTS: usize = 100;
 
 /// What one check found. A check that can't tell gives no finding, which leaves its alert as it was.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +40,9 @@ pub struct Tracked {
     pub path: String,
     pub since: i64,
     pub opened_at: Option<i64>,
+    /// When the problem was gone, once the alert is over.
+    #[serde(default)]
+    pub over_at: Option<i64>,
     #[serde(default)]
     pub(super) told_at: Option<i64>,
     #[serde(default)]
@@ -62,6 +67,8 @@ pub struct State {
     pub alerts: BTreeMap<String, Tracked>,
     /// Alerts that are over, until an email has said so.
     pub closed: Vec<Tracked>,
+    /// Alerts that fired and aren't open anymore, oldest first, for the Alerts page.
+    pub past: Vec<Tracked>,
     /// Why the last email wasn't sent, until one is.
     pub send_error: Option<String>,
     pub send_failed_at: Option<i64>,
@@ -117,16 +124,25 @@ impl State {
                 if alert.opened_at.is_none() {
                     self.alerts.remove(&finding.key);
                 } else if now - fine_since >= OVER_AFTER_SECONDS
-                    && let Some(alert) = self.alerts.remove(&finding.key)
-                    // One nobody was told about needs no all-clear.
-                    && alert.told_at.is_some()
+                    && let Some(mut alert) = self.alerts.remove(&finding.key)
                 {
-                    self.closed.push(alert);
+                    alert.over_at = Some(fine_since);
+                    self.past.push(alert.clone());
+                    // One nobody was told about needs no all-clear.
+                    if alert.told_at.is_some() {
+                        self.closed.push(alert);
+                    }
                 }
             }
         }
-        self.alerts
-            .retain(|_, alert| now - alert.seen_at < FORGET_AFTER_SECONDS);
+        let forgotten = self
+            .alerts
+            .extract_if(.., |_, alert| now - alert.seen_at >= FORGET_AFTER_SECONDS)
+            .map(|(_, alert)| alert)
+            .filter(|alert| alert.opened_at.is_some());
+        self.past.extend(forgotten);
+        let too_many = self.past.len().saturating_sub(PAST_ALERTS);
+        self.past.drain(..too_many);
     }
 
     /// What hasn't been told yet: new alerts, those open for another day, and those that are over.
@@ -262,6 +278,19 @@ mod tests {
         minutes(&mut state, 1, 6, false, 0);
 
         assert!(state.alerts.is_empty() && state.closed.is_empty());
+        assert_eq!(state.past[0].over_at, Some(MINUTE));
+    }
+
+    #[test]
+    fn only_the_newest_past_alerts_are_kept() {
+        let mut state = State::default();
+        for round in 0..=PAST_ALERTS as i64 {
+            minutes(&mut state, round * 10, round * 10, true, 0);
+            minutes(&mut state, round * 10 + 1, round * 10 + 9, false, 0);
+        }
+
+        assert_eq!(state.past.len(), PAST_ALERTS);
+        assert_eq!(state.past[0].since, 10 * MINUTE);
     }
 
     #[test]
@@ -272,5 +301,6 @@ mod tests {
         assert_eq!(state.open().count(), 1);
         state.apply(Vec::new(), FORGET_AFTER_SECONDS);
         assert_eq!(state.open().count(), 0);
+        assert_eq!((state.past.len(), state.past[0].over_at), (1, None));
     }
 }

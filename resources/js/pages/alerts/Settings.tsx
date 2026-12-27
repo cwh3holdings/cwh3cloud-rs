@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { Callout } from '@/components/callout';
 import { DkimRecordsToAdd, type SendingDomain } from '@/components/dkim-records';
 import { FormField } from '@/components/form-field';
-import { SettingsLayout } from '@/components/settings-layout';
+import { AppLayout } from '@/components/layouts';
 import { Heading, Text, TextLink } from '@/components/typography';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -49,14 +49,14 @@ function Rules({ limits }: { limits: Props['limits'] }) {
                 ))}
             </ul>
             <Text>
-                You get one email when a problem starts, one a day while it lasts, and one when it&apos;s over. Open
-                alerts show on the Dashboard too.
+                You get one email when a problem starts, one a day while it lasts, and one when it&apos;s over. Every
+                alert shows on the Alerts page too.
             </Text>
         </div>
     );
 }
 
-export default function Alerts({
+export default function AlertSettings({
     is_on,
     email,
     outside_check_url,
@@ -84,8 +84,16 @@ export default function Alerts({
     const visit = { preserveScroll: true, onStart: () => setBusy(true), onFinish: () => setBusy(false) };
 
     return (
-        <SettingsLayout heading="Alerts" subheading="Get an email when the Shared Server or a Site has a problem">
-            <div className="my-6 space-y-8">
+        <AppLayout
+            title="Alert settings"
+            description={
+                <>
+                    <TextLink href="/alerts">Alerts</TextLink>
+                    {' · Get an email when the Shared Server or a Site has a problem'}
+                </>
+            }
+        >
+            <div className="w-full max-w-lg space-y-8">
                 {is_on && !isReady && (
                     <Callout variant="destructive" icon={<XCircle />} heading="Alerts can't reach you now">
                         They start again once the Console can send email.
@@ -126,7 +134,7 @@ export default function Alerts({
                     </Callout>
                 )}
 
-                <Form action="/settings/alerts" method="put" className="w-full space-y-6">
+                <Form action="/alerts/settings" method="put" className="w-full space-y-6">
                     {({ errors, processing }) => (
                         <>
                             <FormField
@@ -177,7 +185,7 @@ export default function Alerts({
                             <Button
                                 size="sm"
                                 disabled={busy || !isReady}
-                                onClick={() => router.post('/settings/alerts/test', {}, visit)}
+                                onClick={() => router.post('/alerts/settings/test', {}, visit)}
                             >
                                 Send a test
                             </Button>
@@ -185,7 +193,7 @@ export default function Alerts({
                                 size="sm"
                                 variant="outline"
                                 disabled={busy}
-                                onClick={() => router.delete('/settings/alerts', visit)}
+                                onClick={() => router.delete('/alerts/settings', visit)}
                             >
                                 Turn off emails
                             </Button>
@@ -195,6 +203,6 @@ export default function Alerts({
 
                 <Rules limits={limits} />
             </div>
-        </SettingsLayout>
+        </AppLayout>
     );
 }

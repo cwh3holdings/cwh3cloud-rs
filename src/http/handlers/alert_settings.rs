@@ -22,7 +22,7 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
     let settings = AlertSettings::current().await?;
     let state = alerts::state().await;
     Ok(inertia::render(
-        "settings/Alerts",
+        "alerts/Settings",
         props! {
             is_on => settings.is_some(),
             email => settings.as_ref().map_or_else(|| user.email.clone(), |settings| settings.email.clone()),
@@ -137,12 +137,12 @@ fn needs_own_verification(account: Option<&Account>, email: &str, sending_domain
         && email.split_once('@').is_none_or(|(_, domain)| domain != sending_domain)
 }
 
-/// Turns alert emails off. The checks still run, and what they find shows on the Dashboard.
+/// Turns alert emails off. The checks still run, and what they find shows on the Alerts page.
 pub async fn destroy(_user: Authenticated<User>, session: Session) -> laravel::Result<Redirect> {
     AlertSettings::query().delete().await?;
     session.flash(
         "status",
-        "Alert emails are off. Open alerts still show on the Dashboard.".to_owned(),
+        "Alert emails are off. The Alerts page still shows them.".to_owned(),
     );
 
     Ok(redirect!(show))
@@ -156,7 +156,7 @@ pub async fn send_test(_user: Authenticated<User>, session: Session) -> laravel:
     };
     let url = laravel::config().app.url.trim_end_matches('/').to_owned();
     let text = format!(
-        "This is a test from the CWH3 Cloud Console. Alerts about the server and its Sites will reach you here.\n\nChange where they go: {url}/settings/alerts\n"
+        "This is a test from the CWH3 Cloud Console. Alerts about the server and its Sites will reach you here.\n\nChange where they go: {url}/alerts/settings\n"
     );
     let sender = Sender::current().await?;
     let from_address = alerts::from_address()
