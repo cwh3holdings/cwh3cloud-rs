@@ -6,7 +6,7 @@ use laravel::queue::{Queueable, job};
 
 use crate::models::{SetupStatus, Site};
 use crate::support::aws::{Aws, Refusal};
-use crate::support::shared_server::console_domain;
+use crate::support::console_name;
 use crate::support::site_aws::SiteAws;
 use crate::support::site_email::{self, SiteEmail};
 
@@ -60,11 +60,11 @@ impl SetUpSiteEmail {
             )
             .await;
         };
-        let Some(console) = console_domain() else {
+        let Some(console) = console_name::current() else {
             return finish(
                 &mut site,
                 SetupStatus::Failed,
-                "The Console's APP_URL has no domain, which Email needs to mark the Site's IAM user as its own.",
+                "The Console has no name and its APP_URL has no domain, one of which Email needs to mark the Site's IAM user as its own.",
             )
             .await;
         };

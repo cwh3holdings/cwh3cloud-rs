@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::models::{Leftover, Site};
 use crate::support::aws::{Aws, REGION, Refusal};
+use crate::support::console_name;
 use crate::support::route53::{self, Deleted, Kept, Prospect};
-use crate::support::shared_server::console_domain;
 use crate::support::site_aws::{self, RemoveAccess, SiteAws};
 use crate::support::site_cdn::{CdnRemoval, SiteCdn};
 
@@ -141,7 +141,7 @@ fn left_alone(notes: &[String]) -> Option<String> {
 pub async fn aws_access() -> Option<RemoveAccess> {
     Some(
         SiteAws::new(Aws::from_config()?)
-            .remove_access(&console_domain()?)
+            .remove_access(&console_name::current()?)
             .await,
     )
 }
@@ -178,7 +178,7 @@ pub struct AwsCheck {
 /// Looks up what can be removed in AWS along with the Site, and changes nothing. DNS records can
 /// be checked with the key the Console always had; the rest only once it `may_remove`.
 pub async fn checks(site: &Site, may_remove: bool) -> Vec<AwsCheck> {
-    let (Some(aws), Some(console)) = (Aws::from_config(), console_domain()) else {
+    let (Some(aws), Some(console)) = (Aws::from_config(), console_name::current()) else {
         return Vec::new();
     };
     let domains: Vec<&str> = site.all_domains().filter(|domain| !domain.is_empty()).collect();
@@ -279,7 +279,7 @@ pub enum AwsRemoval {
 ///
 /// [`SiteRemoval::AWS_ITEMS`]: crate::models::SiteRemoval::AWS_ITEMS
 pub async fn remove_from_aws(site: &Site, key: &str) -> AwsRemoval {
-    let (Some(aws), Some(console)) = (Aws::from_config(), console_domain()) else {
+    let (Some(aws), Some(console)) = (Aws::from_config(), console_name::current()) else {
         return AwsRemoval::Failed("The Console has no AWS key.".to_owned());
     };
     match key {

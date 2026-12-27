@@ -66,25 +66,20 @@ impl SiteStorage {
 
     /// Creates the bucket, or makes sure an existing one is this Console's, then keeps it private
     /// and adds the rule that clears out unfinished uploads. Safe to repeat.
-    pub async fn create_bucket(
-        &self,
-        bucket: &str,
-        console_domain: &str,
-        log: &mut Vec<String>,
-    ) -> Result<(), Refusal> {
+    pub async fn create_bucket(&self, bucket: &str, console_name: &str, log: &mut Vec<String>) -> Result<(), Refusal> {
         // No LocationConstraint: us-east-1 is S3's default region.
         match self.s3(bucket, "PUT", None, String::new()).await {
             Ok(_) => {
-                self.tag(bucket, console_domain).await?;
+                self.tag(bucket, console_name).await?;
                 log.push(format!("Created the S3 bucket {bucket}."));
             }
             Err(refusal) if refusal.code.as_deref() == Some("BucketAlreadyOwnedByYou") => {
-                if self.owner(bucket).await?.as_deref() != Some(console_domain) {
+                if self.owner(bucket).await?.as_deref() != Some(console_name) {
                     return Err(Refusal {
                         code: Some("NotThisConsoles".to_owned()),
                         message: format!(
                             "The S3 bucket {bucket} already exists, but this Console didn't make it (it has no {OWNER_TAG} tag \
-                             for {console_domain}), so nothing was changed and none of its files were touched. It may be \
+                             for {console_name}), so nothing was changed and none of its files were touched. It may be \
                              left over from a deleted Site, or belong to another Console. Empty and delete it in AWS if \
                              it is no longer used, or give this Site another name."
                         ),
@@ -163,16 +158,48 @@ impl SiteStorage {
         Ok(())
     }
 
-    async fn tag(&self, bucket: &str, console_domain: &str) -> Result<(), Refusal> {
+    async fn tag(&self, bucket: &str, console_name: &str) -> Result<(), Refusal> {
+        self.put_tags(bucket, console_name, "").await
+    }
+
+    /// Labels the bucket as this Console's. `others` are further tags to keep, as S3 wrote them.
+    async fn put_tags(&self, bucket: &str, console_name: &str, others: &str) -> Result<(), Refusal> {
         let tagging = format!(
             "<Tagging xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><TagSet><Tag><Key>{OWNER_TAG}</Key>\
-             <Value>{}</Value></Tag></TagSet></Tagging>",
-            escape(console_domain)
+             <Value>{}</Value></Tag>{others}</TagSet></Tagging>",
+            escape(console_name)
         );
         self.s3(bucket, "PUT", Some("tagging"), tagging).await.map(|_| ())
     }
 
-    /// The domain in the bucket's owner tag, if it has one.
+    /// Moves the bucket's label from the Console's old name to its new one, keeping any other tags.
+    /// Returns whether it carries the new one now: a bucket that is gone, or that another Console
+    /// made, is left alone.
+    pub async fn relabel(&self, bucket: &str, old: &str, new: &str) -> Result<bool, Refusal> {
+        let tagging = match self.s3(bucket, "GET", Some("tagging"), String::new()).await {
+            Ok(body) => body,
+            Err(refusal) if matches!(refusal.code.as_deref(), Some("NoSuchTagSet" | "NoSuchBucket")) => {
+                return Ok(false);
+            }
+            Err(refusal) => return Err(refusal),
+        };
+        match owner_tag(&tagging) {
+            Some(owner) if owner == new => Ok(true),
+            Some(owner) if owner == old => {
+                // S3 replaces the whole set.
+                let others: String = blocks(&tagging, "Tag")
+                    .into_iter()
+                    .filter(|tag| first(tag, "Key") != Some(OWNER_TAG))
+                    .map(|tag| format!("<Tag>{tag}</Tag>"))
+                    .collect();
+                self.put_tags(bucket, new, &others).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The Console in the bucket's owner tag, if it has one.
     async fn owner(&self, bucket: &str) -> Result<Option<String>, Refusal> {
         match self.s3(bucket, "GET", Some("tagging"), String::new()).await {
             Ok(body) => Ok(owner_tag(&body)),

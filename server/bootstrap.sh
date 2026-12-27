@@ -4,8 +4,9 @@
 # run installs the newest Console Build, which is also how the Console is updated for now.
 #
 # Usage, as root:
-#   ./bootstrap.sh       asks for the domain and email, and for your Console login at the end
+#   ./bootstrap.sh       asks for the domain, name and email, and for your Console login at the end
 #   ./bootstrap.sh --console-domain console.example.com --email you@example.com
+#   ./bootstrap.sh ... --console-name main-cloud   what a new Console is called in AWS
 #   ./bootstrap.sh ... --build build-0123456789ab      install a specific Console Build
 #   ./bootstrap.sh ... --build-file ./console-build.tar.gz   install a Build from disk
 #   ./bootstrap.sh ... --no-reboot     don't reboot when a security update needs it
@@ -27,6 +28,7 @@ PHP_VERSION=8.5
 PHP_MIN_PATCH=8.5.14
 
 CONSOLE_DOMAIN=""
+CONSOLE_NAME=""
 ACME_EMAIL=""
 BUILD_TAG=""
 BUILD_FILE=""
@@ -34,13 +36,14 @@ REBOOT=1
 UPGRADE_PACKAGES=1
 
 usage() {
-	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--build TAG | --build-file PATH] [--no-reboot] [--no-package-upgrades]" >&2
+	echo "Usage: $0 --console-domain DOMAIN --email EMAIL [--console-name NAME] [--build TAG | --build-file PATH] [--no-reboot] [--no-package-upgrades]" >&2
 	exit 64
 }
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--console-domain) CONSOLE_DOMAIN="${2:-}"; shift 2 ;;
+	--console-name) CONSOLE_NAME="${2:-}"; shift 2 ;;
 	--email) ACME_EMAIL="${2:-}"; shift 2 ;;
 	--build) BUILD_TAG="${2:-}"; shift 2 ;;
 	--build-file) BUILD_FILE="${2:-}"; shift 2 ;;
@@ -57,6 +60,16 @@ if [[ -r "$CONSOLE_CONF" ]]; then
 	saved_email=$(sed -n 's/^ACME_EMAIL=//p' "$CONSOLE_CONF")
 	CONSOLE_DOMAIN="${CONSOLE_DOMAIN:-$saved_domain}"
 	ACME_EMAIL="${ACME_EMAIL:-$saved_email}"
+	CONSOLE_NAME="${CONSOLE_NAME:-$(sed -n 's/^CONSOLE_NAME=//p' "$CONSOLE_CONF")}"
+fi
+# What marks the Console's things in AWS as its own. Once the Console has its .env, only its
+# Console name page changes this, because it moves the labels in AWS too. A Console from before it
+# could have a name goes by its domain until it gets one there.
+CONSOLE_ENV="$CONSOLE_HOME/shared/.env"
+NEW_CONSOLE=1
+if [[ $EUID -eq 0 && -f "$CONSOLE_ENV" ]]; then
+	NEW_CONSOLE=0
+	CONSOLE_NAME=$(sed -n 's/^CONSOLE_NAME=//p' "$CONSOLE_ENV" | tail -n 1)
 fi
 # Run from a terminal, the script asks for anything it wasn't given.
 if [[ -t 0 ]]; then
@@ -64,8 +77,21 @@ if [[ -t 0 ]]; then
 	[[ -n "$ACME_EMAIL" ]] || read -rp "Email for Let's Encrypt certificate notices: " ACME_EMAIL
 	CONSOLE_DOMAIN="${CONSOLE_DOMAIN,,}"
 fi
+if ((NEW_CONSOLE)) && [[ -z "$CONSOLE_NAME" && -n "$CONSOLE_DOMAIN" ]]; then
+	CONSOLE_NAME=$(printf '%s' "$CONSOLE_DOMAIN" | tr 'A-Z.' 'a-z-' | tr -cd 'a-z0-9-' | tr -s '-' | cut -c 1-32 | sed 's/-*$//')
+	if [[ -t 0 && $EUID -eq 0 ]]; then
+		echo "Name this Console. The name marks what it makes in AWS, and stays the same if its domain changes."
+		read -rp "Console name [$CONSOLE_NAME]: " chosen_name
+		CONSOLE_NAME="${chosen_name:-$CONSOLE_NAME}"
+	fi
+fi
 [[ -n "$CONSOLE_DOMAIN" && -n "$ACME_EMAIL" ]] || usage
 [[ "$CONSOLE_DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "Not a domain: $CONSOLE_DOMAIN" >&2; exit 64; }
+if [[ -n "$CONSOLE_NAME" ]] && ! [[ ${#CONSOLE_NAME} -le 32 && "$CONSOLE_NAME" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+	echo "Not a Console name: $CONSOLE_NAME (up to 32 lowercase letters, digits and single dashes)" >&2
+	exit 64
+fi
+CONSOLE_LABEL="${CONSOLE_NAME:-$CONSOLE_DOMAIN}"
 [[ -z "$BUILD_TAG" || "$BUILD_TAG" =~ ^build-[0-9a-f]{12}$ ]] || { echo "Not a Build tag: $BUILD_TAG" >&2; exit 64; }
 
 log() { printf '\n==> %s\n' "$*"; }
@@ -83,7 +109,7 @@ if [[ "${VERSION_ID:-}" != "24.04" ]]; then
 fi
 
 install -d -m 755 /etc/cwh3
-printf 'CONSOLE_DOMAIN=%s\nACME_EMAIL=%s\n' "$CONSOLE_DOMAIN" "$ACME_EMAIL" >"$CONSOLE_CONF"
+printf 'CONSOLE_DOMAIN=%s\nACME_EMAIL=%s\nCONSOLE_NAME=%s\n' "$CONSOLE_DOMAIN" "$ACME_EMAIL" "$CONSOLE_NAME" >"$CONSOLE_CONF"
 chmod 600 "$CONSOLE_CONF"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -371,6 +397,7 @@ APP_ENV=production
 APP_DEBUG=false
 APP_KEY=$app_key
 APP_URL=https://$CONSOLE_DOMAIN
+CONSOLE_NAME=$CONSOLE_NAME
 
 SERVER_HOST=127.0.0.1
 SERVER_PORT=$CONSOLE_PORT
@@ -797,7 +824,7 @@ backups_ready() {
 # The backups bucket's name in AWS account $1. server/iam/backups-setup.sh names it the same way.
 backups_bucket_name() {
 	local slug
-	slug=$(printf '%s' "$CONSOLE_DOMAIN" | tr 'A-Z.' 'a-z-' | tr -cd 'a-z0-9-' | cut -c 1-32 | sed 's/-*$//')
+	slug=$(printf '%s' "$CONSOLE_LABEL" | tr 'A-Z.' 'a-z-' | tr -cd 'a-z0-9-' | cut -c 1-32 | sed 's/-*$//')
 	echo "cwh3cloud-backups-$1-$slug"
 }
 # The CloudShell lines that make the backups bucket and the backup key (server/iam/backups-setup.sh).
@@ -812,7 +839,7 @@ JSON
 cat > backups-bucket.json <<'JSON'
 $(cat "$release/server/iam/backups-bucket.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
-bash backups-setup.sh $CONSOLE_DOMAIN
+bash backups-setup.sh $CONSOLE_LABEL
 STEPS
 }
 backup_steps_shown=0
@@ -850,10 +877,14 @@ read_key_id() {
 guide_aws_key() {
 	[[ -n "$(env_value AWS_ACCESS_KEY_ID)" ]] && return 0
 	log "Giving the Console an AWS key (optional)"
-	# Named after the Console's domain, so two Consoles in one AWS account never share a user or
-	# change each other's policies. IAM user names stop at 64 characters.
-	local aws_user="cwh3-console-$CONSOLE_DOMAIN"
+	# Named after the Console, so two Consoles in one AWS account never share a user or change each
+	# other's policies. IAM user names stop at 64 characters.
+	local aws_user="cwh3-console-$CONSOLE_LABEL"
 	aws_user="${aws_user:0:64}"
+	# The user that holds the name, and later sends the Console's alerts (console_user_name in
+	# src/support/site_aws.rs). AWS makes it only once, which is how a name that is taken shows.
+	local name_user="cwh3-site-console-$CONSOLE_LABEL"
+	name_user="${name_user:0:64}"
 	cat <<STEPS
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
 Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and CDN (CloudFront
@@ -871,9 +902,9 @@ To make the key, open AWS CloudShell at $CLOUDSHELL_URL
 then copy everything between the two dashed lines below, paste it there and press Enter.
 
 $PASTE_START
+(
 USER=$aws_user
 ACCOUNT=\$(aws sts get-caller-identity --query Account --output text)
-aws iam create-user --user-name "\$USER"
 cat > route53.json <<'JSON'
 $(cat "$release/server/iam/console-route53.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
@@ -892,10 +923,25 @@ JSON
 cat > site-boundary.json <<'JSON'
 $(cat "$release/server/iam/site-boundary.json" 2>/dev/null || echo "(policy file missing from this Build)")
 JSON
-sed -i "s/ACCOUNT_ID/\$ACCOUNT/g; s/CONSOLE_DOMAIN/$CONSOLE_DOMAIN/g; s/CONSOLE_USER/\$USER/g" \\
+sed -i "s/ACCOUNT_ID/\$ACCOUNT/g; s/CONSOLE_NAME/$CONSOLE_LABEL/g; s/CONSOLE_USER/\$USER/g" \\
   route53.json storage.json email.json cdn.json remove.json site-boundary.json
 aws iam get-policy --policy-arn "arn:aws:iam::\$ACCOUNT:policy/cwh3-site-boundary" >/dev/null 2>&1 \\
   || aws iam create-policy --policy-name cwh3-site-boundary --policy-document file://site-boundary.json
+if ! aws iam create-user --user-name "$name_user" --path /cwh3-sites/ \\
+  --permissions-boundary "arn:aws:iam::\$ACCOUNT:policy/cwh3-site-boundary" \\
+  --tags "Key=cwh3-console,Value=$CONSOLE_LABEL" >/dev/null 2>console-name.txt; then
+  if ! grep -q EntityAlreadyExists console-name.txt; then
+    cat console-name.txt
+    exit 1
+  fi
+  if [ "\$REUSE" != yes ]; then
+    echo "Stopped: a Console called $CONSOLE_LABEL already exists in this AWS account."
+    echo "If this server is that Console, or replaces it, type REUSE=yes, press Enter and paste again."
+    echo "If not, give this Console another name on its Console name page, then run sudo cwh3-update."
+    exit 1
+  fi
+fi
+aws iam create-user --user-name "\$USER"
 for name in route53 storage email cdn remove; do
   ARN="arn:aws:iam::\$ACCOUNT:policy/\$USER-\$name"
   if aws iam get-policy --policy-arn "\$ARN" >/dev/null 2>&1; then
@@ -911,6 +957,7 @@ for name in route53 storage email cdn remove; do
 done
 aws iam create-access-key --user-name "\$USER"
 $(backups_ready || backup_cloudshell_lines)
+)
 $PASTE_END
 
 CloudShell prints the Console's AccessKeyId and SecretAccessKey. Paste them below. You can also

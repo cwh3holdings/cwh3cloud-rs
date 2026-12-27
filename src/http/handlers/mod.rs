@@ -8,6 +8,7 @@ pub mod caddy_ask;
 pub mod cdn;
 pub mod certificates;
 pub mod commands;
+pub mod console_name;
 pub mod console_queue;
 pub mod dashboard;
 pub mod database;

@@ -256,19 +256,19 @@ impl SiteCdn {
         certificate_arn: &str,
         origin_access_control: &str,
         bucket: &str,
-        console_domain: &str,
+        console_name: &str,
         log: &mut Vec<String>,
     ) -> Result<Distribution, Refusal> {
         if let Some(existing) = self
             .existing_distribution(domain, site.cdn_distribution_id.as_deref())
             .await?
         {
-            if self.owner(&existing.arn).await?.as_deref() != Some(console_domain) {
+            if self.owner(&existing.arn).await?.as_deref() != Some(console_name) {
                 return Err(Refusal {
                     code: Some("NotThisConsoles".to_owned()),
                     message: format!(
                         "The CloudFront distribution {} already serves {domain}, but this Console didn't make it (it has no \
-                         {OWNER_TAG} tag for {console_domain}), so nothing was changed and it wasn't given access to the \
+                         {OWNER_TAG} tag for {console_name}), so nothing was changed and it wasn't given access to the \
                          Site's bucket. Remove {domain} from that distribution in AWS if it is no longer used, or choose \
                          another domain for the CDN.",
                         existing.id
@@ -325,7 +325,7 @@ impl SiteCdn {
             site = escape(&site.name),
             certificate = escape(certificate_arn),
             tag = OWNER_TAG,
-            console = escape(console_domain),
+            console = escape(console_name),
         );
         let response = match self
             .cloudfront("POST", &format!("/{VERSION}/distribution"), &[("WithTags", "")], body)
@@ -412,7 +412,7 @@ impl SiteCdn {
     /// deletes a distribution that has been switched off at all its locations, which takes minutes,
     /// so this returns [`CdnRemoval::Waits`] and is called again later. Every step is safe to repeat.
     /// See <https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowToDeleteDistribution.html>.
-    pub async fn remove(&self, site: &Site, console_domain: &str) -> Result<CdnRemoval, Refusal> {
+    pub async fn remove(&self, site: &Site, console_name: &str) -> Result<CdnRemoval, Refusal> {
         let failed = |message: String| Refusal { code: None, message };
         let mut kept = Vec::new();
         let mut record = None;
@@ -420,7 +420,7 @@ impl SiteCdn {
         if let (Some(domain), Some(distribution)) = (&site.cdn_domain, &site.cdn_distribution_domain) {
             // The distribution is checked first, so nothing changes when it isn't this Console's.
             if let Some(id) = &site.cdn_distribution_id {
-                self.check_owner(id, console_domain).await?;
+                self.check_owner(id, console_name).await?;
             }
             let deleted = route53::stop_pointing_at_cloudfront(&self.aws, domain, distribution)
                 .await
@@ -431,7 +431,7 @@ impl SiteCdn {
             }
         }
         if let Some(id) = &site.cdn_distribution_id
-            && let Some(reason) = self.remove_distribution(id, console_domain).await?
+            && let Some(reason) = self.remove_distribution(id, console_name).await?
         {
             return Ok(CdnRemoval::Waits(reason));
         }
@@ -456,7 +456,7 @@ impl SiteCdn {
     }
 
     /// Refuses a distribution that this Console didn't make. One that is gone is fine.
-    pub async fn check_owner(&self, id: &str, console_domain: &str) -> Result<(), Refusal> {
+    pub async fn check_owner(&self, id: &str, console_name: &str) -> Result<(), Refusal> {
         let body = match self
             .cloudfront("GET", &format!("/{VERSION}/distribution/{id}"), &[], String::new())
             .await
@@ -469,22 +469,59 @@ impl SiteCdn {
             Some(distribution) => self.owner(&distribution.arn).await?,
             None => None,
         };
-        if owner.as_deref() == Some(console_domain) {
+        if owner.as_deref() == Some(console_name) {
             return Ok(());
         }
         Err(Refusal {
             code: Some("NotThisConsoles".to_owned()),
             message: format!(
                 "This Console didn't make the CloudFront distribution {id} (it has no {OWNER_TAG} tag for \
-                 {console_domain}), so it was left alone."
+                 {console_name}), so it was left alone."
             ),
         })
     }
 
+    /// Moves the distribution's label from the Console's old name to its new one. Returns whether it
+    /// carries the new one now: a distribution that is gone, or that another Console made, is left
+    /// alone.
+    pub async fn relabel(&self, id: &str, old: &str, new: &str) -> Result<bool, Refusal> {
+        let body = match self
+            .cloudfront("GET", &format!("/{VERSION}/distribution/{id}"), &[], String::new())
+            .await
+        {
+            Ok(body) => body,
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchDistribution") => return Ok(false),
+            Err(refusal) => return Err(refusal),
+        };
+        let Some(distribution) = parse_distribution(&body) else {
+            return Ok(false);
+        };
+        match self.owner(&distribution.arn).await? {
+            Some(owner) if owner == new => Ok(true),
+            Some(owner) if owner == old => {
+                // Adds to the tags it has, unlike S3.
+                let tags = format!(
+                    "<Tags xmlns=\"http://cloudfront.amazonaws.com/doc/{VERSION}/\"><Items><Tag><Key>{OWNER_TAG}</Key>\
+                     <Value>{}</Value></Tag></Items></Tags>",
+                    escape(new)
+                );
+                self.cloudfront(
+                    "POST",
+                    &format!("/{VERSION}/tagging"),
+                    &[("Operation", "Tag"), ("Resource", &distribution.arn)],
+                    tags,
+                )
+                .await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Switches the distribution off, or deletes it once it is off everywhere. Returns what it
     /// waits for, or `None` once it is gone.
-    async fn remove_distribution(&self, id: &str, console_domain: &str) -> Result<Option<String>, Refusal> {
-        self.check_owner(id, console_domain).await?;
+    async fn remove_distribution(&self, id: &str, console_name: &str) -> Result<Option<String>, Refusal> {
+        self.check_owner(id, console_name).await?;
         let path = format!("/{VERSION}/distribution/{id}");
         let (body, version) = match self
             .aws
