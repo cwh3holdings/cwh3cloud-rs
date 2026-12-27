@@ -7,13 +7,10 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use laravel::prelude::*;
-use laravel::process::{self, Process};
 use serde_json::{Value, json};
 
 use crate::config::services::GitHub;
-use crate::support::site_environment::{self, CHANGED_SINCE_READ, SCRIPT};
-use crate::support::{console_environment, github};
+use crate::support::{console_env_file, console_environment, github, site_environment};
 
 /// Where the page keeps the state it sent GitHub, to check the code that comes back is for it.
 pub const STATE_KEY: &str = "github_manifest_state";
@@ -100,7 +97,7 @@ pub async fn connect(code: &str) -> Result<Connected, String> {
         }
     };
 
-    let current = read().await?;
+    let current = console_env_file::read().await?;
     let key_path = key_folder.join(format!("github-app-{}.pem", app.id));
     let key_path_text = key_path
         .to_str()
@@ -122,58 +119,12 @@ pub async fn connect(code: &str) -> Result<Connected, String> {
         tracing::error!(%error, "couldn't write the GitHub App's key");
         "The Console couldn't write the App's key next to its .env, so nothing was saved.".to_owned()
     })?;
-    if let Err(problem) = save(&current, updated).await {
+    if let Err(problem) = console_env_file::save(&current, updated).await {
         let _ = std::fs::remove_file(&key_path);
         return Err(problem);
     }
 
     Ok(Connected { slug: app.slug })
-}
-
-/// The Console's own .env as it is now.
-async fn read() -> Result<String, String> {
-    let unreadable = "The Console couldn't read its own .env, so nothing was saved.";
-    let result = process::run(["sudo", "-n", SCRIPT, "console", "show"])
-        .await
-        .map_err(|_| unreadable)?;
-    if result.failed() {
-        return Err(unreadable.to_owned());
-    }
-
-    Ok(result.output().into_owned())
-}
-
-/// Saves the Console's new .env, which keeps the one it replaces and restarts the Console.
-async fn save(current: &str, updated: String) -> Result<(), String> {
-    let result = Process::new([
-        "sudo",
-        "-n",
-        SCRIPT,
-        "console",
-        "save",
-        &site_environment::sha256(current),
-    ])
-    .input(updated)
-    .timeout(2.minutes())
-    .run()
-    .await
-    .map_err(|_| "The Shared Server couldn't save the Console's .env.".to_owned())?;
-    if result.exit_code() == Some(CHANGED_SINCE_READ) {
-        return Err("The Console's .env changed while this was saving, so it wasn't saved. Start again.".to_owned());
-    }
-    if result.failed() {
-        let reason = result
-            .error_output()
-            .trim()
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .to_owned();
-        tracing::error!(%reason, "cwh3-site-env couldn't save the Console's .env");
-        return Err(format!("The Shared Server couldn't save the Console's .env. {reason}"));
-    }
-
-    Ok(())
 }
 
 /// Writes the key readable only by the Console, replacing a file of the same name all at once.

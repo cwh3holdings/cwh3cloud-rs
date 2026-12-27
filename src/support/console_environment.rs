@@ -9,7 +9,7 @@ use std::time::Duration;
 use laravel::config::database::ConnectionConfig;
 use laravel::crypt::{Cipher, Encrypter};
 
-use crate::support::site_environment;
+use crate::support::{console_name, site_environment};
 
 /// Written by `cwh3-console-env-restart` when it put the Console's previous .env back. Holds the
 /// name of the version that failed.
@@ -51,6 +51,18 @@ pub async fn problems(current: &str, new: &str) -> Vec<String> {
             problems.push("APP_URL has to be a web address, such as https://console.example.com.".to_owned());
         }
         Some(_) => {}
+    }
+
+    // The Console finds what it made in AWS by this, so only the page that moves the labels along
+    // changes it.
+    if value(&new, console_name::KEY) != value(&current, console_name::KEY) {
+        problems.push(match value(&current, console_name::KEY) {
+            Some(name) => format!(
+                "{} has to stay {name}. Change it on the Console name page.",
+                console_name::KEY
+            ),
+            None => format!("Set {} on the Console name page instead.", console_name::KEY),
+        });
     }
 
     for key in ["SERVER_HOST", "SERVER_PORT"] {

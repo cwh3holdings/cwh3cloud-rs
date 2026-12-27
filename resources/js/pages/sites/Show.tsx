@@ -592,6 +592,17 @@ export default function Show({
                     </div>
                 )}
 
+                {is_console && (
+                    <Link
+                        href="/server/name"
+                        className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                    >
+                        <Heading>Console name</Heading>
+                        <Text>What this Console marks its things in AWS with.</Text>
+                        <Text className="ms-auto">Name or rename it →</Text>
+                    </Link>
+                )}
+
                 {!is_console && (
                     <Link
                         href={`/sites/${site.name}/commands`}

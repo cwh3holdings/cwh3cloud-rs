@@ -6,7 +6,7 @@
             "Effect": "Allow",
             "Action": ["iam:DeleteUserPolicy", "iam:DeleteUser"],
             "Resource": "arn:aws:iam::ACCOUNT_ID:user/cwh3-sites/*",
-            "Condition": { "StringEquals": { "aws:ResourceTag/cwh3-console": "CONSOLE_DOMAIN" } }
+            "Condition": { "StringEquals": { "aws:ResourceTag/cwh3-console": "CONSOLE_NAME" } }
         },
         {
             "Sid": "SeeThatASiteUserIsGone",
@@ -19,7 +19,7 @@
             "Effect": "Allow",
             "Action": ["cloudfront:UpdateDistribution", "cloudfront:DeleteDistribution"],
             "Resource": "arn:aws:cloudfront::ACCOUNT_ID:distribution/*",
-            "Condition": { "StringEquals": { "aws:ResourceTag/cwh3-console": "CONSOLE_DOMAIN" } }
+            "Condition": { "StringEquals": { "aws:ResourceTag/cwh3-console": "CONSOLE_NAME" } }
         },
         {
             "Sid": "RemoveUnusedOriginAccessControls",
