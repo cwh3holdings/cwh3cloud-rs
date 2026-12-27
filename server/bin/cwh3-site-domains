@@ -14,10 +14,13 @@
 # Caddy rejects the new config, the old one is put back and the main Domain
 # stays as it was.
 #
+# NAME "console" is the Console itself. Its main Domain is kept in
+# /etc/cwh3/console.conf, where bootstrap.sh reads it.
+#
 # The Console runs this through sudo (server/sudoers/cwh3-console), so it is
 # safe with any arguments: it only rewrites the Caddy file and Site file of a
-# Site cwh3-site-create made, and never takes a Domain another Site (or the
-# Console) answers on.
+# Site cwh3-site-create made, or the Console's own, and never takes a Domain
+# another Site (or the Console) answers on.
 #
 # Exit codes: 64 usage, 65 bad input, 1 Caddy rejected the config.
 set -euo pipefail
@@ -30,8 +33,13 @@ require_root
 [[ $# -ge 1 && $(($# % 2)) -eq 1 ]] || die "Usage: $0 NAME [main DOMAIN] [serve DOMAIN | redirect DOMAIN]..." 64
 NAME="$1"
 shift
-check_site_name "$NAME"
-load_site "$NAME"
+if [[ "$NAME" == console ]]; then
+	SITE_DOMAIN=$(sed -n 's/^CONSOLE_DOMAIN=//p' "$CONSOLE_CONF" 2>/dev/null || true)
+	[[ -n "$SITE_DOMAIN" ]] || die "$CONSOLE_CONF doesn't say the Console's domain. Run sudo cwh3-update."
+else
+	check_site_name "$NAME"
+	load_site "$NAME"
+fi
 
 main="$SITE_DOMAIN"
 if [[ $# -ge 2 && "$1" == main ]]; then
@@ -75,7 +83,11 @@ backup=$(mktemp)
 trap 'rm -f "$backup"' EXIT
 cp -p "$caddy_file" "$backup"
 
-write_site_caddy "$NAME" "$SITE_PORT" "$served" "$redirected" "$SITE_KIND"
+if [[ "$NAME" == console ]]; then
+	write_console_caddy "$served" "$redirected"
+else
+	write_site_caddy "$NAME" "$SITE_PORT" "$served" "$redirected" "$SITE_KIND"
+fi
 if ! validate_caddy; then
 	cp -p "$backup" "$caddy_file"
 	die "Caddy rejected the new config, so the Domains are unchanged."
@@ -83,7 +95,11 @@ fi
 # Only once Caddy has taken the new config, so the Site file and the Caddy
 # file never disagree about the main Domain.
 if [[ "$main" != "$SITE_DOMAIN" ]]; then
-	write_site_conf "$NAME" "$SITE_PORT" "$main" "$SITE_KIND"
+	if [[ "$NAME" == console ]]; then
+		set_console_domain "$main"
+	else
+		write_site_conf "$NAME" "$SITE_PORT" "$main" "$SITE_KIND"
+	fi
 	echo "The main Domain is now $main (it was $SITE_DOMAIN)."
 fi
 systemctl reload caddy

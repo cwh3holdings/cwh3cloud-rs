@@ -9,6 +9,7 @@ use std::time::Duration;
 use laravel::config::database::ConnectionConfig;
 use laravel::crypt::{Cipher, Encrypter};
 
+use crate::models::Site;
 use crate::support::{console_name, site_environment};
 
 /// Written by `cwh3-console-env-restart` when it put the Console's previous .env back. Holds the
@@ -50,7 +51,16 @@ pub async fn problems(current: &str, new: &str) -> Vec<String> {
         Some(url) if !is_web_address(&url) => {
             problems.push("APP_URL has to be a web address, such as https://console.example.com.".to_owned());
         }
-        Some(_) => {}
+        Some(url) => {
+            // Its sign-in, webhook and links all follow the main Domain, which the Domains page moves
+            // along with this.
+            let before = value(&current, "APP_URL").map(|url| host(&url));
+            if before.is_some_and(|before| before != host(&url))
+                && main_domain().await.is_some_and(|main| main != host(&url))
+            {
+                problems.push("Change the Console's address on its Domains page instead of in APP_URL.".to_owned());
+            }
+        }
     }
 
     // The Console finds what it made in AWS by this, so only the page that moves the labels along
@@ -99,6 +109,19 @@ pub fn reverted() -> Option<String> {
         .ok()
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
+}
+
+/// The Console's main Domain, as its Domains page has it.
+async fn main_domain() -> Option<String> {
+    let site = Site::first_where(Site::name.eq(Site::CONSOLE)).await.ok().flatten()?;
+    Some(site.domain).filter(|domain| !domain.is_empty())
+}
+
+/// The host in a web address, without its port.
+fn host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.split_once(':').map_or(host, |(name, _)| name).to_ascii_lowercase()
 }
 
 fn is_web_address(url: &str) -> bool {

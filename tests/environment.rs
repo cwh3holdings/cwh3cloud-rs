@@ -291,6 +291,10 @@ async fn the_console_refuses_an_env_it_couldnt_start_with(app: Application) -> l
     let broken = [
         env.replace("APP_KEY=base64:", "APP_KEY=base64:short"),
         env.replace("APP_URL=https://console.example.com", "APP_URL=console.example.com"),
+        env.replace(
+            "APP_URL=https://console.example.com",
+            "APP_URL=https://cloud.example.org",
+        ),
         env.replace("SERVER_PORT=8001", "SERVER_PORT=9000"),
         env.replace(database, "DATABASE_URL=postgres://nobody@127.0.0.1:1/nothing"),
         env.lines()

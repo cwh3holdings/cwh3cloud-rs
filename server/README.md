@@ -113,7 +113,7 @@ Before saving the Backup key, the script checks that it can add a file to the bu
 /var/log/caddy/<site>.log         each Site's requests as Caddy logs them, one JSON line each
 ```
 
-The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's domain to it. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console` and `journalctl -u cwh3-console-worker` for background jobs such as Deployments.
+The Console listens on `127.0.0.1:8001` only, and Caddy proxies the Console's Domains to it. Its Domains page adds Domains and changes the main one, and `bootstrap.sh` keeps them; on an installed Console it refuses a different `--console-domain`. It connects to its own Postgres database over the Unix socket with peer authentication, so it has no database password. Logs are in the journal: `journalctl -u cwh3-console` and `journalctl -u cwh3-console-worker` for background jobs such as Deployments.
 
 A Site's Domains get their HTTPS certificates on demand, at the first visit, and only once the Console confirms the Domain's DNS points at this server, so a Site can be created before its DNS is set. On a server set up before this, the Caddyfile gets its `on_demand_tls` block at the next Console update. The Site's page shows each step by itself, and when a Domain gets no certificate, its Certificate page in the Console (the badge next to it on the Domains page) shows why.
 

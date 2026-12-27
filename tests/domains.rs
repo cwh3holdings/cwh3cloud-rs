@@ -212,14 +212,13 @@ async fn removing_a_domain_leaves_the_others(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
-async fn the_page_lists_every_domain_and_the_console_has_none(app: Application) -> laravel::Result<()> {
+async fn the_page_lists_every_domain(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let mut demo = site("demo", "demo.example.com", 8101).await?;
     update!(demo {
         aliases: Json(vec!["demo.example.org".to_owned()])
     })
     .await?;
-    site("console", "console.example.com", 8001).await?;
     let processes = process::fake();
 
     app.get("/sites/demo/domains")
@@ -229,16 +228,8 @@ async fn the_page_lists_every_domain_and_the_console_has_none(app: Application) 
         .assert_inertia()
         .component("sites/Domains")
         .equals("site.domain", "demo.example.com")
-        .equals("site.aliases.0", "demo.example.org");
-    app.get("/sites/console/domains")
-        .acting_as(&user)
-        .await
-        .assert_not_found();
-    app.post("/sites/console/domains")
-        .acting_as(&user)
-        .form([("domain", "www.console.example.com"), ("role", "redirect")])
-        .await
-        .assert_not_found();
+        .equals("site.aliases.0", "demo.example.org")
+        .equals("needs_name", false);
 
     assert!(processes.ran().is_empty());
 
@@ -484,7 +475,6 @@ async fn the_main_domain_waits_while_the_site_is_busy(app: Application) -> larav
         status: DeploymentStatus::Running,
     })
     .await?;
-    site("console", "console.example.com", 8001).await?;
     let processes = process::fake();
 
     app.put("/sites/demo/main-domain")
@@ -494,11 +484,6 @@ async fn the_main_domain_waits_while_the_site_is_busy(app: Application) -> larav
         .await
         .assert_redirect_back_with_errors(&["domain"])
         .assert_invalid_messages(&[("domain", "Wait for the current setup, Deployment or Revert to finish.")]);
-    app.put("/sites/console/main-domain")
-        .acting_as(&user)
-        .form([("domain", "www.console.example.com")])
-        .await
-        .assert_not_found();
 
     processes.assert_nothing_ran();
     assert_eq!(reload("demo").await?.domain, "demo.example.com");

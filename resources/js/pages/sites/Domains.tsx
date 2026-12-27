@@ -16,7 +16,7 @@ import {
     AlertDialogTitle,
     AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { Alert, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,6 +33,9 @@ type Props = {
     };
     server_ip: string | null;
     is_busy: boolean;
+    is_console: boolean;
+    /** Whether the Console still needs a name before its main Domain can change. */
+    needs_name: boolean;
     certificates: { domain: string; certificate: { state: CertificateState } | null }[];
     statuses: DomainProgress[];
 };
@@ -150,11 +153,13 @@ function Remove({
 function MakeMain({
     site,
     domain,
+    isConsole,
     disabled,
     onError,
 }: {
     site: Props['site'];
     domain: string;
+    isConsole: boolean;
     disabled: boolean;
     onError: (message: string | null) => void;
 }) {
@@ -174,11 +179,25 @@ function MakeMain({
                                 {site.domain} keeps serving the Site until you remove it, and the Domains that redirect
                                 go to {domain} instead.
                             </p>
-                            <p>
-                                If APP_URL in the Site's .env is https://{site.domain}, it changes to https://{domain}
-                                and the Site restarts to read it. Other settings that name {site.domain} stay as they
-                                are; the Site page lists how many there are.
-                            </p>
+                            {isConsole ? (
+                                <>
+                                    <p>
+                                        The Console restarts, and its links use {domain}. Sign in there with your
+                                        password and two-factor code. Set up Email again to send alerts from it.
+                                    </p>
+                                    <p>
+                                        Passkeys only work on the domain they were added on, so add yours again under
+                                        Settings → Security. Connect Claude and other apps again at{' '}
+                                        {`https://${domain}/mcp`}.
+                                    </p>
+                                </>
+                            ) : (
+                                <p>
+                                    If APP_URL in the Site's .env is {`https://${site.domain}`}, it changes to{' '}
+                                    {`https://${domain}`} and the Site restarts to read it. Other settings that name{' '}
+                                    {site.domain} stay as they are; the Site page lists how many there are.
+                                </p>
+                            )}
                         </div>
                     </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -205,7 +224,7 @@ function MakeMain({
     );
 }
 
-export default function Domains({ site, server_ip, is_busy, certificates, statuses }: Props) {
+export default function Domains({ site, server_ip, is_busy, is_console, needs_name, certificates, statuses }: Props) {
     const [mainError, setMainError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -257,6 +276,18 @@ export default function Domains({ site, server_ip, is_busy, certificates, status
                 </Alert>
             )}
 
+            {needs_name && (
+                <Alert>
+                    <AlertTitle>Name this Console before you change its main Domain.</AlertTitle>
+                    <AlertDescription>
+                        <p>
+                            Its things in AWS are marked with {site.domain} until it has a name.{' '}
+                            <TextLink href="/server/name">Name this Console</TextLink>
+                        </p>
+                    </AlertDescription>
+                </Alert>
+            )}
+
             {mainError && (
                 <Alert variant="destructive">
                     <AlertTitle>{mainError}</AlertTitle>
@@ -285,7 +316,13 @@ export default function Domains({ site, server_ip, is_busy, certificates, status
                             certificates={certificates}
                             status={progress(domain)}
                         />
-                        <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
+                        <MakeMain
+                            site={site}
+                            domain={domain}
+                            isConsole={is_console}
+                            disabled={is_busy || needs_name}
+                            onError={setMainError}
+                        />
                         <Remove site={site} domain={domain} what="answering for this Site" disabled={is_busy} />
                         <Progress status={progress(domain)} />
                     </div>
@@ -300,7 +337,13 @@ export default function Domains({ site, server_ip, is_busy, certificates, status
                             certificates={certificates}
                             status={progress(domain)}
                         />
-                        <MakeMain site={site} domain={domain} disabled={is_busy} onError={setMainError} />
+                        <MakeMain
+                            site={site}
+                            domain={domain}
+                            isConsole={is_console}
+                            disabled={is_busy || needs_name}
+                            onError={setMainError}
+                        />
                         <Remove site={site} domain={domain} what="redirecting to this Site" disabled={is_busy} />
                         <Progress status={progress(domain)} />
                     </div>
