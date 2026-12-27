@@ -5,7 +5,7 @@ use laravel::process::Process;
 use laravel::queue::{Queueable, job};
 
 use crate::models::{Site, SiteCommand, SiteCommandStatus};
-use crate::support::site_commands;
+use crate::support::{site_commands, site_maintenance};
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-command";
 
@@ -50,7 +50,7 @@ impl RunSiteCommand {
         if command.status != SiteCommandStatus::Queued {
             return Ok(());
         }
-        let site = Site::find_or_fail(command.site_id).await?;
+        let mut site = Site::find_or_fail(command.site_id).await?;
         let Some(arguments) = command.arguments.clone().map(Encrypted::into_inner) else {
             update!(command {
                 status: SiteCommandStatus::Failed,
@@ -103,6 +103,9 @@ impl RunSiteCommand {
             finished_at: Some(laravel::now()),
         })
         .await?;
+        if site.is_php() && matches!(arguments.first().map(String::as_str), Some("down" | "up")) {
+            site_maintenance::follow_server(&mut site).await?;
+        }
 
         Ok(())
     }

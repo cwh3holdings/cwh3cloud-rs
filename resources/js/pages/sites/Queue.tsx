@@ -31,7 +31,7 @@ type Status = {
 };
 
 type Props = {
-    site: { name: string; kind: 'rust' | 'php' };
+    site: { name: string; kind: 'rust' | 'php'; maintenance_at: string | null };
     queue: Status | null;
 };
 
@@ -129,6 +129,18 @@ export default function Queue({ site, queue: status }: Props) {
                 </>
             }
         >
+            {site.maintenance_at !== null && (
+                <Alert>
+                    <AlertTitle>The Site is in maintenance mode</AlertTitle>
+                    <AlertDescription>
+                        <p>
+                            Queued jobs wait until it is turned off on{' '}
+                            <TextLink href={`/sites/${site.name}`}>the Site's page</TextLink>.
+                        </p>
+                    </AlertDescription>
+                </Alert>
+            )}
+
             {status === null ? (
                 <Alert variant="destructive">
                     <AlertTitle>Couldn't read the queue from the Shared Server</AlertTitle>

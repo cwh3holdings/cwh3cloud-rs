@@ -26,6 +26,7 @@ type Site = {
     deployed_at: string | null;
     auto_deploy: boolean;
     offline_at: string | null;
+    maintenance_at: string | null;
     services: Services;
 };
 
@@ -456,6 +457,9 @@ function summary(
     const servicesProblem = servicesBadge(site.services, serverUpdating);
     if (servicesProblem && servicesProblem[0] === 'red') {
         return servicesProblem;
+    }
+    if (site.maintenance_at) {
+        return ['amber', 'Maintenance'];
     }
     if (domains.length === 0) {
         return ['zinc', 'No Domains known'];

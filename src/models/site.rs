@@ -85,6 +85,8 @@ pub struct Site {
     /// Since when the Site has been offline: its app is stopped and visitors see a short note.
     /// `None` while it is online.
     pub offline_at: Option<Timestamp>,
+    /// Since when visitors have seen a maintenance page while the app runs. `None` while it is off.
+    pub maintenance_at: Option<Timestamp>,
     /// Where setting the Site up stands. `None` for a Site set up before the Console tracked it,
     /// and for the Console itself.
     pub setup_status: Option<SetupStatus>,
@@ -173,6 +175,10 @@ impl Site {
 
     pub fn is_offline(&self) -> bool {
         self.offline_at.is_some()
+    }
+
+    pub fn is_in_maintenance(&self) -> bool {
+        self.maintenance_at.is_some()
     }
 
     /// Whether the Site is waiting for, or in the middle of, being set up.

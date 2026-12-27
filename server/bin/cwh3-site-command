@@ -80,6 +80,10 @@ if [[ "$SITE_KIND" == php ]]; then
 	[[ -f "$CURRENT/artisan" ]] || die "$NAME has no live Deployment yet." 65
 	status=0
 	SITE_PHP_TIME_LIMIT="$TIME_LIMIT" site_artisan "$CURRENT/" "$COMMAND" "$@" || status=$?
+	# The Console's switch does the same with cwh3-site-maintenance.
+	if [[ "$COMMAND" == down || "$COMMAND" == up ]]; then
+		note_artisan_maintenance
+	fi
 	if [[ "$status" == 137 ]]; then
 		echo "The server stopped the command: it used more than 512 MB of memory, or didn't stop after its $TIME_LIMIT were up." >&2
 	fi

@@ -109,7 +109,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
+            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, since when it is in maintenance mode if it is (visitors see a maintenance page while the app runs, and its jobs wait), where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
             json!({}),
             &[],
         ),
@@ -206,7 +206,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
             server_tool(
                 "list-sites",
                 "List the Sites",
-                "Every Site with its main Domain, GitHub repository, live Release, its last Deployment's status, whether it answers on /up, and since when it is offline if it was taken offline.",
+                "Every Site with its main Domain, GitHub repository, live Release, its last Deployment's status, whether it answers on /up, and since when it is offline if it was taken offline, and since when it is in maintenance mode (visitors see a maintenance page while the app runs, and its jobs wait).",
             ),
         );
         tools.push(server_tool(
@@ -316,6 +316,7 @@ async fn list_sites() -> laravel::Result<Vec<Value>> {
             "live_release": site.live_release,
             "deployed_at": site.deployed_at,
             "offline_since": site.offline_at,
+            "maintenance_since": site.maintenance_at,
             "last_deployment": last.as_ref().map(|deployment| summary(deployment, None)),
             "answers_up": response_ms.is_some(),
             "response_ms": response_ms,
@@ -364,6 +365,7 @@ async fn get_site(site: &Site) -> laravel::Result<Value> {
         "live_commit": site.live_commit,
         "deployed_at": site.deployed_at,
         "offline_since": site.offline_at,
+        "maintenance_since": site.maintenance_at,
         "answers_up": response_ms.is_some(),
         "response_ms": response_ms,
         "domains_over_https": over_https,
@@ -463,7 +465,11 @@ async fn site_queue(site: &Site) -> laravel::Result<Value> {
     Ok(match background::queue(site).await? {
         Some(queue) => json!({
             "on": queue.enabled,
-            "state": queue.describe(server_updates::is_updating().await),
+            "state": if queue.enabled && site.is_in_maintenance() {
+                "Paused: the Site is in maintenance mode, so jobs wait until that is turned off."
+            } else {
+                queue.describe(server_updates::is_updating().await)
+            },
             "worker": queue.worker,
             "queue_connection_in_env": queue.connection,
             "jobs_waiting": queue.waiting,
