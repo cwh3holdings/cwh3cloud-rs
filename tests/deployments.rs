@@ -432,3 +432,60 @@ async fn deploy_stays_on_when_github_cant_be_asked(app: Application) -> laravel:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_site_page_lists_five_deployments_and_more_when_asked(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
+    let _processes = process::fake();
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = create!(Site {
+        name: "demo",
+        repository: "example/demo",
+        domain: "demo.example.com",
+        port: 8101,
+        live_release: Some("20261212220000-bbbbbbbbbbbb"),
+    })
+    .await?;
+    let mut ids = Vec::new();
+    for release in ["20261212210000-aaaaaaaaaaaa", "20261212220000-bbbbbbbbbbbb"] {
+        let deployment = create!(Deployment {
+            site_id: site.id,
+            kind: DeploymentKind::Deploy,
+            status: DeploymentStatus::Succeeded,
+            release: Some(release),
+        })
+        .await?;
+        ids.push(deployment.id);
+    }
+    // Failed ones push both off the first five, without taking them off the Shared Server.
+    for _ in 0..5 {
+        create!(Deployment {
+            site_id: site.id,
+            kind: DeploymentKind::Deploy,
+            status: DeploymentStatus::Failed,
+        })
+        .await?;
+    }
+
+    app.get("/sites/demo")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("deployments", 5)
+        .equals("has_more_deployments", true)
+        .equals("older_live_deployment.id", ids[1]);
+
+    app.get("/sites/demo?deployments=10")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("deployments", 7)
+        .equals("has_more_deployments", false)
+        .equals("older_live_deployment", json!(null))
+        .equals("deployments.5.id", ids[1])
+        .equals("deployments.6.can_revert", true);
+
+    Ok(())
+}

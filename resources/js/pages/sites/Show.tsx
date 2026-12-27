@@ -202,11 +202,9 @@ function DeploymentEntry({
     );
 }
 
-function RevertEntry({ revert, deployments }: { revert: Deployment; deployments: Deployment[] }) {
-    const target = deployments.find(
-        (deployment) => deployment.kind === 'deploy' && deployment.release === revert.release,
-    );
-    const sha = shortSha(target?.commit ?? revert.commit);
+function RevertEntry({ revert }: { revert: Deployment }) {
+    // A Release's name ends with the commit it was built from.
+    const sha = shortSha(revert.commit ?? revert.release?.split('-').pop() ?? null);
 
     return (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-zinc-200 px-4 py-3 dark:border-zinc-700">
@@ -228,6 +226,11 @@ function RevertEntry({ revert, deployments }: { revert: Deployment; deployments:
         </div>
     );
 }
+
+/** How many Deployments each More adds. */
+const MORE_DEPLOYMENTS = 5;
+
+const DEPLOYMENT_PROPS = ['deployments', 'has_more_deployments', 'older_live_deployment'];
 
 /** Points the Site at another repository, such as after it was renamed on GitHub. */
 function RepositoryForm({ site, isBusy }: { site: Site; isBusy: boolean }) {
@@ -328,6 +331,8 @@ function MaintenanceSwitch({ site }: { site: Site }) {
 export default function Show({
     site,
     deployments,
+    has_more_deployments,
+    older_live_deployment,
     is_busy,
     server_ip,
     is_console,
@@ -340,6 +345,9 @@ export default function Show({
 }: {
     site: Site;
     deployments: Deployment[];
+    has_more_deployments: boolean;
+    /** The live Deployment, when it is older than the ones listed. */
+    older_live_deployment: Deployment | null;
     is_busy: boolean;
     server_ip: string | null;
     is_console: boolean;
@@ -351,6 +359,24 @@ export default function Show({
     /** Missing until GitHub has been asked, right after the page opens. */
     newest_build_is_live?: boolean;
 }) {
+    const [wantedDeployments, setWantedDeployments] = useState(deployments.length);
+    const isLoadingMore = has_more_deployments && deployments.length < wantedDeployments;
+
+    // Asks for the rest after More, and again when a redirect back to the page shortened the list.
+    useEffect(() => {
+        if (isLoadingMore) {
+            // When it fails, More can be pressed again.
+            const giveUp = () => setWantedDeployments(0);
+            router.reload({
+                only: DEPLOYMENT_PROPS,
+                data: { deployments: wantedDeployments },
+                replace: true,
+                onNetworkError: giveUp,
+                onHttpException: giveUp,
+            });
+        }
+    }, [isLoadingMore, wantedDeployments]);
+
     useEffect(() => {
         if (!is_busy) {
             return;
@@ -358,7 +384,7 @@ export default function Show({
         const timer = window.setInterval(
             () =>
                 router.reload({
-                    only: ['site', 'deployments', 'is_busy', 'domain_statuses', 'services', 'service_rows'],
+                    only: ['site', ...DEPLOYMENT_PROPS, 'is_busy', 'domain_statuses', 'services', 'service_rows'],
                 }),
             3000,
         );
@@ -390,7 +416,9 @@ export default function Show({
     const canDeploy = (github_is_configured || is_console) && !isOffline;
     // Without the live Deployment in the list there is no Deploy again, so Deploy stays on.
     const hasDeployAgain =
-        !is_console && deployments.some((entry) => entry.kind === 'deploy' && isLiveDeployment(site, entry));
+        !is_console &&
+        (older_live_deployment !== null ||
+            deployments.some((entry) => entry.kind === 'deploy' && isLiveDeployment(site, entry)));
     const isUpToDate = newest_build_is_live === true && (is_console || hasDeployAgain);
 
     const domains = useDomainProgress(site.name, domain_statuses);
@@ -686,9 +714,31 @@ export default function Show({
                                 canDeployAgain={canDeploy && isUpToDate && !is_console}
                             />
                         ) : (
-                            <RevertEntry key={deployment.id} revert={deployment} deployments={deployments} />
+                            <RevertEntry key={deployment.id} revert={deployment} />
                         ),
                     )
+                )}
+
+                {has_more_deployments && (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isLoadingMore}
+                        onClick={() => setWantedDeployments(deployments.length + MORE_DEPLOYMENTS)}
+                    >
+                        More
+                    </Button>
+                )}
+
+                {older_live_deployment && (
+                    <DeploymentEntry
+                        key={older_live_deployment.id}
+                        site={site}
+                        deployment={older_live_deployment}
+                        isFirst={false}
+                        isBusy={is_busy}
+                        canDeployAgain={canDeploy && isUpToDate && !is_console}
+                    />
                 )}
             </div>
 

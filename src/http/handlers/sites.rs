@@ -331,42 +331,71 @@ struct DeploymentRow {
     can_revert: bool,
 }
 
-pub async fn show(mut site: Site) -> laravel::Result<Page> {
+/// How many Deployments the page lists at first, and how many more each **More** adds.
+const DEPLOYMENTS_LISTED: u64 = 5;
+
+#[laravel::query]
+pub struct ShowSite {
+    /// How many Deployments to list, which **More** raises.
+    deployments: Option<u64>,
+}
+
+pub async fn show(mut site: Site, Query(query): Query<ShowSite>) -> laravel::Result<Page> {
     site.sync_console_release().await?;
-    let deployments = Deployment::query()
+    let limit = query
+        .deployments
+        .unwrap_or(DEPLOYMENTS_LISTED)
+        .clamp(DEPLOYMENTS_LISTED, 1000);
+    // One more than is listed, to know whether there are more.
+    let mut deployments = Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
+        .order_by(Deployment::id.desc())
+        .limit(limit + 1)
+        .get()
+        .await?;
+    let has_more_deployments = deployments.len() as u64 > limit;
+    deployments.truncate(limit as usize);
+
+    // Looked up apart from the list, which may be too short to hold them all.
+    let succeeded = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::kind.eq(DeploymentKind::Deploy))
+        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
         .order_by(Deployment::id.desc())
         .limit(20)
         .get()
         .await?;
-
     let mut kept_releases: Vec<&str> = Vec::new();
-    for release in deployments
-        .iter()
-        .filter(|deployment| {
-            deployment.kind == DeploymentKind::Deploy && deployment.status == DeploymentStatus::Succeeded
-        })
-        .filter_map(|deployment| deployment.release.as_deref())
-    {
+    for release in succeeded.iter().filter_map(|deployment| deployment.release.as_deref()) {
         if kept_releases.len() < RELEASES_KEPT && !kept_releases.contains(&release) {
             kept_releases.push(release);
         }
     }
-    let rows: Vec<DeploymentRow> = deployments
-        .iter()
-        .map(|deployment| {
-            let release = deployment.release.as_deref();
-            let can_revert = deployment.kind == DeploymentKind::Deploy
-                && deployment.status == DeploymentStatus::Succeeded
-                && release.is_some_and(|release| kept_releases.contains(&release))
-                && release != site.live_release.as_deref();
-            DeploymentRow {
-                deployment: deployment.clone(),
-                can_revert,
-            }
-        })
-        .collect();
-    let is_busy = site.is_being_set_up() || deployments.iter().any(|deployment| !deployment.is_finished());
+    let row = |deployment: &Deployment| {
+        let release = deployment.release.as_deref();
+        let can_revert = deployment.kind == DeploymentKind::Deploy
+            && deployment.status == DeploymentStatus::Succeeded
+            && release.is_some_and(|release| kept_releases.contains(&release))
+            && release != site.live_release.as_deref();
+        DeploymentRow {
+            deployment: deployment.clone(),
+            can_revert,
+        }
+    };
+    let rows: Vec<DeploymentRow> = deployments.iter().map(row).collect();
+
+    // The live Deployment, when it is older than the ones listed.
+    let is_live = |deployment: &&Deployment| {
+        deployment.kind == DeploymentKind::Deploy
+            && deployment.release.is_some()
+            && deployment.release == site.live_release
+    };
+    let older_live_deployment = if deployments.iter().any(|deployment| is_live(&deployment)) {
+        None
+    } else {
+        succeeded.iter().find(is_live).map(row)
+    };
+    let is_busy = site.is_busy().await?;
     let services = site_services::of(&site).await;
     let database = postgres::database(&site.name).await;
     let service_rows = site_service_rows::of(&site, services, database.as_ref()).await?;
@@ -385,6 +414,8 @@ pub async fn show(mut site: Site) -> laravel::Result<Page> {
             is_console => site.is_console(),
             site,
             deployments => rows,
+            has_more_deployments,
+            older_live_deployment,
             is_busy,
             server_ip => shared_server::public_ipv4().await,
             github_is_configured => github::is_configured(),
