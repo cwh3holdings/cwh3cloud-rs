@@ -32,6 +32,28 @@ pub struct DkimRecord {
     pub value: String,
 }
 
+/// A domain email is sent from, as SES has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendingDomain {
+    pub domain: String,
+    /// `None` when SES doesn't have it or can't be asked.
+    pub identity: Option<Identity>,
+    /// Whether the Console adds its DKIM records itself. Otherwise a person has to.
+    pub is_in_route53: bool,
+}
+
+impl SendingDomain {
+    pub async fn new(domain: String, identity: Option<Identity>) -> Self {
+        // Only a domain that still waits for its records needs the answer.
+        let is_verified = identity.as_ref().is_some_and(|identity| identity.verified);
+        Self {
+            is_in_route53: is_verified || route53::holds(&domain).await,
+            domain,
+            identity,
+        }
+    }
+}
+
 /// Whether SES lets the account email anyone yet. New accounts start in the sandbox, where email
 /// only reaches addresses verified in SES.
 ///

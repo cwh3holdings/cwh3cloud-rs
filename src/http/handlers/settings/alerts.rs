@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::models::{AlertSettings, User};
-use crate::support::alerts::{self, Limits, Sender};
+use crate::support::alerts::{self, Limits, Sender, SenderState};
 use crate::support::aws::{Aws, Refusal};
 use crate::support::site_email::{Account, SiteEmail};
 
@@ -21,19 +21,6 @@ pub struct UpdateAlerts {
 pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
     let settings = AlertSettings::current().await?;
     let state = alerts::state().await;
-    let from_address = match &settings {
-        Some(settings) => Some(settings.from_address.clone()),
-        None => alerts::from_address().await,
-    };
-    let is_verified = match (Aws::from_config(), settings.as_ref().and_then(sending_domain)) {
-        (Some(aws), Some(domain)) => SiteEmail::new(aws)
-            .identity(domain)
-            .await
-            .ok()
-            .map(|identity| identity.is_some_and(|identity| identity.verified)),
-        _ => None,
-    };
-
     Ok(inertia::render(
         "settings/Alerts",
         props! {
@@ -41,10 +28,8 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
             email => settings.as_ref().map_or_else(|| user.email.clone(), |settings| settings.email.clone()),
             outside_check_url => settings.as_ref().and_then(|settings| settings.outside_check_url.clone()),
             tested_at => settings.as_ref().and_then(|settings| settings.tested_at),
-            from_address,
-            is_verified,
-            is_configured => Aws::from_config().is_some(),
-            can_send => Sender::current().await?.is_some(),
+            from_address => alerts::from_address().await?,
+            sender => alerts::sender_state().await?,
             send_error => state.send_error,
             checked_at => state.checked_at,
             limits => Limits::current(),
@@ -56,7 +41,8 @@ fn sending_domain(settings: &AlertSettings) -> Option<&str> {
     settings.from_address.split_once('@').map(|(_, domain)| domain)
 }
 
-/// Saves where alerts go. The Console's Email Service sends them.
+/// Saves where alerts go. Refused until the Console's Email Service can send them, so that alerts are
+/// never on without reaching anyone.
 pub async fn update(
     _user: Authenticated<User>,
     session: Session,
@@ -73,9 +59,24 @@ pub async fn update(
     {
         invalid!(outside_check_url => "Enter the check's full address, starting with https://.");
     }
-    let Some(from_address) = alerts::from_address().await else {
+    let Some(from_address) = alerts::from_address().await? else {
         invalid!(email => "The Console doesn't know its own domain. Set APP_URL in its .env first.");
     };
+    match alerts::sender_state().await? {
+        SenderState::Ready => {}
+        SenderState::NoAwsKey => {
+            invalid!(email => "Alerts can't be turned on yet: the Console has no AWS key to send email with.");
+        }
+        SenderState::NotSetUp => {
+            invalid!(email => "Alerts can't be turned on yet: set up the Console's email first.");
+        }
+        SenderState::Unverified(sending) => {
+            invalid!(email => format!("Alerts can't be turned on yet: Amazon SES hasn't verified {} to send from.", sending.domain));
+        }
+        SenderState::Unknown { reason } => {
+            invalid!(email => format!("Alerts can't be turned on yet: Amazon SES couldn't say whether email can be sent. {reason}"));
+        }
+    }
 
     let settings = match AlertSettings::current().await? {
         Some(mut settings) => {
@@ -101,14 +102,10 @@ pub async fn update(
         }
     };
 
-    let status = if Sender::current().await?.is_none() {
-        "Alerts saved. Set up the Console's email next, so they can be sent.".to_owned()
-    } else {
-        match verify_recipient(&settings).await {
-            Ok(None) => "Alerts saved. Send a test to check that they reach you.".to_owned(),
-            Ok(Some(note)) => format!("Alerts saved. {note}"),
-            Err(refusal) => format!("Alerts saved, but email can't be sent yet. {refusal}"),
-        }
+    let status = match verify_recipient(&settings).await {
+        Ok(None) => "Alerts saved. Send a test to check that they reach you.".to_owned(),
+        Ok(Some(note)) => format!("Alerts saved. {note}"),
+        Err(refusal) => format!("Alerts saved, but email can't be sent yet. {refusal}"),
     };
     session.flash("status", status);
 
@@ -162,9 +159,12 @@ pub async fn send_test(_user: Authenticated<User>, session: Session) -> laravel:
         "This is a test from the CWH3 Cloud Console. Alerts about the server and its Sites will reach you here.\n\nChange where they go: {url}/settings/alerts\n"
     );
     let sender = Sender::current().await?;
+    let from_address = alerts::from_address()
+        .await?
+        .unwrap_or_else(|| settings.from_address.clone());
     let result = alerts::send(
         sender.as_ref(),
-        &settings.from_address,
+        &from_address,
         &settings.email,
         "Test alert from CWH3 Cloud",
         &text,

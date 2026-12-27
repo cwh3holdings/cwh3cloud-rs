@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
+import { DkimRecordsToAdd, type SendingDomain } from '@/components/dkim-records';
 import { AppLayout } from '@/components/layouts';
 import { SiteSetupNotice } from '@/components/site-setup-notice';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
@@ -22,12 +23,6 @@ import { cn } from '@/lib/utils';
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
 
-type Identity = {
-    verified: boolean;
-    dkim_status: string;
-    records: { name: string; value: string }[];
-};
-
 type Props = {
     site: {
         name: string;
@@ -37,7 +32,7 @@ type Props = {
         email_output: string;
     };
     account: { production: boolean; max_per_day: number } | null;
-    domains: { domain: string; identity: Identity | null }[];
+    domains: SendingDomain[];
     sending_domains: string[];
     domains_to_send_from: string[];
     new_domains: string[];
@@ -96,7 +91,7 @@ function SetUpButton({
     );
 }
 
-function DomainBadge({ identity, isConfigured }: { identity: Identity | null; isConfigured: boolean }) {
+function DomainBadge({ identity, isConfigured }: { identity: SendingDomain['identity']; isConfigured: boolean }) {
     if (!isConfigured) {
         return <Badge variant="zinc">Can't check without AWS</Badge>;
     }
@@ -205,8 +200,8 @@ export default function Email({
                     <ul className="list-disc space-y-1 ps-6 text-sm text-zinc-600 dark:text-zinc-300">
                         <li>
                             {several
-                                ? `Add ${domains_to_send_from.join(', ')} to Amazon SES and put each one's 3 DKIM records in Route 53, so SES can check the Site owns them.`
-                                : `Add ${domains_to_send_from.join(', ')} to Amazon SES and put its 3 DKIM records in Route 53, so SES can check the Site owns it.`}
+                                ? `Add ${domains_to_send_from.join(', ')} to Amazon SES and put each one's 3 DKIM records in Route 53, so SES can check the Site owns them. For a domain whose DNS is kept elsewhere, this page shows you the records to add.`
+                                : `Add ${domains_to_send_from.join(', ')} to Amazon SES and put its 3 DKIM records in Route 53, so SES can check the Site owns it. If its DNS is kept elsewhere, this page shows you the records to add.`}
                         </li>
                         <li>
                             {several
@@ -258,7 +253,9 @@ export default function Email({
                                   ? "This is the default. The Site's code can send from any address at these domains, which its .env lists in MAIL_FROM_DOMAINS."
                                   : "The Site's code can send from any address at this domain; this one is the default."}
                         </Text>
-                        {domains.map(({ domain, identity }) => {
+                        {domains.map((sending) => {
+                            const { domain, identity } = sending;
+                            const isToAdd = identity !== null && !identity.verified && !sending.is_in_route53;
                             return (
                                 <div key={domain} className="space-y-2 border-t pt-3">
                                     <div className="flex flex-wrap items-center gap-3">
@@ -269,7 +266,8 @@ export default function Email({
                                             </span>
                                         )}
                                     </div>
-                                    {identity && identity.records.length > 0 && (
+                                    <DkimRecordsToAdd sending={sending} />
+                                    {identity && !isToAdd && identity.records.length > 0 && (
                                         <div className="space-y-1">
                                             <Text className="text-sm font-medium">DKIM records (CNAME)</Text>
                                             <ul className="space-y-1 font-mono text-xs">

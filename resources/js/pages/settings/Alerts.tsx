@@ -1,8 +1,9 @@
 import { Form, router } from '@inertiajs/react';
 import { XCircle } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Callout } from '@/components/callout';
+import { DkimRecordsToAdd, type SendingDomain } from '@/components/dkim-records';
 import { FormField } from '@/components/form-field';
 import { SettingsLayout } from '@/components/settings-layout';
 import { Heading, Text, TextLink } from '@/components/typography';
@@ -16,11 +17,11 @@ interface Props {
     outside_check_url: string | null;
     tested_at: string | null;
     from_address: string | null;
-    /** Whether SES may send from the domain yet, or null when it can't be asked. */
-    is_verified: boolean | null;
-    is_configured: boolean;
-    /** Whether the Console's own Email Service, which sends alerts, is set up. */
-    can_send: boolean;
+    /** Whether alerts can really be sent, and if not, what is missing (src/support/alerts/mod.rs). */
+    sender:
+        | { state: 'no_aws_key' | 'not_set_up' | 'ready' }
+        | ({ state: 'unverified' } & SendingDomain)
+        | { state: 'unknown'; reason: string };
     send_error: string | null;
     checked_at: number | null;
     limits: { cpu_baseline: number; memory_percent: number; disk_percent: number; email_percent: number };
@@ -61,31 +62,65 @@ export default function Alerts({
     outside_check_url,
     tested_at,
     from_address,
-    is_verified,
-    is_configured,
-    can_send,
+    sender,
     send_error,
     checked_at,
     limits,
 }: Props) {
     const [busy, setBusy] = useState(false);
+    const isReady = sender.state === 'ready';
+    const isWaiting = sender.state === 'unverified';
+
+    // Notices by itself when Amazon SES has verified the domain.
+    useEffect(() => {
+        if (!isWaiting) {
+            return;
+        }
+        const timer = window.setInterval(() => router.reload({ only: ['sender'] }), 30_000);
+
+        return () => window.clearInterval(timer);
+    }, [isWaiting]);
+
     const visit = { preserveScroll: true, onStart: () => setBusy(true), onFinish: () => setBusy(false) };
 
     return (
         <SettingsLayout heading="Alerts" subheading="Get an email when the Shared Server or a Site has a problem">
             <div className="my-6 space-y-8">
-                {!is_configured && (
+                {is_on && !isReady && (
+                    <Callout variant="destructive" icon={<XCircle />} heading="Alerts can't reach you now">
+                        They start again once the Console can send email.
+                    </Callout>
+                )}
+                {sender.state === 'no_aws_key' && (
                     <Callout variant="warning" heading="AWS isn't connected here">
                         The Console&apos;s .env has no AWS key, so it can&apos;t send email.
                     </Callout>
                 )}
-                {is_configured && !can_send && (
+                {sender.state === 'not_set_up' && (
                     <Callout variant="warning" heading="Set up the Console's email first">
                         Alerts are sent with the Console&apos;s own Email Service.{' '}
                         <TextLink href="/sites/console/email">Set it up on its Email page</TextLink>, as for any Site.
                     </Callout>
                 )}
-                {can_send && send_error && (
+                {sender.state === 'unknown' && (
+                    <Callout variant="warning" heading="Amazon SES couldn't say whether email can be sent">
+                        {sender.reason} Reload this page to ask again.
+                    </Callout>
+                )}
+                {sender.state === 'unverified' && (
+                    <div className="space-y-3 rounded-xl border p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Heading>Verify {sender.domain} first</Heading>
+                            <Badge variant="amber">Not verified yet</Badge>
+                        </div>
+                        <Text>
+                            Alerts can be turned on once Amazon SES has verified the domain they come from. This page
+                            checks every 30 seconds.
+                        </Text>
+                        <DkimRecordsToAdd sending={sender} />
+                    </div>
+                )}
+                {isReady && send_error && (
                     <Callout variant="destructive" icon={<XCircle />} heading="The last alert couldn't be emailed">
                         {send_error} The Console tries again every 5 minutes.
                     </Callout>
@@ -118,7 +153,7 @@ export default function Alerts({
                                 description="The server can't tell you that it is down itself. A service such as Healthchecks.io can: create a check there with a period of 1 minute and a grace time of 5 minutes, and paste its ping URL here."
                                 error={errors.outside_check_url}
                             />
-                            <Button type="submit" disabled={processing}>
+                            <Button type="submit" disabled={processing || !isReady}>
                                 {is_on ? 'Save' : 'Turn on alerts'}
                             </Button>
                         </>
@@ -129,8 +164,7 @@ export default function Alerts({
                     <div className="space-y-3 rounded-xl border p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <Heading>Sending</Heading>
-                            {is_verified === true && <Badge variant="green">Domain verified</Badge>}
-                            {is_verified === false && <Badge variant="amber">Waiting for DNS</Badge>}
+                            {isReady && <Badge variant="green">Domain verified</Badge>}
                         </div>
                         <Text>
                             {tested_at
@@ -142,7 +176,7 @@ export default function Alerts({
                         <div className="flex flex-wrap gap-2">
                             <Button
                                 size="sm"
-                                disabled={busy || !can_send}
+                                disabled={busy || !isReady}
                                 onClick={() => router.post('/settings/alerts/test', {}, visit)}
                             >
                                 Send a test

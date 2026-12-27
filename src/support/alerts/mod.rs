@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::services::Alerts as AlertsConfig;
 use crate::models::{AlertSettings, Site};
 use crate::support::aws::{Aws, Refusal};
-use crate::support::site_email::{self, SiteEmail};
+use crate::support::site_email::{self, SendingDomain, SiteEmail};
 use crate::support::{postgres, shared_server};
 
 pub use checks::Limits;
@@ -61,10 +61,58 @@ impl Sender {
     }
 }
 
-/// The address alerts come from: `alerts@` the domain the Console's own Domain sends as.
-pub async fn from_address() -> Option<String> {
-    let domain = site_email::sending_domain(&shared_server::console_domain()?).await;
-    Some(address_at(&domain))
+/// The address alerts come from: `alerts@` the domain the Console's Email Service was set up with, or
+/// will be.
+pub async fn from_address() -> laravel::Result<Option<String>> {
+    if let Some(domain) = email_domain().await? {
+        return Ok(Some(address_at(&domain)));
+    }
+    let Some(console) = shared_server::console_domain() else {
+        return Ok(None);
+    };
+    Ok(Some(address_at(&site_email::sending_domain(&console).await)))
+}
+
+/// The domain the Console's Email Service was set up with, which its key may send from.
+async fn email_domain() -> laravel::Result<Option<String>> {
+    Ok(Site::first_where(Site::name.eq(Site::CONSOLE))
+        .await?
+        .and_then(|console| console.email_domains.0.first().cloned()))
+}
+
+/// Whether alerts can really be sent, and if not, what is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SenderState {
+    /// The Console has no AWS key.
+    NoAwsKey,
+    /// The Console's Email Service isn't set up.
+    NotSetUp,
+    /// Amazon SES hasn't verified the domain, so it refuses to send from it.
+    Unverified(SendingDomain),
+    /// Amazon SES couldn't be asked. Holds why.
+    Unknown { reason: String },
+    /// Amazon SES has verified the domain and the Console has a key that may send from it.
+    Ready,
+}
+
+/// Asks Amazon SES whether alerts can be sent.
+pub async fn sender_state() -> laravel::Result<SenderState> {
+    let Some(aws) = Aws::from_config() else {
+        return Ok(SenderState::NoAwsKey);
+    };
+    let (Some(_), Some(domain)) = (Sender::current().await?, email_domain().await?) else {
+        return Ok(SenderState::NotSetUp);
+    };
+    Ok(match SiteEmail::new(aws).identity(&domain).await {
+        Ok(Some(identity)) if identity.verified => SenderState::Ready,
+        // Taken out of SES since, so the setup has to add it again.
+        Ok(None) => SenderState::NotSetUp,
+        Ok(identity) => SenderState::Unverified(SendingDomain::new(domain, identity).await),
+        Err(refusal) => SenderState::Unknown {
+            reason: refusal.message,
+        },
+    })
 }
 
 /// The address alerts come from at this domain.
@@ -113,7 +161,7 @@ async fn destination() -> laravel::Result<Option<Destination>> {
     Ok(Some(Destination {
         sender: Sender::current().await?,
         email: settings.email,
-        from_address: settings.from_address,
+        from_address: from_address().await?.unwrap_or(settings.from_address),
         outside_check_url: settings.outside_check_url,
     }))
 }
