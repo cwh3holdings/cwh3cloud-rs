@@ -1,6 +1,6 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { ChevronRight, RadioTower, Undo2 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { AppLayout } from '@/components/layouts';
 import { Heading, Text, TextLink, linkedPanel, panel } from '@/components/typography';
@@ -43,6 +43,7 @@ type Site = {
     deployed_at: string | null;
     auto_deploy: boolean;
     offline_at: string | null;
+    maintenance_at: string | null;
     setup_status: Status | null;
     setup_output: string;
     storage_bucket: string | null;
@@ -269,6 +270,61 @@ function RepositoryForm({ site, isBusy }: { site: Site; isBusy: boolean }) {
     );
 }
 
+function switchMaintenance(site: Site, action: 'on' | 'off', setSwitching: (switching: boolean) => void) {
+    router.post(
+        `/sites/${site.name}/maintenance`,
+        { action },
+        { preserveScroll: true, onStart: () => setSwitching(true), onFinish: () => setSwitching(false) },
+    );
+}
+
+/** Says that the Site is in maintenance mode, with the way out at the top of the page. */
+function MaintenanceNotice({ site, since }: { site: Site; since: string }) {
+    const [switching, setSwitching] = useState(false);
+
+    return (
+        <Alert>
+            <AlertTitle>This Site went into maintenance mode {timeAgo(since)}.</AlertTitle>
+            <AlertDescription>
+                <p>Visitors see a maintenance page, and queued jobs and scheduled tasks wait.</p>
+                <Button
+                    size="sm"
+                    className="mt-2"
+                    disabled={switching}
+                    onClick={() => switchMaintenance(site, 'off', setSwitching)}
+                >
+                    Turn off maintenance mode
+                </Button>
+            </AlertDescription>
+        </Alert>
+    );
+}
+
+/** Shows visitors a maintenance page, in one click, and the Site again with another. */
+function MaintenanceSwitch({ site }: { site: Site }) {
+    const [switching, setSwitching] = useState(false);
+
+    return (
+        <div className="flex items-center gap-3">
+            <Switch
+                id="maintenance"
+                checked={site.maintenance_at !== null}
+                disabled={switching || (site.live_release === null && site.maintenance_at === null)}
+                onCheckedChange={(on) => switchMaintenance(site, on ? 'on' : 'off', setSwitching)}
+            />
+            <div>
+                <Label htmlFor="maintenance" className="font-medium">
+                    Maintenance mode
+                </Label>
+                <Text className="text-xs">
+                    Visitors see a maintenance page{site.kind === 'php' && ' (artisan down)'}. The app keeps running, so
+                    you can still deploy and run commands. Queued jobs and scheduled tasks wait.
+                </Text>
+            </div>
+        </div>
+    );
+}
+
 export default function Show({
     site,
     deployments,
@@ -392,6 +448,10 @@ export default function Show({
                         </p>
                     </AlertDescription>
                 </Alert>
+            )}
+
+            {!isOffline && site.maintenance_at !== null && (
+                <MaintenanceNotice site={site} since={site.maintenance_at} />
             )}
 
             {(appIsDown || workerIsDown) && (
@@ -598,6 +658,8 @@ export default function Show({
                     </Text>
                 </div>
             </div>
+
+            {!is_console && !isOffline && <MaintenanceSwitch site={site} />}
 
             <div className="space-y-3">
                 <div className="space-y-1">

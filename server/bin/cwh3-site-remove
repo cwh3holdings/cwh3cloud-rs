@@ -327,7 +327,7 @@ remove)
 			[[ "$(psql_root -c "SELECT count(*) FROM pg_database WHERE datname = '$NAME'")" != 0 ]]; then
 			die "$NAME still has something on this server. Remove the other items first." 65
 		fi
-		rm -f "$SITES_CONF_DIR/$NAME.conf" "$STATE" "$STATE.old"
+		rm -f "$SITES_CONF_DIR/$NAME.conf" "$(site_maintenance_file "$NAME")" "$STATE" "$STATE.old"
 		echo "$NAME is no longer on this server."
 		;;
 	esac

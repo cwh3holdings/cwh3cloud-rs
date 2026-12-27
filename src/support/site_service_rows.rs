@@ -180,18 +180,24 @@ pub fn rows(site: &Site, facts: &Facts) -> Vec<ServiceRow> {
     } else {
         rows.push(ServiceRow {
             href: page("queue", set_up),
-            ..switch(
-                "Queue",
-                facts.queue_on,
-                "Runs queued jobs, such as email, when there are some",
+            ..pausable(
+                site,
+                switch(
+                    "Queue",
+                    facts.queue_on,
+                    "Runs queued jobs, such as email, when there are some",
+                ),
             )
         });
         rows.push(ServiceRow {
             href: page("scheduler", set_up),
-            ..switch(
-                "Scheduler",
-                facts.scheduler_on,
-                "Runs the Site's scheduled tasks every minute",
+            ..pausable(
+                site,
+                switch(
+                    "Scheduler",
+                    facts.scheduler_on,
+                    "Runs the Site's scheduled tasks every minute",
+                ),
             )
         });
         rows.push(ServiceRow {
@@ -261,6 +267,20 @@ fn switch(label: &'static str, on: Option<bool>, detail: &str) -> ServiceRow {
         state: state.to_owned(),
         detail: detail.to_owned(),
         href: None,
+    }
+}
+
+/// The row of a Service that waits while the Site is in maintenance mode.
+fn pausable(site: &Site, row: ServiceRow) -> ServiceRow {
+    if row.color != "green" || !site.is_in_maintenance() {
+        return row;
+    }
+
+    ServiceRow {
+        color: "amber",
+        state: "Paused".to_owned(),
+        detail: "Goes on when maintenance mode is turned off".to_owned(),
+        ..row
     }
 }
 

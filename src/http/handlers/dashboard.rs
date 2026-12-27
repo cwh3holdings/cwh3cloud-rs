@@ -22,6 +22,7 @@ struct SiteSummary {
     deployed_at: Option<laravel::time::Timestamp>,
     auto_deploy: bool,
     offline_at: Option<laravel::time::Timestamp>,
+    maintenance_at: Option<laravel::time::Timestamp>,
     /// Whether its app and queue worker are running, or `None` while nothing is deployed.
     services: Option<Services>,
 }
@@ -53,6 +54,7 @@ pub async fn show() -> laravel::Result<Page> {
             deployed_at: site.deployed_at,
             auto_deploy: site.auto_deploy,
             offline_at: site.offline_at,
+            maintenance_at: site.maintenance_at,
         });
     }
 

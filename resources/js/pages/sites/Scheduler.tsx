@@ -28,7 +28,7 @@ type Status = {
 };
 
 type Props = {
-    site: { name: string; kind: 'rust' | 'php' };
+    site: { name: string; kind: 'rust' | 'php'; maintenance_at: string | null };
     scheduler: Status | null;
     tasks: { output: string; failed: boolean } | null;
     recent: string | null;
@@ -78,6 +78,18 @@ export default function Scheduler({ site, scheduler: status, tasks, recent }: Pr
                 </>
             }
         >
+            {site.maintenance_at !== null && (
+                <Alert>
+                    <AlertTitle>The Site is in maintenance mode</AlertTitle>
+                    <AlertDescription>
+                        <p>
+                            Scheduled tasks wait until it is turned off on{' '}
+                            <TextLink href={`/sites/${site.name}`}>the Site's page</TextLink>.
+                        </p>
+                    </AlertDescription>
+                </Alert>
+            )}
+
             {status === null ? (
                 <Alert variant="destructive">
                     <AlertTitle>Couldn't read the scheduler from the Shared Server</AlertTitle>

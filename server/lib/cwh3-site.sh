@@ -103,6 +103,26 @@ refuse_offline() {
 	[[ ! -f "$(site_offline_file "$1")" ]] || die "'$1' is offline. Put it back online first." 65
 }
 
+# While this file exists the Site is in maintenance mode (cwh3-site-maintenance):
+# its app runs, but visitors get a maintenance page.
+site_maintenance_file() {
+	echo "$SITES_CONF_DIR/$1.maintenance"
+}
+
+in_maintenance() {
+	[[ -f "$(site_maintenance_file "$1")" ]]
+}
+
+# Notes whether `artisan down` or `up` left the PHP Site in maintenance mode.
+# Laravel makes this file in both ways it can store that (file or cache).
+note_artisan_maintenance() {
+	if [[ -f "$SITE_HOME/shared/storage/framework/maintenance.php" ]]; then
+		touch "$(site_maintenance_file "$SITE_NAME")"
+	else
+		rm -f "$(site_maintenance_file "$SITE_NAME")"
+	fi
+}
+
 # What Caddy answers for an offline Site.
 OFFLINE_NOTE="This site is offline."
 
@@ -181,7 +201,8 @@ php_release_works() {
 	done
 	systemctl stop "$unit.scope" 2>/dev/null || true
 	wait
-	if [[ "$status" == 5?? ]]; then
+	# In maintenance mode Laravel says 503 on every page the app doesn't exempt.
+	if [[ "$status" == 5?? ]] && ! { [[ "$status" == 503 ]] && in_maintenance "$SITE_NAME"; }; then
 		echo "It answers /up with a server error ($status)." >&2
 		find "$SITE_HOME/shared/storage/logs" -maxdepth 1 -name 'laravel*.log' -newer "$started" \
 			-exec runuser -u "$SITE_NAME" -- grep -hE '^\[[^]]+\] [a-z]+\.(ERROR|CRITICAL|ALERT|EMERGENCY)' {} + |
@@ -232,6 +253,10 @@ wait_for_site() {
 	fi
 	for _ in $(seq 1 30); do
 		status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$SITE_PORT/up" 2>/dev/null || true)
+		# Laravel itself, saying that the Site is in maintenance mode.
+		if [[ "$status" == 503 ]] && in_maintenance "$SITE_NAME"; then
+			return 0
+		fi
 		case "$status" in
 		2??) return 0 ;;
 		3?? | 4??)
@@ -377,6 +402,33 @@ realtime_caddy_route() {
 CADDY
 }
 
+# maintenance_caddy_route NAME KIND REALTIME
+# While a Rust Site is in maintenance mode: answers its visitors with a 503, as
+# Laravel PHP does for its own (JSON for apps that ask for it). /up still reaches
+# the app, and so do the Site's own Reverb paths, taken from REALTIME (what
+# realtime_caddy_route printed), which stay connected for PHP Sites too.
+maintenance_caddy_route() {
+	local open
+	[[ "$2" != php ]] && in_maintenance "$1" || return 0
+	open=$(sed -n 's/^\t@realtime path //p' <<<"$3")
+	cat <<CADDY
+	@maintenance not path /up${open:+ $open}
+	handle @maintenance {
+		@json header Accept *application/json*
+		@page not header Accept *application/json*
+		header Cache-Control no-store
+		header Retry-After 60
+		header @json Content-Type application/json
+		respond @json \`{"message":"Service Unavailable"}\` 503
+		header @page Content-Type "text/html; charset=utf-8"
+		respond @page \`$MAINTENANCE_PAGE\` 503
+	}
+CADDY
+}
+
+# Without { }, which Caddy could take for its own placeholders.
+MAINTENANCE_PAGE='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Down for maintenance</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;text-align:center;font-family:system-ui,sans-serif"><main style="padding:1.5rem"><h1 style="margin:0 0 .5rem;font-size:1.5rem">Down for maintenance</h1><p style="margin:0;opacity:.7">We will be back soon.</p></main></body></html>'
+
 # write_site_caddy NAME PORT SERVED REDIRECTED KIND
 # Writes the Site's Caddy file: SERVED (space-separated, the main Domain
 # first) go to the Site, and REDIRECTED (maybe empty) redirect to the main
@@ -385,17 +437,20 @@ CADDY
 # line), which cwh3-site-inspect reads for the Console's MCP server. Each
 # Domain gets its certificate on demand, at the first HTTPS visit the Console
 # allows (see on_demand_tls_block), rather than when Caddy reloads. For a Site
-# that is offline, Caddy only says so.
+# that is offline, Caddy only says so, and for a Rust Site in maintenance mode it
+# answers with a maintenance page.
 #
 # A Rust Site answers HTTP on its port itself. PHP-FPM doesn't speak HTTP, so
 # for a PHP Site Caddy also answers on 127.0.0.1:PORT, which the Console and
 # wait_until_up ask for /up like any other Site's.
 write_site_caddy() {
-	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main realtime redirect_status=permanent offline=0
+	local name="$1" port="$2" served="$3" redirected="$4" kind="$5" main realtime maintenance redirect_status=permanent offline=0
 	[[ ! -f "$(site_offline_file "$name")" ]] || offline=1
 	main="${served%% *}"
 	realtime=$(realtime_caddy_route "$name")
 	realtime="${realtime:+$realtime$'\n'}"
+	maintenance=$(maintenance_caddy_route "$name" "$kind" "$realtime")
+	maintenance="${maintenance:+$maintenance$'\n'}"
 	ensure_on_demand_ask
 	install -d -m 755 "$CADDY_SITES_DIR"
 	{
@@ -436,7 +491,7 @@ ${served// /, } {
 	tls {
 		on_demand
 	}
-$realtime	encode zstd gzip
+$realtime$maintenance	encode zstd gzip
 	reverse_proxy 127.0.0.1:$port
 	log {
 		output file /var/log/caddy/$name.log
@@ -627,7 +682,7 @@ UNIT
 # Writing them turns nothing on. A PHP Site's tasks may use 256 MB, as in the
 # PHP Console.
 write_site_schedule_units() {
-	local name="$1" kind="$2" home="/home/$1" program run memory
+	local name="$1" kind="$2" home="/home/$1" program run memory maintenance=""
 	if [[ "$kind" == php ]]; then
 		program="$home/current/artisan"
 		run="/usr/bin/php$PHP_VERSION $program schedule:run --no-ansi --no-interaction"
@@ -636,13 +691,16 @@ write_site_schedule_units() {
 		program="$home/current/app"
 		run="$program schedule:run"
 		memory=128M
+		# artisan checks this itself; Laravel Rust doesn't know maintenance mode.
+		maintenance="ConditionPathExists=!$(site_maintenance_file "$name")"
 	fi
 	cat >"/etc/systemd/system/cwh3-site-$name-schedule.service" <<UNIT
 [Unit]
 Description=CWH3 Site $name scheduled tasks
 After=network.target postgresql.service
 ConditionPathExists=$program
-
+${maintenance:+$maintenance
+}
 [Service]
 Type=oneshot
 $(site_unit_sandbox "$name")

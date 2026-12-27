@@ -6,9 +6,9 @@ use crate::http::handlers::auth::{confirm_password, session, two_factor_challeng
 use crate::http::handlers::settings::{alerts, appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
     agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, database_data,
-    deployments, domains, email, environment, github_app, github_webhook, logs, main_domain, oauth, passkeys, queue,
-    realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres, server_restart,
-    server_updates, site_removals, sites, skills, storage,
+    deployments, domains, email, environment, github_app, github_webhook, logs, main_domain, maintenance, oauth,
+    passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres,
+    server_restart, server_updates, site_removals, sites, skills, storage,
 };
 use crate::http::middleware::{require_online_site, require_password_confirmation, require_two_factor};
 
@@ -128,6 +128,7 @@ pub fn routes(route: &mut Router) {
                 route.post("/sites/{site}/domains", domains::store);
                 route.delete("/sites/{site}/domains/{domain}", domains::destroy);
                 route.put("/sites/{site}/main-domain", main_domain::update);
+                route.post("/sites/{site}/maintenance", maintenance::update);
                 route.post("/sites/{site}/commands", commands::store);
                 route.post("/sites/{site}/backups/restore", backups::restore);
                 route.post("/sites/{site}/queue", queue::update);

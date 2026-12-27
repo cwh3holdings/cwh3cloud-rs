@@ -89,6 +89,8 @@ check_site() {
 	local name="$1" unit="$2" kind program job now
 	# Running, starting, stopping or about to be restarted by systemd: leave it be.
 	case "${state[$unit]:-}" in inactive | failed) ;; *) return 0 ;; esac
+	# Jobs wait while the Site is in maintenance mode, as they do in Laravel.
+	! in_maintenance "$name" || return 0
 	kind=$(site_kind "$name")
 	program=app
 	[[ "$kind" != php ]] || program=artisan
