@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { BookOpenText, ChevronsUpDown, FolderGit2, House, LogOut, PlusCircle, Settings } from 'lucide-react';
+import { Bell, BookOpenText, ChevronsUpDown, FolderGit2, House, LogOut, PlusCircle, Settings } from 'lucide-react';
 
 import { AppLogoIcon } from '@/components/app-logo-icon';
 import { SiteIcon } from '@/components/site-icon';
@@ -67,6 +67,14 @@ export function AppSidebar() {
                                 <Link href="/">
                                     <House />
                                     <span>Dashboard</span>
+                                </Link>
+                            </SidebarMenuButton>
+                        </SidebarMenuItem>
+                        <SidebarMenuItem>
+                            <SidebarMenuButton asChild isActive={section === 'alerts'}>
+                                <Link href="/alerts">
+                                    <Bell />
+                                    <span>Alerts</span>
                                 </Link>
                             </SidebarMenuButton>
                         </SidebarMenuItem>

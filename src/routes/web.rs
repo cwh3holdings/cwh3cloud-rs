@@ -3,12 +3,12 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
-use crate::http::handlers::settings::{alerts, appearance, password, profile, recovery_codes, security, two_factor};
+use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    agents, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard, database, database_data,
-    deployments, domains, email, environment, github_app, github_webhook, logs, main_domain, maintenance, oauth,
-    passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages, server_postgres,
-    server_restart, server_updates, site_removals, sites, skills, storage,
+    agents, alert_settings, alerts, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard,
+    database, database_data, deployments, domains, email, environment, github_app, github_webhook, logs, main_domain,
+    maintenance, oauth, passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages,
+    server_postgres, server_restart, server_updates, site_removals, sites, skills, storage,
 };
 use crate::http::middleware::{require_online_site, require_password_confirmation, require_two_factor};
 
@@ -60,10 +60,13 @@ pub fn routes(route: &mut Router) {
             route.put("/settings/profile", profile::update);
             route.delete("/settings/profile", profile::destroy);
             route.get("/settings/appearance", appearance::show);
-            route.get("/settings/alerts", alerts::show);
-            route.put("/settings/alerts", alerts::update);
-            route.delete("/settings/alerts", alerts::destroy);
-            route.post("/settings/alerts/test", alerts::send_test);
+            route.get("/alerts", alerts::index);
+            route.get("/alerts/settings", alert_settings::show);
+            route.put("/alerts/settings", alert_settings::update);
+            route.delete("/alerts/settings", alert_settings::destroy);
+            route.post("/alerts/settings/test", alert_settings::send_test);
+            // Where alert emails sent earlier link to.
+            route.redirect("/settings/alerts", "/alerts/settings");
             route.post("/server/restart", server_restart::store);
             route.get("/server/caddy", server_caddy::show);
             route.post("/server/caddy/restart", server_caddy::restart);
