@@ -21,6 +21,9 @@ pub struct Aws {
 /// that logs into the server; the Console itself never uses them.
 #[derive(Debug, Clone, Section)]
 pub struct SharedServer {
+    /// What marks the Console's things in AWS as its own (`support::console_name`).
+    #[env("CONSOLE_NAME")]
+    pub console_name: Option<String>,
     #[env("SHARED_SERVER_IP")]
     pub ip: Option<String>,
     #[env("SHARED_SERVER_SSH_USER", default = "ubuntu")]

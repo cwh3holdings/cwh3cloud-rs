@@ -212,7 +212,7 @@ fn iam(cloud: &mut Cloud, request: &Request) -> client::FakeResponse {
         }
         let policy = include_str!("../server/iam/console-remove.json")
             .replace("ACCOUNT_ID", "111122223333")
-            .replace("CONSOLE_DOMAIN", CONSOLE)
+            .replace("CONSOLE_NAME", CONSOLE)
             .replace("CONSOLE_USER", "cwh3-console-console.example.com");
         let encoded: String = policy.bytes().map(|byte| format!("%{byte:02X}")).collect();
         return client::response().body(format!(

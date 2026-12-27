@@ -5,7 +5,7 @@ use laravel::queue::{Queueable, job};
 
 use crate::models::{SetupStatus, Site};
 use crate::support::aws::{Aws, Refusal};
-use crate::support::shared_server::console_domain;
+use crate::support::console_name;
 use crate::support::site_aws::SiteAws;
 use crate::support::site_storage::{self, RESERVED_NAME, SiteStorage};
 
@@ -62,11 +62,11 @@ impl SetUpSiteStorage {
             );
             return finish(&mut site, SetupStatus::Failed, &line).await;
         }
-        let Some(console) = console_domain() else {
+        let Some(console) = console_name::current() else {
             return finish(
                 &mut site,
                 SetupStatus::Failed,
-                "The Console's APP_URL has no domain, which Storage needs to mark what it creates as its own.",
+                "The Console has no name and its APP_URL has no domain, one of which Storage needs to mark what it creates as its own.",
             )
             .await;
         };

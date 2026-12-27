@@ -5,8 +5,8 @@ use laravel::queue::{Queueable, job};
 
 use crate::models::{SetupStatus, Site};
 use crate::support::aws::{Aws, Refusal};
+use crate::support::console_name;
 use crate::support::route53;
-use crate::support::shared_server::console_domain;
 use crate::support::site_cdn::{PUBLIC_FOLDER, SiteCdn};
 use crate::support::site_environment;
 
@@ -70,11 +70,11 @@ impl SetUpSiteCdn {
             return finish(&mut site, SetupStatus::Failed, "The CDN has no domain yet.").await;
         };
 
-        let Some(console) = console_domain() else {
+        let Some(console) = console_name::current() else {
             return finish(
                 &mut site,
                 SetupStatus::Failed,
-                "The Console's APP_URL has no domain, which the CDN needs to mark what it creates as its own.",
+                "The Console has no name and its APP_URL has no domain, one of which the CDN needs to mark what it creates as its own.",
             )
             .await;
         };

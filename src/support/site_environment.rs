@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 
 /// The settings `cwh3-site-create` writes, with why changing one by hand needs care.
-pub const MANAGED_KEYS: [(&str, &str); 10] = [
+pub const MANAGED_KEYS: [(&str, &str); 11] = [
     (
         "APP_KEY",
         "Encrypts the Site's sessions and data. A new key signs everyone out and makes anything already encrypted unreadable.",
@@ -38,6 +38,10 @@ pub const MANAGED_KEYS: [(&str, &str); 10] = [
     (
         "DB_PASSWORD",
         "Set when the Site was created. The Site's database only accepts these settings.",
+    ),
+    (
+        "CONSOLE_NAME",
+        "Marks what this Console made in AWS as its own. Change it on the Console name page, which moves those labels too.",
     ),
     (
         "SERVER_HOST",

@@ -5,10 +5,10 @@ use laravel::prelude::*;
 use crate::http::handlers::auth::{confirm_password, session, two_factor_challenge};
 use crate::http::handlers::settings::{appearance, password, profile, recovery_codes, security, two_factor};
 use crate::http::handlers::{
-    agents, alert_settings, alerts, auto_deploy, backups, cdn, certificates, commands, console_queue, dashboard,
-    database, database_data, deployments, domains, email, environment, github_app, github_webhook, logs, main_domain,
-    maintenance, oauth, passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory, server_packages,
-    server_postgres, server_restart, server_updates, site_removals, sites, skills, storage,
+    agents, alert_settings, alerts, auto_deploy, backups, cdn, certificates, commands, console_name, console_queue,
+    dashboard, database, database_data, deployments, domains, email, environment, github_app, github_webhook, logs,
+    main_domain, maintenance, oauth, passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory,
+    server_packages, server_postgres, server_restart, server_updates, site_removals, sites, skills, storage,
 };
 use crate::http::middleware::{require_online_site, require_password_confirmation, require_two_factor};
 
@@ -149,6 +149,8 @@ pub fn routes(route: &mut Router) {
                 route.put("/sites/{site}/environment", environment::update);
                 route.get("/sites/{site}/database/data", database_data::show);
                 route.post("/sites/{site}/database/queries", database_data::store);
+                route.get("/server/name", console_name::show);
+                route.put("/server/name", console_name::update);
                 route.get("/server/github", github_app::show);
                 route.get("/server/github/callback", github_app::callback);
                 route.get("/server/github/accounts/{login}", github_app::account);

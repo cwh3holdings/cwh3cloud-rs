@@ -1,7 +1,7 @@
 import { router, useForm } from '@inertiajs/react';
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 
-import { CopyBlock } from '@/components/copy-block';
+import { type AwsAccess, CheckAgain, CloudShellLink, CloudShellPaste } from '@/components/aws-paste';
 import { FormField } from '@/components/form-field';
 import { AppLayout } from '@/components/layouts';
 import { type Leftover, LeftoverList } from '@/components/site-leftovers';
@@ -58,7 +58,7 @@ type Props = {
         realtime: boolean;
     } | null;
     /** Whether the Console may remove things in AWS. Null without an AWS key, and while a step runs. */
-    aws: { state: 'ready' } | { state: 'missing'; paste: string } | { state: 'unknown'; reason: string } | null;
+    aws: AwsAccess;
     /** What can be removed there. Null whenever `aws` is. */
     aws_checks: AwsCheck[] | null;
     /** The leftovers that may be removed along with the Site. */
@@ -153,30 +153,6 @@ const AWS_NOTES: Record<AwsItem, string> = {
     user: 'The user the Site reached its bucket and Amazon SES with, and its key.',
 };
 
-const CLOUDSHELL_URL = 'https://console.aws.amazon.com/cloudshell/home?region=us-east-1';
-
-/** Looks everything up in AWS again. */
-function CheckAgain() {
-    const [checking, setChecking] = useState(false);
-
-    return (
-        <Button
-            size="sm"
-            variant="outline"
-            disabled={checking}
-            onClick={() =>
-                router.reload({
-                    only: ['aws', 'aws_checks'],
-                    onStart: () => setChecking(true),
-                    onFinish: () => setChecking(false),
-                })
-            }
-        >
-            {checking ? 'Checking…' : 'Check again'}
-        </Button>
-    );
-}
-
 /** The one-time paste that lets the Console remove things in AWS. */
 function AwsPermission({ aws }: { aws: Exclude<Props['aws'], { state: 'ready' } | null> }) {
     return (
@@ -190,20 +166,15 @@ function AwsPermission({ aws }: { aws: Exclude<Props['aws'], { state: 'ready' } 
                 {aws.state === 'missing' ? (
                     <>
                         <p>
-                            To allow it, open{' '}
-                            <TextLink href={CLOUDSHELL_URL} target="_blank" rel="noreferrer">
-                                AWS CloudShell
-                            </TextLink>
-                            , paste this and press Enter. You do this once for this server, not for each Site.
+                            To allow it, open <CloudShellLink />, paste this and press Enter. You do this once for this
+                            server, not for each Site.
                         </p>
-                        <div className="max-h-48 w-full overflow-y-auto">
-                            <CopyBlock text={aws.paste} />
-                        </div>
+                        <CloudShellPaste text={aws.paste} />
                     </>
                 ) : (
                     <p>{aws.reason}</p>
                 )}
-                <CheckAgain />
+                <CheckAgain only={['aws', 'aws_checks']} />
             </AlertDescription>
         </Alert>
     );
@@ -222,7 +193,13 @@ export default function Remove({
     is_busy,
 }: Props) {
     const [submitting, setSubmitting] = useState(false);
-    const form = useForm({ name: '', password: '', dns: true, cdn: true, user: true });
+    const form = useForm({
+        name: '',
+        password: '',
+        dns: true,
+        cdn: true,
+        user: true,
+    });
     // While a step runs AWS isn't asked, so what it said last stays on the page.
     const [checks, setChecks] = useState(aws_checks);
     if (aws_checks !== null && aws_checks !== checks) {
@@ -236,7 +213,10 @@ export default function Remove({
             return;
         }
         const timer = window.setInterval(
-            () => router.reload({ only: ['site', 'removal', 'aws', 'aws_checks', 'is_busy', 'is_backed_up'] }),
+            () =>
+                router.reload({
+                    only: ['site', 'removal', 'aws', 'aws_checks', 'is_busy', 'is_backed_up'],
+                }),
             2000,
         );
 
@@ -300,15 +280,30 @@ export default function Remove({
     const staying = [
         ...checksOf('dns')
             .filter((check) => check.state === 'stays')
-            .map((check) => ({ ...check, label: 'DNS record', names: [check.name], note: check.reason })),
+            .map((check) => ({
+                ...check,
+                label: 'DNS record',
+                names: [check.name],
+                note: check.reason,
+            })),
         ...(isOptional('cdn') && cdnRecord?.state === 'stays'
-            ? [{ ...cdnRecord, label: "The CDN's DNS record", names: [cdnRecord.name], note: cdnRecord.reason }]
+            ? [
+                  {
+                      ...cdnRecord,
+                      label: "The CDN's DNS record",
+                      names: [cdnRecord.name],
+                      note: cdnRecord.reason,
+                  },
+              ]
             : []),
         ...leftovers
             .filter((leftover) => !isOptional(leftover.key))
             .filter((leftover) => leftover.key !== 'dns' || checksOf('dns').length === 0)
             .filter((leftover) => !checksOf(leftover.key).some((check) => check.state === 'gone'))
-            .map((leftover) => ({ ...leftover, note: checksOf(leftover.key)[0]?.reason })),
+            .map((leftover) => ({
+                ...leftover,
+                note: checksOf(leftover.key)[0]?.reason,
+            })),
     ];
     const gone = checksOf('dns', 'cdn', 'user').filter((check) => check.state === 'gone');
 
@@ -409,7 +404,7 @@ export default function Remove({
                         {mayRemove && optional.some((leftover) => unknownOf(leftover.key).length > 0) && (
                             <div className="space-y-2">
                                 <Text>What couldn't be checked can't be ticked, and stays.</Text>
-                                <CheckAgain />
+                                <CheckAgain only={['aws', 'aws_checks']} />
                             </div>
                         )}
                     </>

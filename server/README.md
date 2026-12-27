@@ -68,7 +68,7 @@ If the Console already has its key, the script shows only the backup part.
 
 ### The Console's key
 
-The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console's domain, so two Consoles in one AWS account never share a user. The user has five policies, each named after it with the ending shown here:
+The key belongs to an IAM user named `cwh3-console-<name>`, after the Console's name, so two Consoles in one AWS account never share a user. bootstrap asks for the name once, and the Console's Console name page changes it later, whatever happens to the domain. (A Console set up before it could have a name goes by its domain until it gets one there.) The user has five policies, each named after it with the ending shown here:
 
 | Policy | What it lets the Console do |
 | --- | --- |
@@ -78,7 +78,7 @@ The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console'
 | [`-cdn`](iam/console-cdn.json) | Ask for free certificates, create CloudFront distributions, let one read a Site bucket's public folder, and add the CDN's records to Route 53. |
 | [`-remove`](iam/console-remove.json) | Remove what a Site had, when you remove the Site and choose to: IAM users and CloudFront distributions labeled as this Console's, certificates and buckets that nothing uses (a bucket only once it is empty), sending domains, and A, AAAA and CNAME records. |
 
-- Pasting the block again updates the policies in place.
+- The block first takes the name, by creating the IAM user `cwh3-site-console-<name>`, and stops if another Console in the AWS account has it. If it was this Console, or one this server replaces, type `REUSE=yes`, press Enter and paste the block again; that updates the policies in place.
 - A server set up before the `-remove` policy existed doesn't have it. The Remove Site page then shows a short block to paste into CloudShell once.
 - AWS can't limit deleting DNS records, certificates or sending domains to the ones the Console made, so the Console checks that itself: it deletes a record only when it points at this server or at the Site's CDN. AWS does stop it from deleting MX, TXT and NS records, and the backups.
 - The block creates the Site boundary if your account doesn't have it yet.
@@ -88,10 +88,10 @@ The key belongs to an IAM user named `cwh3-console-<domain>`, after the Console'
 
 The block runs [`iam/backups-setup.sh`](iam/backups-setup.sh), which creates:
 
-- **A private bucket** named `cwh3cloud-backups-<account>-<domain>`. It deletes each backup after 30 days.
-- **An IAM user** named `cwh3-backup-<domain>`, which owns the Backup key. It can add and read backups but not delete them ([`iam/backup-user.json`](iam/backup-user.json)), and the bucket refuses any upload from it that would replace one ([`iam/backups-bucket.json`](iam/backups-bucket.json)).
+- **A private bucket** named `cwh3cloud-backups-<account>-<name>`. It deletes each backup after 30 days.
+- **An IAM user** named `cwh3-backup-<name>`, which owns the Backup key. It can add and read backups but not delete them ([`iam/backup-user.json`](iam/backup-user.json)), and the bucket refuses any upload from it that would replace one ([`iam/backups-bucket.json`](iam/backups-bucket.json)).
 
-Both are labeled `cwh3-console=<domain>`. If either name is already taken by something without that label, the block stops and leaves it alone.
+Both are labeled `cwh3-console=<name>`. If either name is already taken by something without that label, the block stops and leaves it alone. Renaming the Console later moves the label; the bucket and user keep the names they were made with.
 
 Before saving the Backup key, the script checks that it can add a file to the bucket and tests that it can't replace one. The key is saved in `/etc/cwh3/backup-aws/`, readable by root only, and the bucket's name in `/etc/cwh3/backups.conf`. The Console's own key can't touch the bucket.
 
