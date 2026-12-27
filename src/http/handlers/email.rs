@@ -1,19 +1,11 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use serde::Serialize;
 
 use crate::jobs::SetUpSiteEmail;
 use crate::models::{SetupStatus, Site};
 use crate::support::alerts;
 use crate::support::aws::Aws;
-use crate::support::site_email::{self, Identity, SiteEmail};
-
-/// A domain the Site sends from, as SES has it: `None` when SES doesn't have it or can't be asked.
-#[derive(Serialize)]
-struct SendingDomain {
-    domain: String,
-    identity: Option<Identity>,
-}
+use crate::support::site_email::{self, SendingDomain, SiteEmail};
 
 /// The Site's Email Service: what setting it up does, each sending domain as SES has it, whether
 /// the account is still in SES's sandbox, and the setup log.
@@ -27,10 +19,8 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
     if let Some(aws) = aws {
         let email = SiteEmail::new(aws);
         for domain in &sending_domains {
-            domains.push(SendingDomain {
-                domain: domain.clone(),
-                identity: email.identity(domain).await.ok().flatten(),
-            });
+            let identity = email.identity(domain).await.ok().flatten();
+            domains.push(SendingDomain::new(domain.clone(), identity).await);
         }
         account = email.account().await;
     } else {
@@ -39,6 +29,7 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
             .map(|domain| SendingDomain {
                 domain: domain.clone(),
                 identity: None,
+                is_in_route53: false,
             })
             .collect();
     }

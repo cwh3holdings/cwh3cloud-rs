@@ -34,6 +34,14 @@ fn app_with_aws() -> Application {
 
 /// Fakes SES with example.com already verified and still in its sandbox, and Route 53.
 fn aws(sending: u16) -> client::HttpFake {
+    aws_with(
+        sending,
+        r#"{"VerifiedForSendingStatus":true,"DkimAttributes":{"Status":"SUCCESS","Tokens":[]}}"#,
+        ZONES,
+    )
+}
+
+fn aws_with(sending: u16, identity: &'static str, zones: &'static str) -> client::HttpFake {
     client::fake()
         .with(
             "https://sts.amazonaws.com/*",
@@ -50,7 +58,7 @@ fn aws(sending: u16) -> client::HttpFake {
                 "<Response/>".to_owned()
             })
         })
-        .with("https://route53.amazonaws.com/*", ZONES)
+        .with("https://route53.amazonaws.com/*", zones)
         .with("https://email.us-east-1.amazonaws.com/*", move |request: &Request| {
             let url = request.url().to_string();
             if url.ends_with("/v2/email/outbound-emails") {
@@ -59,7 +67,7 @@ fn aws(sending: u16) -> client::HttpFake {
             client::response().body(if url.ends_with("/v2/email/account") {
                 r#"{"ProductionAccessEnabled":false,"SendingEnabled":true,"EnforcementStatus":"HEALTHY","SendQuota":{"Max24HourSend":200.0,"SentLast24Hours":170.0}}"#
             } else {
-                r#"{"VerifiedForSendingStatus":true,"DkimAttributes":{"Status":"SUCCESS","Tokens":[]}}"#
+                identity
             })
         })
         .with("https://checks.example.net/*", "OK")
@@ -110,6 +118,7 @@ async fn console_with_email() -> laravel::Result<()> {
     laravel::model::update!(console {
         email_key_id: SENDER_KEY_ID.to_owned(),
         email_secret: "s".repeat(40),
+        email_domains: laravel::db::Json(vec!["example.com".to_owned()]),
     })
     .await
     .map(|_| ())
@@ -218,19 +227,19 @@ async fn the_consoles_email_is_set_up_like_a_sites_and_sends_alerts(app: Applica
     let processes = process::fake();
     let http = aws(200);
 
-    // Before Email is set up, alerts can be saved but not sent.
+    // Before Email is set up, alerts can't be turned on.
     app.put("/settings/alerts")
+        .from("/settings/alerts")
         .acting_as(&user)
         .form([("email", "ada@example.com"), ("outside_check_url", "")])
         .await
-        .assert_redirect_to("/settings/alerts");
+        .assert_redirect_back_with_errors(&["email"]);
+    assert!(AlertSettings::current().await?.is_none());
     app.get("/settings/alerts")
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("can_send", false);
-    app.post("/settings/alerts/test").acting_as(&user).await;
-    assert!(emails(&http).is_empty());
+        .equals("sender.state", "not_set_up");
 
     // The Console's Services have no Storage or CDN, and Email opens its page.
     app.get("/sites/console")
@@ -267,6 +276,11 @@ async fn the_consoles_email_is_set_up_like_a_sites_and_sends_alerts(app: Applica
         .missing("site.email_key_id")
         .missing("site.email_secret");
 
+    app.put("/settings/alerts")
+        .acting_as(&user)
+        .form([("email", "ada@example.com"), ("outside_check_url", "")])
+        .await
+        .assert_redirect_to("/settings/alerts");
     app.post("/settings/alerts/test")
         .acting_as(&user)
         .await
@@ -308,8 +322,7 @@ async fn the_sandbox_needs_an_address_elsewhere_verified(app: Application) -> la
         .assert_inertia()
         .component("settings/Alerts")
         .equals("is_on", true)
-        .equals("can_send", true)
-        .equals("is_verified", true)
+        .equals("sender.state", "ready")
         .equals("email", "ada@example.net");
 
     app.delete("/settings/alerts")
@@ -357,6 +370,45 @@ async fn a_site_that_is_offline_isnt_reported_down(_app: Application) -> laravel
     let state = alerts::state().await;
     assert!(state.alerts.contains_key("site:shop"));
     assert!(!state.alerts.contains_key("site:demo"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn an_unverified_domain_keeps_alerts_off_and_shows_the_records_to_add(app: Application) -> laravel::Result<()> {
+    const UNVERIFIED: &str = r#"{"VerifiedForSendingStatus":false,"DkimAttributes":{"Status":"PENDING","Tokens":["tokena","tokenb","tokenc"]}}"#;
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_with_email().await?;
+    // The account's Route 53 has no zone for the domain.
+    let _http = aws_with(
+        200,
+        UNVERIFIED,
+        "<ListHostedZonesResponse><HostedZones/><IsTruncated>false</IsTruncated></ListHostedZonesResponse>",
+    );
+
+    app.put("/settings/alerts")
+        .from("/settings/alerts")
+        .acting_as(&user)
+        .form([("email", "ada@example.com"), ("outside_check_url", "")])
+        .await
+        .assert_redirect_back_with_errors(&["email"]);
+    assert!(AlertSettings::current().await?.is_none());
+
+    app.get("/settings/alerts")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("from_address", "alerts@example.com")
+        .equals("sender.state", "unverified")
+        .equals("sender.domain", "example.com")
+        .equals("sender.is_in_route53", false)
+        .equals("sender.identity.records.2.name", "tokenc._domainkey.example.com")
+        .equals("sender.identity.records.2.value", "tokenc.dkim.amazonses.com");
+    app.get("/sites/console/email")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("domains.0.is_in_route53", false);
 
     Ok(())
 }
