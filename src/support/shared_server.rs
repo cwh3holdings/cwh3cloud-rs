@@ -1,7 +1,8 @@
 //! Reads the Shared Server's health without root: /proc, systemd and df.
 
 use crate::config::services::SharedServer;
-use crate::support::cpu_history;
+use crate::support::history::CURRENT_FOR_SECONDS;
+use crate::support::{cpu_history, memory_history};
 use std::time::{Duration, Instant};
 
 use laravel::http::client;
@@ -26,7 +27,8 @@ pub struct ServerHealth {
     pub load: Option<f64>,
     pub cpus: Option<usize>,
     pub nightly_backup: Backup,
-    pub cpu_history: CpuRecording,
+    pub cpu_history: Recording,
+    pub memory_history: Recording,
 }
 
 /// How the nightly database backup went last time, and when it runs next.
@@ -44,10 +46,10 @@ const BACKUP_TIMER: &str = "cwh3-backup-databases.timer";
 /// it survives a restart.
 const LAST_BACKUP: &str = "/var/lib/cwh3/last-backup";
 
-/// Whether the server records CPU history every minute, and if not, the reason systemd or the
+/// Whether the server records a history (CPU or memory) every minute, and if not, the reason systemd or the
 /// history file gives.
 #[derive(Debug, Serialize, PartialEq)]
-pub struct CpuRecording {
+pub struct Recording {
     /// recording, or why not: not_installed (no timer), stopped (the timer isn't running),
     /// failing (the last run failed), unreadable (the Console can't read the history),
     /// waiting (the timer runs but no sample is recent) or unknown (systemd can't be asked).
@@ -57,8 +59,9 @@ pub struct CpuRecording {
     pub exit_code: Option<i32>,
 }
 
-const CPU_SERVICE: &str = "cwh3-cpu-history.service";
-const CPU_TIMER: &str = "cwh3-cpu-history.timer";
+/// The systemd service and timer that record each history.
+const CPU_UNITS: [&str; 2] = ["cwh3-cpu-history.service", "cwh3-cpu-history.timer"];
+const MEMORY_UNITS: [&str; 2] = ["cwh3-memory-history.service", "cwh3-memory-history.timer"];
 
 #[derive(Debug, Serialize)]
 pub struct ServiceHealth {
@@ -83,6 +86,8 @@ pub async fn health() -> ServerHealth {
         });
     }
 
+    let now = Timestamp::now().as_second();
+
     ServerHealth {
         uptime_seconds: read("/proc/uptime").await.as_deref().and_then(parse_uptime),
         restart_required: tokio::fs::try_exists("/var/run/reboot-required").await.unwrap_or(false),
@@ -94,41 +99,64 @@ pub async fn health() -> ServerHealth {
         nightly_backup: backup().await,
         cpu_history: cpu_recording(
             tokio::fs::read_to_string(cpu_history::HISTORY_PATH).await.as_deref(),
-            Timestamp::now().as_second(),
+            now,
+        )
+        .await,
+        memory_history: memory_recording(
+            tokio::fs::read_to_string(memory_history::HISTORY_PATH).await.as_deref(),
+            now,
         )
         .await,
     }
 }
 
 /// Whether CPU history is being recorded, given the history file as the Console read it.
-pub async fn cpu_recording(history: Result<&str, &std::io::Error>, now: i64) -> CpuRecording {
+pub async fn cpu_recording(history: Result<&str, &std::io::Error>, now: i64) -> Recording {
+    let last_sample = history.map(|history| cpu_history::samples(history, 0).last().map(|sample| sample.at));
+    recording(CPU_UNITS, last_sample, now).await
+}
+
+/// Whether memory history is being recorded, given the history file as the Console read it.
+pub async fn memory_recording(history: Result<&str, &std::io::Error>, now: i64) -> Recording {
+    let last_sample = history.map(|history| memory_history::samples(history, 0).last().map(|sample| sample.at));
+    recording(MEMORY_UNITS, last_sample, now).await
+}
+
+async fn recording(
+    [service, timer]: [&str; 2],
+    last_sample: Result<Option<i64>, &std::io::Error>,
+    now: i64,
+) -> Recording {
     let output = process::run([
         "systemctl",
         "show",
-        CPU_SERVICE,
-        CPU_TIMER,
+        service,
+        timer,
         "--property=LoadState,ActiveState,Result,ExecMainStatus",
     ])
     .await
     .ok()
     .filter(|result| result.successful())
     .map(|result| result.output().to_string());
-    parse_cpu_recording(output.as_deref(), history.map_err(std::io::Error::kind), now)
+    parse_recording(output.as_deref(), last_sample.map_err(std::io::Error::kind), now)
 }
 
-fn parse_cpu_recording(systemctl: Option<&str>, history: Result<&str, std::io::ErrorKind>, now: i64) -> CpuRecording {
-    let last_sample = history
-        .ok()
-        .and_then(|history| cpu_history::samples(history, 0).last().map(|sample| sample.at));
-    let recording = |state, exit_code| CpuRecording {
+/// `last_sample` is when the newest sample was taken, or why the history couldn't be read.
+fn parse_recording(
+    systemctl: Option<&str>,
+    last_sample: Result<Option<i64>, std::io::ErrorKind>,
+    now: i64,
+) -> Recording {
+    let last_sample_at = last_sample.ok().flatten();
+    let recording = |state, exit_code| Recording {
         state,
-        last_sample: last_sample.and_then(|at| Timestamp::from_second(at).ok()),
+        last_sample: last_sample_at.and_then(|at| Timestamp::from_second(at).ok()),
         exit_code,
     };
-    if cpu_history::latest(history.unwrap_or_default(), now).is_some() {
+    if last_sample_at.is_some_and(|at| at >= now - CURRENT_FOR_SECONDS) {
         return recording("recording", None);
     }
-    if matches!(history, Err(kind) if kind != std::io::ErrorKind::NotFound) {
+    if matches!(last_sample, Err(kind) if kind != std::io::ErrorKind::NotFound) {
         return recording("unreadable", None);
     }
 
@@ -529,13 +557,13 @@ mod tests {
     }
 
     #[test]
-    fn cpu_recording_says_why_no_recent_sample_was_taken() {
+    fn recording_says_why_no_recent_sample_was_taken() {
         let systemd = |service: &str, timer: &str| format!("{service}\n\n{timer}\n");
         let ok = "LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainStatus=0";
         let timer = "LoadState=loaded\nActiveState=active";
-        let state = |systemctl: Option<&str>, history| parse_cpu_recording(systemctl, history, 1200).state;
+        let state = |systemctl: Option<&str>, last_sample| parse_recording(systemctl, last_sample, 1200).state;
 
-        let recording = parse_cpu_recording(Some(&systemd(ok, timer)), Ok("1100 5.0 0.0 0.10\n"), 1200);
+        let recording = parse_recording(Some(&systemd(ok, timer)), Ok(Some(1100)), 1200);
         assert_eq!(
             (recording.state, recording.last_sample.map(|at| at.as_second())),
             ("recording", Some(1100))
@@ -547,17 +575,17 @@ mod tests {
             "not_installed"
         );
         assert_eq!(
-            state(Some(&systemd(ok, "LoadState=loaded\nActiveState=inactive")), Ok("")),
+            state(Some(&systemd(ok, "LoadState=loaded\nActiveState=inactive")), Ok(None)),
             "stopped"
         );
         let failed = "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainStatus=1";
-        let failing = parse_cpu_recording(Some(&systemd(failed, timer)), Ok("100 5.0 0.0 0.10\n"), 1200);
+        let failing = parse_recording(Some(&systemd(failed, timer)), Ok(Some(100)), 1200);
         assert_eq!((failing.state, failing.exit_code), ("failing", Some(1)));
         assert_eq!(
             state(Some(&systemd(ok, timer)), Err(std::io::ErrorKind::PermissionDenied)),
             "unreadable"
         );
-        assert_eq!(state(Some(&systemd(ok, timer)), Ok("")), "waiting");
-        assert_eq!(state(None, Ok("")), "unknown");
+        assert_eq!(state(Some(&systemd(ok, timer)), Ok(None)), "waiting");
+        assert_eq!(state(None, Ok(None)), "unknown");
     }
 }
