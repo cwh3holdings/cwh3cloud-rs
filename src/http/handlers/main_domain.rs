@@ -6,9 +6,10 @@ use laravel::validation::invalid;
 use crate::http::handlers::domains;
 use crate::jobs::SetUpSite;
 use crate::models::Site;
-use crate::support::domain_check;
+use crate::support::{console_name, domain_check};
 
 const BUSY: &str = "Wait for the current setup, Deployment or Revert to finish.";
+const NEEDS_NAME: &str = "Give this Console a name on its Console name page first. Until it has one, its things in AWS are marked with its main Domain.";
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -22,11 +23,12 @@ pub struct MakeMain {
 /// until it is removed, redirects go to the new main Domain, and the Site's setup then moves
 /// `APP_URL` in its `.env` to the new one.
 pub async fn update(site: Site, session: Session, Valid(form): Valid<MakeMain>) -> laravel::Result<Redirect> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
     if site.is_busy().await? {
         invalid!(domain => BUSY);
+    }
+    // Without a name, the Console finds what it made in AWS by its main Domain.
+    if site.is_console() && console_name::chosen().is_none() {
+        invalid!(domain => NEEDS_NAME);
     }
     let domain = form.domain;
     if domain == site.domain {

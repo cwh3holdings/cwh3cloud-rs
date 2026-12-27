@@ -334,7 +334,6 @@ export default function Show({
     has_more_deployments,
     older_live_deployment,
     is_busy,
-    server_ip,
     is_console,
     domain_statuses,
     services,
@@ -349,7 +348,6 @@ export default function Show({
     /** The live Deployment, when it is older than the ones listed. */
     older_live_deployment: Deployment | null;
     is_busy: boolean;
-    server_ip: string | null;
     is_console: boolean;
     domain_statuses: DomainProgress[];
     services: Services;
@@ -558,39 +556,16 @@ export default function Show({
                     </ul>
                 </div>
 
-                <div className={cn(is_console ? panel : [linkedPanel, 'md:col-span-2'], 'relative space-y-3')}>
+                <div className={cn(linkedPanel, 'relative space-y-3 md:col-span-2')}>
                     <Heading>
-                        {is_console ? (
-                            'Domains'
-                        ) : (
-                            // The link covers the whole card, so clicking anywhere on it opens the Domains page.
-                            <Link href={`/sites/${site.name}/domains`} className="after:absolute after:inset-0">
-                                Domains
-                            </Link>
-                        )}
+                        {/* The link covers the whole card, so clicking anywhere on it opens the Domains page. */}
+                        <Link href={`/sites/${site.name}/domains`} className="after:absolute after:inset-0">
+                            Domains
+                        </Link>
                     </Heading>
                     <DomainStatusList domains={domains} linkClassName="relative z-10" note />
-                    {!is_console && <Text className="text-sm">Add or remove Domains →</Text>}
+                    <Text className="text-sm">Add or remove Domains →</Text>
                 </div>
-
-                {is_console && (
-                    <div className={cn(panel, 'space-y-3')}>
-                        <Heading>DNS</Heading>
-                        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                            <dt className="text-zinc-500 dark:text-zinc-400">Type</dt>
-                            <dd>A</dd>
-                            <dt className="text-zinc-500 dark:text-zinc-400">Name</dt>
-                            <dd className="font-mono text-xs leading-5">{site.domain}</dd>
-                            <dt className="text-zinc-500 dark:text-zinc-400">Value</dt>
-                            <dd className={server_ip ? 'font-mono text-xs leading-5' : undefined}>
-                                {server_ip ?? "The same IP address as the Console's Domain"}
-                            </dd>
-                        </dl>
-                        <Text className="text-xs">
-                            Add this record at your DNS provider. Caddy gets the HTTPS certificate once it resolves.
-                        </Text>
-                    </div>
-                )}
 
                 {is_console && (
                     <Link

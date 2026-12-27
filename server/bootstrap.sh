@@ -70,6 +70,10 @@ NEW_CONSOLE=1
 if [[ $EUID -eq 0 && -f "$CONSOLE_ENV" ]]; then
 	NEW_CONSOLE=0
 	CONSOLE_NAME=$(sed -n 's/^CONSOLE_NAME=//p' "$CONSOLE_ENV" | tail -n 1)
+	if [[ -n "${saved_domain:-}" && "${CONSOLE_DOMAIN,,}" != "$saved_domain" ]]; then
+		echo "This Console is at $saved_domain. Change its main Domain on its Domains page, which also moves everything that depends on it." >&2
+		exit 64
+	fi
 fi
 # Run from a terminal, the script asks for anything it wasn't given.
 if [[ -t 0 ]]; then
@@ -730,19 +734,14 @@ cat >/etc/caddy/Caddyfile <<EOF
 
 import /etc/caddy/sites/*.caddy
 EOF
-cat >/etc/caddy/sites/console.caddy <<EOF
-$CONSOLE_DOMAIN {
-	encode zstd gzip
-	header {
-		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy strict-origin-when-cross-origin
-		-Server
-	}
-	reverse_proxy 127.0.0.1:$CONSOLE_PORT
-}
-EOF
+# The Console's own file, keeping the Domains its Domains page added. This script can be newer than
+# the Build it installed, whose scripts then can't write it yet.
+if grep -q '^refresh_console_caddy()' /opt/cwh3/lib/cwh3-site.sh; then
+	bash -euo pipefail -c '. /opt/cwh3/lib/cwh3-site.sh; refresh_console_caddy "$1"' _ "$CONSOLE_DOMAIN"
+elif [[ ! -f /etc/caddy/sites/console.caddy ]]; then
+	echo "Build $BUILD_TAG is older than this setup script. Run sudo cwh3-update again once a newer Build is published on GitHub." >&2
+	exit 1
+fi
 # Checked as the caddy user, so the Sites' access logs in /var/log/caddy that
 # checking opens stay writable by Caddy.
 install -d -o caddy -g caddy -m 755 /var/log/caddy

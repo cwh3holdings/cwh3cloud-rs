@@ -498,6 +498,18 @@ pub async fn set_webhook_secret(client_id: &str, pem: &str, secret: &str) -> lar
     Ok(())
 }
 
+/// Moves the App's webhook to `url`. Its secret stays as it is.
+pub async fn set_webhook_url(url: &str) -> laravel::Result<()> {
+    as_app()
+        .await?
+        .patch("/app/hook/config")
+        .json(json!({ "url": url }))
+        .await?
+        .ensure_successful()?;
+
+    Ok(())
+}
+
 /// The branches a release was built from, from the `branch=` lines in its notes.
 fn branches(body: Option<&str>) -> Vec<&str> {
     let branches: Vec<&str> = body

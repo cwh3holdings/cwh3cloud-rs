@@ -10,7 +10,7 @@ use laravel::validation::invalid;
 use crate::jobs::SetUpSite;
 use crate::models::Site;
 use crate::support::domain_progress::{self, DomainProgress, Stage};
-use crate::support::{caddy, shared_server};
+use crate::support::{caddy, console_name, shared_server};
 
 const SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-domains";
 const UPDATING: &str = "Updating this Site's Domains. The Site page shows the progress.";
@@ -18,10 +18,6 @@ const BUSY: &str = "Wait for the current setup, Deployment or Revert to finish."
 
 /// The Site's main Domain, the extra ones, and the DNS record each needs.
 pub async fn show(site: Site) -> laravel::Result<Page> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
-
     // The checks come first: they know which Domains to leave alone while Caddy gets a certificate.
     let statuses = domain_progress::of(&site).await?;
     let answering = statuses
@@ -43,6 +39,8 @@ pub async fn show(site: Site) -> laravel::Result<Page> {
         "sites/Domains",
         props! {
             is_busy => site.is_busy().await?,
+            is_console => site.is_console(),
+            needs_name => site.is_console() && console_name::chosen().is_none(),
             site,
             server_ip => shared_server::public_ipv4().await,
             certificates,
@@ -80,9 +78,6 @@ pub struct AddDomain {
 
 /// Adds a Domain that serves the Site too or redirects to its main Domain.
 pub async fn store(site: Site, session: Session, Valid(form): Valid<AddDomain>) -> laravel::Result<Redirect> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
     if site.is_busy().await? {
         invalid!(domain => BUSY);
     }
@@ -118,10 +113,6 @@ pub struct DomainParams {
 
 /// Stops an extra Domain answering for the Site. The main Domain stays.
 pub async fn destroy(site: Site, session: Session, Params(params): Params<DomainParams>) -> laravel::Result<Redirect> {
-    if site.is_console() {
-        return Err(laravel::abort(404));
-    }
-
     if site.is_busy().await? {
         session.flash("status", BUSY);
         return Ok(redirect!(show, &site));

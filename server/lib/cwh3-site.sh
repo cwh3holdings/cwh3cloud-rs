@@ -24,6 +24,8 @@ CONSOLE_USER=console
 CONSOLE_HOME=/home/console
 CONSOLE_PORT=8001
 CONSOLE_UNITS=(cwh3-console.service cwh3-console-worker.service)
+# What bootstrap.sh was told: the Console's main Domain and more, one KEY=value a line.
+CONSOLE_CONF=/etc/cwh3/console.conf
 
 # The Realtime server: one Laravel Reverb for every Site's Realtime Service
 # (cwh3-realtime-install puts it here, cwh3-site-realtime switches Sites on it).
@@ -529,6 +531,85 @@ CADDY
 		fi
 	} >"$CADDY_SITES_DIR/$name.caddy.new"
 	mv "$CADDY_SITES_DIR/$name.caddy.new" "$CADDY_SITES_DIR/$name.caddy"
+}
+
+# site_caddy_blocks FILE
+# Prints the site addresses of each top-level block in FILE, one block per
+# line, separated by single spaces. Leaves out a PHP Site's local block
+# (http://127.0.0.1:PORT), which has no Domain.
+site_caddy_blocks() {
+	grep -E '^[^[:space:]#].*\{[[:space:]]*$' "$1" | { grep -v '^http://127\.0\.0\.1:' || true; } | sed 's/{[[:space:]]*$//; s/,/ /g' |
+		tr -s ' \t' ' ' | sed 's/^ //; s/ $//'
+}
+
+# console_caddy_body
+# How Caddy serves the Console.
+console_caddy_body() {
+	cat <<CADDY
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	reverse_proxy 127.0.0.1:$CONSOLE_PORT
+CADDY
+}
+
+# write_console_caddy SERVED REDIRECTED
+# Writes the Console's own Caddy file, with the lists write_site_caddy takes.
+# Caddy gets the main Domain's certificate by itself, without asking the
+# Console, so the Console can always be reached there. The other Domains get
+# theirs on demand, like a Site's.
+write_console_caddy() {
+	local served="$1" redirected="$2" main others file="$CADDY_SITES_DIR/console.caddy"
+	main="${served%% *}"
+	others="${served#"$main"}"
+	others="${others# }"
+	[[ -z "$others$redirected" ]] || ensure_on_demand_ask
+	install -d -m 755 "$CADDY_SITES_DIR"
+	{
+		printf '%s {\n%s\n}\n' "$main" "$(console_caddy_body)"
+		if [[ -n "$others" ]]; then
+			printf '\n%s {\n\ttls {\n\t\ton_demand\n\t}\n%s\n}\n' "${others// /, }" "$(console_caddy_body)"
+		fi
+		if [[ -n "$redirected" ]]; then
+			printf '\n%s {\n\ttls {\n\t\ton_demand\n\t}\n\tredir https://%s{uri} permanent\n}\n' "${redirected// /, }" "$main"
+		fi
+	} >"$file.new"
+	mv "$file.new" "$file"
+}
+
+# refresh_console_caddy MAIN
+# Writes the Console's Caddy file for its main Domain, for bootstrap.sh, keeping
+# the other Domains the Console's Domains page gave it.
+refresh_console_caddy() {
+	local main="$1" file="$CADDY_SITES_DIR/console.caddy" served="$1" redirected="" block domain
+	local -a blocks=()
+	if [[ -f "$file" ]]; then
+		mapfile -t blocks < <(site_caddy_blocks "$file")
+		# The redirects are the last block, and only they have a redir line.
+		if grep -qE '^[[:space:]]+redir ' "$file"; then
+			redirected="${blocks[-1]}"
+			unset 'blocks[-1]'
+		fi
+		for block in "${blocks[@]}"; do
+			for domain in $block; do
+				[[ "$domain" == "$main" ]] || served+=" $domain"
+			done
+		done
+	fi
+	write_console_caddy "$served" "$redirected"
+}
+
+# set_console_domain DOMAIN
+# Remembers the Console's main Domain for the next run of bootstrap.sh.
+set_console_domain() {
+	sed "s/^CONSOLE_DOMAIN=.*/CONSOLE_DOMAIN=$1/" "$CONSOLE_CONF" >"$CONSOLE_CONF.new"
+	chmod 600 "$CONSOLE_CONF.new"
+	mv "$CONSOLE_CONF.new" "$CONSOLE_CONF"
 }
 
 # Checks Caddy's whole config before a reload, so one bad Site can't take the
