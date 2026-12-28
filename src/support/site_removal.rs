@@ -69,6 +69,16 @@ fn parse(output: &str) -> ServerState {
 /// among [`SiteRemoval::AWS_ITEMS`] and chosen.
 pub fn leftovers(site: &Site) -> Vec<Leftover> {
     let console = format!("https://{REGION}.console.aws.amazon.com");
+    let repository = Leftover {
+        key: "repository".to_owned(),
+        label: "GitHub repository".to_owned(),
+        names: vec![site.repository.clone()],
+        url: Some(format!("https://github.com/{}", site.repository)),
+    };
+    // Its DNS and what it has in AWS are the real Site's, so they are neither offered nor removed.
+    if site.is_trial_copy() {
+        return vec![repository];
+    }
     let mut leftovers = vec![Leftover {
         key: "dns".to_owned(),
         label: "DNS records".to_owned(),
@@ -118,12 +128,7 @@ pub fn leftovers(site: &Site) -> Vec<Leftover> {
             url: Some(format!("{console}/ses/home#/identities")),
         });
     }
-    leftovers.push(Leftover {
-        key: "repository".to_owned(),
-        label: "GitHub repository".to_owned(),
-        names: vec![site.repository.clone()],
-        url: Some(format!("https://github.com/{}", site.repository)),
-    });
+    leftovers.push(repository);
 
     leftovers
 }

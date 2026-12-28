@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::http::handlers::domains;
 use crate::http::handlers::sites::{RESERVED_NAMES, repository_problem};
-use crate::models::{Site, SiteMove};
+use crate::models::{Site, SiteKind, SiteMove};
 use crate::support::aws::Aws;
-use crate::support::{github, server_packages, shared_server};
+use crate::support::{github, server_packages, shared_server, site_environment};
 
 /// Where a repository gets the workflow that publishes its Builds.
 const BUILD_TEMPLATE: &str = "https://github.com/cwh3holdings/cwh3cloud-rs/tree/main/templates";
@@ -84,7 +84,7 @@ fn refusal(console: &str, response: &client::Response) -> String {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Facts {
     pub name: String,
-    pub kind: crate::models::SiteKind,
+    pub kind: SiteKind,
     pub domains: Vec<String>,
     #[serde(default)]
     pub redirect_domains: Vec<String>,
@@ -102,7 +102,11 @@ pub struct Facts {
 pub enum Answer {
     /// Nobody approved this server there yet.
     Waiting,
-    Approved(Box<Facts>),
+    Approved {
+        facts: Box<Facts>,
+        /// Whether the Site may be copied, with its `.env` and data.
+        may_copy: bool,
+    },
     /// It was cancelled there, or ran out.
     Ended,
     Unreachable,
@@ -113,7 +117,11 @@ pub async fn ask(site_move: &SiteMove) -> Answer {
     #[serde(tag = "status", rename_all = "snake_case")]
     enum Reply {
         Waiting,
-        Approved { site: Box<Facts> },
+        Approved {
+            site: Box<Facts>,
+            #[serde(default)]
+            may_copy: bool,
+        },
     }
 
     let response = client::get(format!("https://{}/moves/site", site_move.from_console))
@@ -125,11 +133,104 @@ pub async fn ask(site_move: &SiteMove) -> Answer {
         Ok(response) if response.status() == 401 => Answer::Ended,
         Ok(response) if response.successful() => match response.json::<Reply>() {
             Ok(Reply::Waiting) => Answer::Waiting,
-            Ok(Reply::Approved { site }) if site.name == site_move.site_name => Answer::Approved(site),
+            Ok(Reply::Approved { site, may_copy }) if site.name == site_move.site_name => {
+                Answer::Approved { facts: site, may_copy }
+            }
             Ok(_) | Err(_) => Answer::Unreachable,
         },
         _ => Answer::Unreachable,
     }
+}
+
+/// What the other Console hands over once its copy is ready. All of it is secret, so it has no
+/// `Debug` and is never stored or logged.
+#[derive(Deserialize)]
+pub struct Handover {
+    pub links: Links,
+    pub env: String,
+}
+
+/// Download links to the copy in S3, which work for an hour.
+#[derive(Deserialize)]
+pub struct Links {
+    pub database: String,
+    pub files: String,
+}
+
+/// Asks the other Console to make a fresh copy of the Site. `Err` holds the reason it refused.
+pub async fn start_handover(site_move: &SiteMove) -> Result<(), String> {
+    let console = &site_move.from_console;
+    let response = client::post(format!("https://{console}/moves/copy"))
+        .accept_json()
+        .token(&*site_move.token)
+        .timeout(30.seconds())
+        .await
+        .map_err(|_| format!("{console} couldn't be reached."))?;
+    if response.successful() {
+        return Ok(());
+    }
+
+    Err(refusal(console, &response))
+}
+
+/// The copy the other Console made, or `None` while it is being made.
+pub async fn handover(site_move: &SiteMove) -> Result<Option<Handover>, String> {
+    #[derive(Deserialize)]
+    struct Reply {
+        status: Option<String>,
+        output: Option<String>,
+        #[serde(flatten)]
+        handover: Option<Handover>,
+    }
+
+    let console = &site_move.from_console;
+    let response = client::get(format!("https://{console}/moves/copy"))
+        .accept_json()
+        .token(&*site_move.token)
+        .timeout(90.seconds())
+        .await
+        .map_err(|_| format!("{console} couldn't be reached."))?;
+    if !response.successful() {
+        return Err(refusal(console, &response));
+    }
+    // Without the parser's error, which may quote what it read.
+    let reply: Reply = response
+        .json()
+        .map_err(|_| format!("{console} answered with something this Console can't read."))?;
+
+    match (reply.status.as_deref(), reply.handover) {
+        (Some("queued" | "running"), _) => Ok(None),
+        (Some("succeeded"), Some(handover)) => Ok(Some(handover)),
+        _ => Err(
+            format!("{console} couldn't make the copy. {}", reply.output.unwrap_or_default())
+                .trim()
+                .to_owned(),
+        ),
+    }
+}
+
+/// The Site's `.env` from the other server with this server's database settings: the Site connects
+/// over the Unix socket as its own user, without a password (`cwh3-site-create`).
+pub fn env_for_this_server(env: &str, site: &str) -> String {
+    let mut env = site_environment::normalize(env);
+    // Laravel lets either of these win over the settings below.
+    for key in ["DB_URL", "DATABASE_URL"] {
+        if site_environment::parse(&env).is_ok_and(|settings| settings.iter().any(|(name, _)| name == key)) {
+            env = site_environment::set_value(&env, key, "");
+        }
+    }
+    for (key, value) in [
+        ("DB_CONNECTION", "pgsql"),
+        ("DB_HOST", "/var/run/postgresql"),
+        ("DB_PORT", "5432"),
+        ("DB_DATABASE", site),
+        ("DB_USERNAME", site),
+        ("DB_PASSWORD", ""),
+    ] {
+        env = site_environment::set_value(&env, key, value);
+    }
+
+    env
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -162,9 +263,20 @@ impl Check {
     }
 }
 
-/// Whether this server can take the Site.
-pub async fn checks(facts: &Facts) -> laravel::Result<Vec<Check>> {
-    let mut checks = vec![name_check(facts).await?, domains_check(facts).await?];
+/// Whether this server can take the Site. Its own trial copy here doesn't stand in the way.
+pub async fn checks(site_move: &SiteMove, facts: &Facts) -> laravel::Result<Vec<Check>> {
+    let has_copy = site_move.trial_copy().await?.is_some();
+    let mut checks = vec![
+        name_check(facts, has_copy).await?,
+        domains_check(facts, has_copy).await?,
+    ];
+    if facts.kind != SiteKind::Php {
+        checks.push(Check::new(
+            "Kind of app",
+            CheckState::Problem,
+            "Only Laravel PHP Sites can be moved so far.",
+        ));
+    }
     match repository_problem(&facts.repository).await {
         Some(problem) => checks.push(Check::new("GitHub repo", CheckState::Problem, problem)),
         None => {
@@ -185,7 +297,10 @@ pub async fn checks(facts: &Facts) -> laravel::Result<Vec<Check>> {
     Ok(checks)
 }
 
-async fn name_check(facts: &Facts) -> laravel::Result<Check> {
+async fn name_check(facts: &Facts, has_copy: bool) -> laravel::Result<Check> {
+    if has_copy {
+        return Ok(Check::new("Site name", CheckState::Ok, "Used here by its trial copy."));
+    }
     let is_taken = Site::query()
         .filter(Site::name.eq(&facts.name))
         .first()
@@ -203,10 +318,15 @@ async fn name_check(facts: &Facts) -> laravel::Result<Check> {
     })
 }
 
-async fn domains_check(facts: &Facts) -> laravel::Result<Check> {
+async fn domains_check(facts: &Facts, has_copy: bool) -> laravel::Result<Check> {
+    if facts.domains.is_empty() {
+        return Ok(Check::new("Domains", CheckState::Problem, "The Site has no Domain."));
+    }
     let mut taken = Vec::new();
     for domain in facts.domains.iter().chain(&facts.redirect_domains) {
-        if let Some(owner) = domains::owner(domain).await? {
+        if let Some(owner) = domains::owner(domain).await?
+            && !(has_copy && owner == facts.name)
+        {
             taken.push(format!("{domain} already belongs to {owner} here."));
         }
     }
@@ -352,5 +472,17 @@ mod tests {
         assert_eq!(disk_check(Some(500 * MB), Some(&disk(3048))).state, CheckState::Ok);
         assert_eq!(disk_check(Some(500 * MB), Some(&disk(3047))).state, CheckState::Problem);
         assert_eq!(disk_check(None, Some(&disk(3048))).state, CheckState::Note);
+    }
+
+    #[test]
+    fn a_moved_env_gets_this_servers_database_and_keeps_the_rest() {
+        let env = "APP_KEY=base64:abc=\nDB_URL=pgsql://old\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\n\
+                   DB_USERNAME=old\nDB_PASSWORD=\"p w\"\nMAIL_MAILER=ses\r\n";
+
+        assert_eq!(
+            env_for_this_server(env, "shop"),
+            "APP_KEY=base64:abc=\nDB_URL=\nDB_CONNECTION=pgsql\nDB_HOST=/var/run/postgresql\n\
+             DB_USERNAME=shop\nDB_PASSWORD=\nMAIL_MAILER=ses\nDB_PORT=5432\nDB_DATABASE=shop\n"
+        );
     }
 }

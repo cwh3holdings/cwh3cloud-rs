@@ -11,7 +11,9 @@ use crate::http::handlers::{
     server_packages, server_postgres, server_restart, server_updates, site_moves, site_removals, sites, skills,
     storage,
 };
-use crate::http::middleware::{require_online_site, require_password_confirmation, require_two_factor};
+use crate::http::middleware::{
+    require_moved_in_site, require_online_site, require_password_confirmation, require_two_factor,
+};
 
 pub fn routes(route: &mut Router) {
     // The GitHub App's webhook deliveries, checked by their signature instead of a login.
@@ -88,6 +90,7 @@ pub fn routes(route: &mut Router) {
             route.get("/moves/create", site_moves::create);
             route.post("/moves", site_moves::store);
             route.get("/moves/{site_move}", site_moves::show);
+            route.post("/moves/{site_move}/copy", site_moves::copy);
             route.delete("/moves/{site_move}", site_moves::destroy);
             route.get("/repositories/kind", sites::detect_kind);
             route.post("/sites", sites::store);
@@ -130,22 +133,26 @@ pub fn routes(route: &mut Router) {
 
             // Would start the Site, or need it running.
             route.middleware(require_online_site).group(|route| {
-                route.post("/sites/{site}/setup", sites::retry_setup);
                 route.post("/sites/{site}/deployments", deployments::store);
                 route.post("/sites/{site}/deployments/{deployment}/revert", deployments::revert);
-                route.post("/sites/{site}/domains", domains::store);
-                route.delete("/sites/{site}/domains/{domain}", domains::destroy);
-                route.put("/sites/{site}/main-domain", main_domain::update);
                 route.post("/sites/{site}/maintenance", maintenance::update);
                 route.post("/sites/{site}/commands", commands::store);
                 route.post("/sites/{site}/backups/restore", backups::restore);
-                route.post("/sites/{site}/queue", queue::update);
-                route.post("/sites/{site}/realtime", realtime::update);
-                route.post("/sites/{site}/scheduler", scheduler::update);
-                route.post("/sites/{site}/cdn", cdn::set_up);
-                route.post("/sites/{site}/cdn/clear-cache", cdn::clear_cache);
-                route.post("/sites/{site}/email", email::set_up);
-                route.post("/sites/{site}/storage", storage::set_up);
+
+                // Would make a trial copy act as the real Site, which runs on another server.
+                route.middleware(require_moved_in_site).group(|route| {
+                    route.post("/sites/{site}/setup", sites::retry_setup);
+                    route.post("/sites/{site}/domains", domains::store);
+                    route.delete("/sites/{site}/domains/{domain}", domains::destroy);
+                    route.put("/sites/{site}/main-domain", main_domain::update);
+                    route.post("/sites/{site}/queue", queue::update);
+                    route.post("/sites/{site}/realtime", realtime::update);
+                    route.post("/sites/{site}/scheduler", scheduler::update);
+                    route.post("/sites/{site}/cdn", cdn::set_up);
+                    route.post("/sites/{site}/cdn/clear-cache", cdn::clear_cache);
+                    route.post("/sites/{site}/email", email::set_up);
+                    route.post("/sites/{site}/storage", storage::set_up);
+                });
             });
 
             // Shows or rewrites secrets (a .env, or a database's rows), so it asks for the password again (every 3 hours at most).

@@ -1,7 +1,10 @@
-use app::models::{Site, SiteMove, User};
+use app::jobs::CopySiteHere;
+use app::models::{Deployment, SetupStatus, Site, SiteMove, User};
+use app::support::site_removal;
 use app::testing::fake_repository;
 use laravel::http::client::{self, HttpFake};
 use laravel::model::create;
+use laravel::process;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
@@ -249,6 +252,174 @@ async fn a_move_can_be_cancelled(app: Application) -> laravel::Result<()> {
         .await
         .assert_redirect_to("/sites/create");
     assert_eq!(SiteMove::query().count().await?, 0);
+
+    Ok(())
+}
+
+const ENV: &str = "APP_KEY=base64:old-app-key\nDB_HOST=127.0.0.1\nDB_PASSWORD=old-password\n";
+const DATABASE_LINK: &str = "https://backups.s3.amazonaws.com/shop.dump?X-Amz-Signature=secret-one";
+const FILES_LINK: &str = "https://backups.s3.amazonaws.com/shop.tar.gz?X-Amz-Signature=secret-two";
+
+/// The other Console, with copying allowed and its answer to "is the copy ready?".
+fn handing_over(copy: Value) -> HttpFake {
+    let mut site = approved();
+    site["may_copy"] = json!(true);
+    with_builds(fake_repository(true, false), true, true)
+        .with("https://old.example.com/moves/site", client::response().json(site))
+        .with("https://old.example.com/moves/copy", client::response().json(copy))
+}
+
+fn a_ready_copy() -> Value {
+    json!({
+        "status": "succeeded",
+        "copy": "20261228T031500Z",
+        "links": {"database": DATABASE_LINK, "files": FILES_LINK},
+        "env": ENV,
+    })
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_trial_copy_is_loaded_and_deployed_without_touching_dns(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site_move = a_move().await?;
+    let http = handing_over(a_ready_copy());
+    let processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-create shop shop.example.com php",
+            "port=8107\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env shop show", "APP_KEY=new\n")
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env shop save *", "Saved the .env.\n")
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-receive shop",
+            "Copied the database and 3 files.\n",
+        );
+
+    app.post(format!("/moves/{}/copy", site_move.id)).acting_as(&user).await;
+    // The other server was only asked for a copy so far. The worker looks again a little later.
+    let asked = SiteMove::query().first_or_fail().await?;
+    assert!(asked.handover_asked && asked.is_copying());
+    CopySiteHere { site_move: asked }.dispatch().await?;
+
+    let site = Site::first_where(Site::name.eq("shop")).await?.expect("the trial copy");
+    assert_eq!(site.moving_from.as_deref(), Some("old.example.com"));
+    assert_eq!(site.setup_status, Some(SetupStatus::Succeeded));
+    assert_eq!(site.port, 8107);
+    assert_eq!(site.redirect_domains.0, ["www.shop.example.com"]);
+    assert!(!site.auto_deploy);
+    processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-receive shop");
+    let deployment = Deployment::query().first_or_fail().await?;
+    assert!(deployment.commit.is_some_and(|commit| COMMIT.starts_with(&commit)));
+    http.assert_not_sent(|request| request.url().contains("route53"));
+
+    let site_move = SiteMove::query().first_or_fail().await?;
+    assert_eq!(
+        site_move.copy_status,
+        Some(SetupStatus::Succeeded),
+        "{}",
+        site_move.copy_output
+    );
+    for secret in ["old-app-key", "old-password", "secret-one", "secret-two"] {
+        assert!(!site_move.copy_output.contains(secret));
+        assert!(!site.setup_output.contains(secret));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_copy_the_other_server_couldnt_make_says_why(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site_move = a_move().await?;
+    let _http = handing_over(json!({"status": "failed", "output": "BACKUP_BUCKET is not set"}));
+    let _processes = process::fake();
+
+    app.post(format!("/moves/{}/copy", site_move.id)).acting_as(&user).await;
+    // The other server was only asked for a copy so far. The worker looks again a little later.
+    let asked = SiteMove::query().first_or_fail().await?;
+    assert!(asked.handover_asked && asked.is_copying());
+    CopySiteHere { site_move: asked }.dispatch().await?;
+
+    let site_move = SiteMove::query().first_or_fail().await?;
+    assert_eq!(site_move.copy_status, Some(SetupStatus::Failed));
+    assert!(site_move.copy_output.contains("BACKUP_BUCKET is not set"));
+    assert_eq!(Site::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn nothing_is_copied_before_the_other_console_allows_it(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site_move = a_move().await?;
+    let http = with_builds(fake_repository(true, false), true, true).with(
+        "https://old.example.com/moves/site",
+        client::response().json(approved()),
+    );
+
+    app.post(format!("/moves/{}/copy", site_move.id)).acting_as(&user).await;
+
+    assert!(SiteMove::query().first_or_fail().await?.copy_status.is_none());
+    http.assert_not_sent(|request| request.url().ends_with("/moves/copy"));
+
+    Ok(())
+}
+
+async fn a_trial_copy() -> laravel::Result<Site> {
+    create!(Site {
+        name: "shop",
+        repository: "example/shop",
+        domain: "shop.example.com",
+        port: 8107,
+        moving_from: Some("old.example.com".to_owned()),
+        setup_status: Some(SetupStatus::Succeeded),
+        storage_status: Some(SetupStatus::Succeeded),
+        storage_bucket: Some("shop-files".to_owned()),
+        cdn_distribution_id: Some("E123".to_owned()),
+    })
+    .await
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_trial_copy_cant_act_as_the_real_site(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site = a_trial_copy().await?;
+    let processes = process::fake();
+
+    for path in ["queue", "scheduler", "realtime"] {
+        app.post(format!("/sites/shop/{path}"))
+            .acting_as(&user)
+            .form([("action", "on")])
+            .await
+            .assert_redirect();
+    }
+    for path in ["setup", "storage", "email", "cdn"] {
+        app.post(format!("/sites/shop/{path}")).acting_as(&user).await;
+    }
+
+    processes.assert_nothing_ran();
+    let after = Site::query().first_or_fail().await?;
+    assert_eq!(after.setup_status, Some(SetupStatus::Succeeded));
+    assert_eq!(after.email_status, None);
+    // Removing it never offers what the real Site uses, and the server refuses what isn't offered.
+    let keys: Vec<String> = site_removal::leftovers(&site)
+        .into_iter()
+        .map(|left| left.key)
+        .collect();
+    assert_eq!(keys, ["repository"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_move_with_a_trial_copy_isnt_forgotten(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site_move = a_move().await?;
+    a_trial_copy().await?;
+
+    app.delete(format!("/moves/{}", site_move.id)).acting_as(&user).await;
+
+    assert_eq!(SiteMove::query().count().await?, 1);
 
     Ok(())
 }

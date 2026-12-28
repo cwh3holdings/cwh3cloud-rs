@@ -192,7 +192,7 @@ impl SetUpSite {
 }
 
 /// Creates the Site on the Shared Server and keeps the port it got. False when that failed.
-async fn create_on_server(site: &mut Site) -> laravel::Result<bool> {
+pub(super) async fn create_on_server(site: &mut Site) -> laravel::Result<bool> {
     let mut command = vec!["sudo", "-n", "/opt/cwh3/bin/cwh3-site-create", &site.name, &site.domain];
     if site.is_php() {
         command.push("php");

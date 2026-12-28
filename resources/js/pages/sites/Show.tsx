@@ -44,6 +44,7 @@ type Site = {
     auto_deploy: boolean;
     offline_at: string | null;
     maintenance_at: string | null;
+    moving_from: string | null;
     setup_status: Status | null;
     setup_output: string;
     storage_bucket: string | null;
@@ -460,6 +461,16 @@ export default function Show({
                     <AlertTitle>The GitHub App is not set up yet, so this Site can't be deployed from here.</AlertTitle>
                     <AlertDescription>
                         <TextLink href="/server/github">Set up the GitHub App</TextLink>
+                    </AlertDescription>
+                </Alert>
+            )}
+
+            {site.moving_from !== null && (
+                <Alert>
+                    <AlertTitle>This is a trial copy. The real Site still runs on {site.moving_from}.</AlertTitle>
+                    <AlertDescription>
+                        Visitors don&apos;t reach it. Its queue, scheduler, Domains and AWS Services can&apos;t be
+                        changed until the Site has moved here.
                     </AlertDescription>
                 </Alert>
             )}

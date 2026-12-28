@@ -87,6 +87,9 @@ pub struct Site {
     pub offline_at: Option<Timestamp>,
     /// Since when visitors have seen a maintenance page while the app runs. `None` while it is off.
     pub maintenance_at: Option<Timestamp>,
+    /// The Console the Site is moving here from, while what is here is a trial copy. The real Site
+    /// still runs there, and its DNS and what it has in AWS belong to it.
+    pub moving_from: Option<String>,
     /// Where setting the Site up stands. `None` for a Site set up before the Console tracked it,
     /// and for the Console itself.
     pub setup_status: Option<SetupStatus>,
@@ -173,6 +176,11 @@ impl Site {
             .collect()
     }
 
+    /// Whether this is a copy of a Site that still runs on another server.
+    pub fn is_trial_copy(&self) -> bool {
+        self.moving_from.is_some()
+    }
+
     pub fn is_offline(&self) -> bool {
         self.offline_at.is_some()
     }
@@ -216,7 +224,7 @@ impl Site {
     /// Whether the Site's AWS Services (Storage, Email) may be set up: once the Site itself is
     /// set up. Of these the Console uses only Email, for its alerts.
     pub fn can_use_aws_services(&self) -> bool {
-        !self.is_console() && self.setup_status == Some(SetupStatus::Succeeded)
+        !self.is_console() && !self.is_trial_copy() && self.setup_status == Some(SetupStatus::Succeeded)
     }
 
     /// Whether the Storage Service may be set up. See [`Self::can_use_aws_services`].
