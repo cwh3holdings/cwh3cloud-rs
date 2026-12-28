@@ -21,6 +21,6 @@ pub use site::{
     running_console_release,
 };
 pub use site_command::{SiteCommand, SiteCommandStatus};
-pub use site_move::SiteMove;
+pub use site_move::{SiteMove, SwitchStep};
 pub use site_removal::{ItemStatus, Leftover, RemovalAction, RemovalItem, SiteRemoval};
 pub use user::{User, UserFactory};

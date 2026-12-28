@@ -17,7 +17,7 @@ use md5::{Digest, Md5};
 
 use crate::models::Site;
 use crate::support::aws::{Aws, Refusal, Request, blocks, escape, first, unescape};
-use crate::support::site_aws::{OWNER_TAG, SiteAws};
+use crate::support::site_aws::{OWNER_TAG, SiteAws, needs_label};
 
 /// The Site name whose bucket would be the database backups' bucket.
 pub const RESERVED_NAME: &str = "backups";
@@ -197,6 +197,26 @@ impl SiteStorage {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Labels a bucket that has no label as this Console's, for a Site that moved here, keeping any
+    /// other tags. Returns whether it carries the label now: a bucket that is gone doesn't.
+    pub async fn adopt(&self, bucket: &str, console_name: &str) -> Result<bool, Refusal> {
+        let tagging = match self.s3(bucket, "GET", Some("tagging"), String::new()).await {
+            Ok(body) => body,
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchTagSet") => String::new(),
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchBucket") => return Ok(false),
+            Err(refusal) => return Err(refusal),
+        };
+        let owner = owner_tag(&tagging);
+        if needs_label(owner.as_deref(), console_name, &format!("The S3 bucket {bucket}"))? {
+            let others: String = blocks(&tagging, "Tag")
+                .into_iter()
+                .map(|tag| format!("<Tag>{tag}</Tag>"))
+                .collect();
+            self.put_tags(bucket, console_name, &others).await?;
+        }
+        Ok(true)
     }
 
     /// The Console in the bucket's owner tag, if it has one.

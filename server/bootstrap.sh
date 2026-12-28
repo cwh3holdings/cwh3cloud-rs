@@ -888,8 +888,8 @@ guide_aws_key() {
 With an AWS key the Console adds each Domain's A record in Route 53 for you, and sets up a
 Site's Storage (its own S3 bucket), Email (Amazon SES from its own domains) and CDN (CloudFront
 in front of its bucket) when you ask on the Site's pages. Its own Email sends you alerts
-about the server. It can only add and delete A, AAAA and CNAME records, never
-MX, TXT or NS ones, and only makes buckets, IAM users and CloudFront distributions for Sites,
+about the server. It can only add and delete A, AAAA and CNAME records and change A ones
+(when a Site moves here), never MX, TXT or NS ones, and only makes buckets, IAM users and CloudFront distributions for Sites,
 which it labels as its own and refuses to touch if another Console made them. It removes them
 when you remove a Site and choose to.$(backups_ready || printf '%s' "
 

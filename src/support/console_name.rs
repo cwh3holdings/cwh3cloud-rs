@@ -135,6 +135,21 @@ pub async fn relabel_site(aws: &Aws, site: &Site, old: &str, new: &str) -> Resul
     Ok(labeled)
 }
 
+/// Labels everything a Site that moved here has in AWS as this Console's, and returns how many
+/// things carry the label. What another Console has labeled is refused. Safe to repeat.
+pub async fn adopt_site(aws: &Aws, site: &Site, name: &str) -> Result<usize, Refusal> {
+    let mut labeled = 0;
+    for (kind, thing) in things(site) {
+        labeled += usize::from(match kind {
+            Kind::User => SiteAws::new(aws.clone()).adopt_user(&thing, name).await?,
+            Kind::Bucket => SiteStorage::new(aws.clone()).adopt(&thing, name).await?,
+            Kind::Distribution => SiteCdn::new(aws.clone()).adopt(&thing, name).await?,
+        });
+    }
+
+    Ok(labeled)
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     User,

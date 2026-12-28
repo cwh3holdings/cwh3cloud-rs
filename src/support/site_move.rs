@@ -11,7 +11,7 @@ use crate::http::handlers::domains;
 use crate::http::handlers::sites::{RESERVED_NAMES, repository_problem};
 use crate::models::{Site, SiteKind, SiteMove};
 use crate::support::aws::Aws;
-use crate::support::{github, server_packages, shared_server, site_environment};
+use crate::support::{github, route53, server_packages, shared_server, site_environment};
 
 /// Where a repository gets the workflow that publishes its Builds.
 const BUILD_TEMPLATE: &str = "https://github.com/cwh3holdings/cwh3cloud-rs/tree/main/templates";
@@ -95,6 +95,32 @@ pub struct Facts {
     pub database_bytes: Option<u64>,
     #[serde(default)]
     pub server_packages: Vec<String>,
+    #[serde(default)]
+    pub auto_deploy: bool,
+    #[serde(default)]
+    pub queue_enabled: bool,
+    #[serde(default)]
+    pub scheduler_enabled: bool,
+    #[serde(default)]
+    pub realtime_enabled: bool,
+    /// What the Site has in AWS, which stays where it is.
+    #[serde(default)]
+    pub email_domains: Vec<String>,
+    pub storage_bucket: Option<String>,
+    pub cdn_domain: Option<String>,
+    pub cdn_certificate_arn: Option<String>,
+    pub cdn_distribution_id: Option<String>,
+    pub cdn_distribution_domain: Option<String>,
+}
+
+/// What the other server does with the Site's visitors while it is switched over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherSide {
+    /// They see that the Site is back in a minute.
+    Paused,
+    /// They are passed on to this server.
+    Forwarding,
 }
 
 /// Where the move stands on the other Console.
@@ -106,6 +132,12 @@ pub enum Answer {
         facts: Box<Facts>,
         /// Whether the Site may be copied, with its `.env` and data.
         may_copy: bool,
+        /// `None` while the Site runs there as usual.
+        switch: Option<OtherSide>,
+        /// Why the other Console's last step of switching failed.
+        switch_error: Option<String>,
+        /// Whether that Console knows how to switch a Site over at all.
+        can_switch: bool,
     },
     /// It was cancelled there, or ran out.
     Ended,
@@ -121,7 +153,15 @@ pub async fn ask(site_move: &SiteMove) -> Answer {
             site: Box<Facts>,
             #[serde(default)]
             may_copy: bool,
+            /// Missing from a Console that can't switch yet, and null while the Site runs as usual.
+            #[serde(default, deserialize_with = "present")]
+            switch: Option<Option<OtherSide>>,
+            switch_error: Option<String>,
         },
+    }
+
+    fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<OtherSide>>, D::Error> {
+        Option::deserialize(value).map(Some)
     }
 
     let response = client::get(format!("https://{}/moves/site", site_move.from_console))
@@ -133,9 +173,18 @@ pub async fn ask(site_move: &SiteMove) -> Answer {
         Ok(response) if response.status() == 401 => Answer::Ended,
         Ok(response) if response.successful() => match response.json::<Reply>() {
             Ok(Reply::Waiting) => Answer::Waiting,
-            Ok(Reply::Approved { site, may_copy }) if site.name == site_move.site_name => {
-                Answer::Approved { facts: site, may_copy }
-            }
+            Ok(Reply::Approved {
+                site,
+                may_copy,
+                switch,
+                switch_error,
+            }) if site.name == site_move.site_name => Answer::Approved {
+                facts: site,
+                may_copy,
+                can_switch: switch.is_some(),
+                switch: switch.flatten(),
+                switch_error,
+            },
             Ok(_) | Err(_) => Answer::Unreachable,
         },
         _ => Answer::Unreachable,
@@ -157,13 +206,29 @@ pub struct Links {
     pub files: String,
 }
 
-/// Asks the other Console to make a fresh copy of the Site. `Err` holds the reason it refused.
-pub async fn start_handover(site_move: &SiteMove) -> Result<(), String> {
+/// Asks the other Console to make a fresh copy of the Site. For the `last` one it pauses the Site
+/// first, so nothing changes there any more. `Err` holds the reason it refused.
+pub async fn start_handover(site_move: &SiteMove, last: bool) -> Result<(), String> {
+    post(site_move, "copy", serde_json::json!({ "last": last })).await
+}
+
+/// Asks the other Console to pass the visitors that still come there on to this server.
+pub async fn start_forwarding(site_move: &SiteMove, ip: &str) -> Result<(), String> {
+    post(site_move, "forward", serde_json::json!({ "ip": ip })).await
+}
+
+/// Asks the other Console to put the Site back online there.
+pub async fn resume(site_move: &SiteMove) -> Result<(), String> {
+    post(site_move, "resume", serde_json::json!({})).await
+}
+
+async fn post(site_move: &SiteMove, action: &str, body: serde_json::Value) -> Result<(), String> {
     let console = &site_move.from_console;
-    let response = client::post(format!("https://{console}/moves/copy"))
+    let response = client::post(format!("https://{console}/moves/{action}"))
         .accept_json()
         .token(&*site_move.token)
         .timeout(30.seconds())
+        .json(body)
         .await
         .map_err(|_| format!("{console} couldn't be reached."))?;
     if response.successful() {
@@ -231,6 +296,31 @@ pub fn env_for_this_server(env: &str, site: &str) -> String {
     }
 
     env
+}
+
+/// Whether the Site's Domains can be switched over in Route 53, and the address they have now.
+/// `Err` holds what stands in the way.
+///
+/// Every Domain has to have one plain A record with the same address, so putting it back is always
+/// possible. An extra Domain without any record isn't in use, and is left as it is.
+pub async fn old_address(aws: &Aws, facts: &Facts) -> Result<String, String> {
+    let Some(main) = facts.domains.first() else {
+        return Err("The Site has no Domain.".to_owned());
+    };
+    let address = route53::address_of(aws, main)
+        .await?
+        .ok_or_else(|| format!("{main} has no A record in Route 53."))?;
+    for domain in facts.domains.iter().skip(1).chain(&facts.redirect_domains) {
+        if let Some(other) = route53::address_of(aws, domain).await?
+            && other != address
+        {
+            return Err(format!(
+                "{domain} points at {other} and {main} at {address}. Point both at the same server first."
+            ));
+        }
+    }
+
+    Ok(address)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

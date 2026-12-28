@@ -58,6 +58,13 @@ pub struct Certificate {
     pub state: CertificateState,
 }
 
+impl Certificate {
+    /// Whether browsers accept it for the Domain.
+    pub fn is_usable(&self) -> bool {
+        self.covers_domain && matches!(self.state, CertificateState::Valid | CertificateState::RenewalOverdue)
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CertificateState {
