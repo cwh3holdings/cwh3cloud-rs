@@ -1,8 +1,27 @@
 use laravel::crypt::Encrypted;
+use laravel::db::Json;
 use laravel::model::model;
 use laravel::time::Timestamp;
 
 use crate::models::{SetupStatus, Site};
+use crate::support::site_move::Facts;
+
+/// How far switching a Site's visitors over to this server has come (`jobs::SwitchSiteHere`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchStep {
+    /// The Site is paused on the other server while its last copy is loaded here.
+    Copy,
+    /// That copy is being deployed.
+    Deploy,
+    /// The main Domain is being pointed here.
+    Dns,
+    /// Waiting for its HTTPS certificate here. Until it is there, no visitor can use the Site here,
+    /// so everything up to this step can be undone.
+    Certificate,
+    /// The Site runs here. What is left is started and handed over.
+    Settle,
+}
 
 /// A Site being moved here from another server in the same AWS account, whose Console is asked
 /// about it with the token it gave for a Move Code.
@@ -23,6 +42,23 @@ pub struct SiteMove {
     /// Whether the other Console was asked for the copy that is being made.
     #[default]
     pub handover_asked: bool,
+    /// Where switching visitors over stands. `None` before it starts.
+    pub switch_status: Option<SetupStatus>,
+    pub switch_step: Option<SwitchStep>,
+    /// What switching did, newest line last.
+    #[default]
+    pub switch_output: String,
+    /// When the current step started.
+    pub switch_step_at: Option<Timestamp>,
+    /// The Site's settings from just before it was paused for the switch, which turned its queue
+    /// worker and scheduler off there.
+    #[serde(skip)]
+    pub facts: Option<Json<Facts>>,
+    /// Where the Site's Domains pointed before the switch.
+    pub old_address: Option<String>,
+    /// When the Site started running here instead of on the other server. There is no way back
+    /// after that, because its data changes here.
+    pub switched_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -30,6 +66,10 @@ pub struct SiteMove {
 impl SiteMove {
     pub fn is_copying(&self) -> bool {
         matches!(self.copy_status, Some(SetupStatus::Queued | SetupStatus::Running))
+    }
+
+    pub fn is_switching(&self) -> bool {
+        self.switch_status == Some(SetupStatus::Running)
     }
 
     /// The trial copy on this server, once it was made.

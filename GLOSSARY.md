@@ -68,6 +68,10 @@ _Avoid_: Transfer key, migration token
 A copy of a Site on the server it is moving to, made to see that it works there. The Site itself keeps running where it is, and visitors never reach the copy.
 _Avoid_: staging, clone
 
+**Switch over**:
+To make a Site's copy on the new server the real one: the Site is paused, copied one last time, and its Domains are pointed at the new server.
+_Avoid_: cut over, migrate
+
 ### Running things on a Site
 
 **Command**:

@@ -5,7 +5,7 @@ use laravel::process::{self, Process};
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::Timestamp;
 
-use super::set_up_site;
+use super::{set_up_site, switch_site_here};
 use crate::http::handlers::domains;
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, SetupStatus, Site, SiteMove};
@@ -22,7 +22,8 @@ const ASK_AGAIN_SECONDS: i64 = 10;
 /// that is live there. The Site keeps running on the other server, and nothing in DNS or AWS
 /// changes. Its queue and scheduler stay off here, so no job runs twice.
 ///
-/// Safe to run again: the trial copy is then replaced with a newer one.
+/// Safe to run again: the trial copy is then replaced with a newer one. Switching visitors over
+/// starts that way too, with the Site paused on the other server first (`SwitchSiteHere`).
 #[derive(Queueable)]
 pub struct CopySiteHere {
     pub site_move: SiteMove,
@@ -57,6 +58,11 @@ impl CopySiteHere {
         let Some(mut site_move) = SiteMove::find(self.site_move.id).await? else {
             return Ok(());
         };
+        if site_move.copy_status == Some(SetupStatus::Running) {
+            // Only one job makes the copy, so an earlier try of this one was cut off.
+            let line = "Copying was cut off, maybe because the Console restarted. Start again.";
+            return finish(&mut site_move, SetupStatus::Failed, line).await;
+        }
         if site_move.copy_status != Some(SetupStatus::Queued) {
             return Ok(());
         }
@@ -106,7 +112,7 @@ impl CopySiteHere {
 /// The other server's copy, or `None` while it is being made.
 async fn handover(site_move: &mut SiteMove) -> laravel::Result<Result<Option<Handover>, String>> {
     if !site_move.handover_asked {
-        if let Err(reason) = site_move::start_handover(site_move).await {
+        if let Err(reason) = site_move::start_handover(site_move, site_move.is_switching()).await {
             return Ok(Err(reason));
         }
         update!(site_move { handover_asked: true }).await?;
@@ -296,5 +302,10 @@ async fn finish(site_move: &mut SiteMove, status: SetupStatus, line: &str) -> la
     update!(site_move {
         copy_status: Some(status)
     })
-    .await
+    .await?;
+    if site_move.is_switching() {
+        switch_site_here::copied(site_move, status == SetupStatus::Succeeded).await?;
+    }
+
+    Ok(())
 }

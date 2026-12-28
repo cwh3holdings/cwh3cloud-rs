@@ -9,7 +9,9 @@ use serde::Deserialize;
 
 use crate::jobs::RemoveSite;
 use crate::jobs::remove_site;
-use crate::models::{ItemStatus, RemovalAction, SetupStatus, Site, SiteCommand, SiteCommandStatus, SiteRemoval};
+use crate::models::{
+    ItemStatus, RemovalAction, SetupStatus, Site, SiteCommand, SiteCommandStatus, SiteMove, SiteRemoval,
+};
 use crate::support::site_aws::RemoveAccess;
 use crate::support::site_removal;
 
@@ -215,6 +217,12 @@ async fn still_working(site: &Site) -> laravel::Result<Option<&'static str>> {
     }
     if site.is_setting_up_storage() || site.is_setting_up_email() || site.is_setting_up_cdn() {
         return Ok(Some("Wait for the Service that is being set up."));
+    }
+    if SiteMove::first_where(SiteMove::site_name.eq(site.name.as_str()))
+        .await?
+        .is_some_and(|site_move| site_move.is_switching())
+    {
+        return Ok(Some("Wait until the Site has been switched over to this server."));
     }
     let runs_command = SiteCommand::query()
         .filter(SiteCommand::site_id.eq(site.id))

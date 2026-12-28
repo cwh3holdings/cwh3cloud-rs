@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::models::Site;
 use crate::support::aws::{Aws, REGION, Refusal, Request, blocks, escape, first, hex, unescape};
 use crate::support::route53::{self, Deleted, Kept};
-use crate::support::site_aws::OWNER_TAG;
+use crate::support::site_aws::{OWNER_TAG, needs_label};
 use crate::support::site_storage::SiteStorage;
 
 /// The folder in the Site's bucket that the CDN serves. The rest of the bucket stays private.
@@ -499,23 +499,53 @@ impl SiteCdn {
         match self.owner(&distribution.arn).await? {
             Some(owner) if owner == new => Ok(true),
             Some(owner) if owner == old => {
-                // Adds to the tags it has, unlike S3.
-                let tags = format!(
-                    "<Tags xmlns=\"http://cloudfront.amazonaws.com/doc/{VERSION}/\"><Items><Tag><Key>{OWNER_TAG}</Key>\
-                     <Value>{}</Value></Tag></Items></Tags>",
-                    escape(new)
-                );
-                self.cloudfront(
-                    "POST",
-                    &format!("/{VERSION}/tagging"),
-                    &[("Operation", "Tag"), ("Resource", &distribution.arn)],
-                    tags,
-                )
-                .await?;
+                self.label(&distribution.arn, new).await?;
                 Ok(true)
             }
             _ => Ok(false),
         }
+    }
+
+    /// Labels a distribution that has no label as this Console's, for a Site that moved here.
+    /// Returns whether it carries the label now: a distribution that is gone doesn't.
+    pub async fn adopt(&self, id: &str, console_name: &str) -> Result<bool, Refusal> {
+        let body = match self
+            .cloudfront("GET", &format!("/{VERSION}/distribution/{id}"), &[], String::new())
+            .await
+        {
+            Ok(body) => body,
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchDistribution") => return Ok(false),
+            Err(refusal) => return Err(refusal),
+        };
+        let Some(distribution) = parse_distribution(&body) else {
+            return Ok(false);
+        };
+        let owner = self.owner(&distribution.arn).await?;
+        if needs_label(
+            owner.as_deref(),
+            console_name,
+            &format!("The CloudFront distribution {id}"),
+        )? {
+            self.label(&distribution.arn, console_name).await?;
+        }
+        Ok(true)
+    }
+
+    /// Adds the Console's label to the tags a distribution has, unlike S3, which replaces them.
+    async fn label(&self, arn: &str, console_name: &str) -> Result<(), Refusal> {
+        let tags = format!(
+            "<Tags xmlns=\"http://cloudfront.amazonaws.com/doc/{VERSION}/\"><Items><Tag><Key>{OWNER_TAG}</Key>\
+             <Value>{}</Value></Tag></Items></Tags>",
+            escape(console_name)
+        );
+        self.cloudfront(
+            "POST",
+            &format!("/{VERSION}/tagging"),
+            &[("Operation", "Tag"), ("Resource", arn)],
+            tags,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Switches the distribution off, or deletes it once it is off everywhere. Returns what it

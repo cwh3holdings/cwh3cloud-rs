@@ -6,6 +6,7 @@ mod set_up_site;
 pub mod set_up_site_cdn;
 pub mod set_up_site_email;
 pub mod set_up_site_storage;
+mod switch_site_here;
 mod update_server_if_changed;
 
 pub use copy_site_here::CopySiteHere;
@@ -16,4 +17,5 @@ pub use set_up_site::SetUpSite;
 pub use set_up_site_cdn::SetUpSiteCdn;
 pub use set_up_site_email::SetUpSiteEmail;
 pub use set_up_site_storage::SetUpSiteStorage;
+pub use switch_site_here::SwitchSiteHere;
 pub use update_server_if_changed::UpdateServerIfChanged;

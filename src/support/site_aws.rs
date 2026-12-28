@@ -243,6 +243,26 @@ impl SiteAws {
         }
     }
 
+    /// Labels an IAM user that has no label as this Console's, for a Site that moved here. Returns
+    /// whether it carries the label now: a user that is gone doesn't.
+    pub async fn adopt_user(&self, user: &str, console_name: &str) -> Result<bool, Refusal> {
+        let tags = match self.iam(&[("Action", "ListUserTags"), ("UserName", user)]).await {
+            Ok(tags) => tags,
+            Err(refusal) if refusal.code.as_deref() == Some("NoSuchEntity") => return Ok(false),
+            Err(refusal) => return Err(refusal),
+        };
+        if needs_label(owner(&tags).as_deref(), console_name, &format!("The IAM user {user}"))? {
+            self.iam(&[
+                ("Action", "TagUser"),
+                ("UserName", user),
+                ("Tags.member.1.Key", OWNER_TAG),
+                ("Tags.member.1.Value", console_name),
+            ])
+            .await?;
+        }
+        Ok(true)
+    }
+
     /// Sets one of the user's inline policies, replacing it if it is there.
     pub async fn put_policy(
         &self,
@@ -419,6 +439,19 @@ fn caller(arn: &str) -> Option<(String, String)> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"+=,.@_-".contains(&byte))
     };
     (is_safe(account) && is_safe(name)).then(|| (account.to_owned(), name.to_owned()))
+}
+
+/// Whether `thing` still has to be labeled as this Console's. One with another Console's label is
+/// refused.
+pub(crate) fn needs_label(owner: Option<&str>, console_name: &str, thing: &str) -> Result<bool, Refusal> {
+    match owner {
+        None => Ok(true),
+        Some(owner) if owner == console_name => Ok(false),
+        Some(owner) => Err(Refusal {
+            code: Some("NotThisConsoles".to_owned()),
+            message: format!("{thing} belongs to the Console named {owner}, so it was left alone."),
+        }),
+    }
 }
 
 fn remove_policy(account: &str, user: &str, console_name: &str) -> String {

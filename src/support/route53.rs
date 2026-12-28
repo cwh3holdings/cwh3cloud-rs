@@ -1,8 +1,9 @@
 //! Points Sites' Domains at the Shared Server in Route 53, with the Console's own AWS key.
 //!
-//! The Console only adds records, and deletes ones that point at this server or at a Site's CDN
-//! when the Site is removed. A name that already points somewhere else is left alone and refused,
-//! and nothing here creates a hosted zone, which would cost money.
+//! The Console adds records, deletes ones that point at this server or at a Site's CDN when the
+//! Site is removed, and changes the address of a Site's Domains when it moves here from another
+//! server ([`move_address`]). Otherwise a name that already points somewhere else is left alone and
+//! refused, and nothing here creates a hosted zone, which would cost money.
 
 use std::fmt;
 
@@ -95,6 +96,66 @@ pub async fn point_at_server(domain: &str) -> laravel::Result<Result<Outcome, Pr
     // comes before the record has spread fails the certificate. Route 53 says INSYNC once all of
     // its DNS servers for the zone have the change.
     Ok(Ok(Outcome::Created(route53.wait_until_live(&change).await)))
+}
+
+/// The address in `domain`'s A record, or `None` when it has no address record. `Err` says why it
+/// can't be moved: it isn't in Route 53, or has something other than one plain A record.
+pub async fn address_of(aws: &Aws, domain: &str) -> Result<Option<String>, String> {
+    let route53 = Route53 { aws: aws.clone() };
+    let Some((zone, _)) = route53.hosted_zone_for(domain).await? else {
+        return Err(format!(
+            "{domain} isn't in this AWS account's Route 53, so the Console can't switch it over."
+        ));
+    };
+    plain_address(&route53.record_sets(&zone, domain).await?, domain)
+}
+
+/// Points `domain` at the address `to` instead of `from`, in one step, so it never has no address.
+/// Waits until all of Route 53's DNS servers have it. A Domain that points anywhere else by now is
+/// left alone. Safe to repeat.
+pub async fn move_address(aws: &Aws, domain: &str, from: &str, to: &str) -> Result<(), String> {
+    let route53 = Route53 { aws: aws.clone() };
+    let Some((zone, _)) = route53.hosted_zone_for(domain).await? else {
+        return Err(format!("{domain} isn't in this AWS account's Route 53."));
+    };
+    match plain_address(&route53.record_sets(&zone, domain).await?, domain)? {
+        Some(address) if address == to => return Ok(()),
+        Some(address) if address == from => {}
+        Some(address) => {
+            return Err(format!(
+                "{domain} points at {address}, not at {from}, so it was left alone."
+            ));
+        }
+        None => return Err(format!("{domain} has no A record in Route 53.")),
+    }
+    let change = route53.change_record("UPSERT", &zone, domain, "A", to).await?;
+    match route53.wait_until_live(&change).await {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+/// The one address in Route 53's list of record sets for `domain`.
+fn plain_address(body: &str, domain: &str) -> Result<Option<String>, String> {
+    let sets: Vec<_> = record_sets_named(body, &fqdn(domain))
+        .into_iter()
+        .filter(|(record, _)| matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME"))
+        .collect();
+    match sets.as_slice() {
+        [] => Ok(None),
+        [(record, xml)]
+            if record.kind == "A"
+                && record.values.len() == 1
+                && blocks(xml, "AliasTarget").is_empty()
+                && first(xml, "SetIdentifier").is_none() =>
+        {
+            Ok(Some(record.values[0].clone()))
+        }
+        _ => Err(format!(
+            "{domain} has more than one plain A record in Route 53 (such as an AAAA record, a CNAME or an alias), \
+             which the Console can't switch over."
+        )),
+    }
 }
 
 /// The name of the Route 53 hosted zone that holds `domain`, such as `example.com` for
@@ -484,16 +545,30 @@ impl Route53 {
 
     /// Adds one record and returns the id of the change.
     async fn create_record(&self, zone: &str, name: &str, kind: &str, value: &str) -> Result<String, String> {
+        self.change_record("CREATE", zone, name, kind, value).await
+    }
+
+    /// Adds one record (`CREATE`), or replaces the one that is there (`UPSERT`), and returns the id
+    /// of the change.
+    async fn change_record(
+        &self,
+        action: &str,
+        zone: &str,
+        name: &str,
+        kind: &str,
+        value: &str,
+    ) -> Result<String, String> {
         let body = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>"#,
                 r#"<ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/{version}/">"#,
-                "<ChangeBatch><Comment>Added by the CWH3 Cloud Console</Comment><Changes><Change>",
-                "<Action>CREATE</Action><ResourceRecordSet><Name>{name}</Name><Type>{kind}</Type><TTL>{ttl}</TTL>",
+                "<ChangeBatch><Comment>Set by the CWH3 Cloud Console</Comment><Changes><Change>",
+                "<Action>{action}</Action><ResourceRecordSet><Name>{name}</Name><Type>{kind}</Type><TTL>{ttl}</TTL>",
                 "<ResourceRecords><ResourceRecord><Value>{value}</Value></ResourceRecord></ResourceRecords>",
                 "</ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>",
             ),
             version = VERSION,
+            action = action,
             name = fqdn(name),
             kind = kind,
             ttl = TTL,
