@@ -11,7 +11,7 @@ use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, S
 use crate::support::{domain_progress, github, newest_build, postgres, site_kind, site_service_rows, site_services};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
-const RESERVED_NAMES: [&str; 10] = [
+pub(crate) const RESERVED_NAMES: [&str; 10] = [
     "root", "postgres", "caddy", "www-data", "ubuntu", "admin", "console", "cwh3", "nobody", "sites",
 ];
 
@@ -201,7 +201,7 @@ async fn check_repository(repository: &str) -> laravel::Result<()> {
 }
 
 /// Why the Console can't read the repository through its GitHub App, or `None` when it can.
-async fn repository_problem(repository: &str) -> Option<String> {
+pub(crate) async fn repository_problem(repository: &str) -> Option<String> {
     if !github::is_configured() {
         return Some("The GitHub App is not set up yet, so the Console can't deploy from GitHub.".to_owned());
     }

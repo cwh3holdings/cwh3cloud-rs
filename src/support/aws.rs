@@ -206,6 +206,49 @@ impl Aws {
     }
 }
 
+/// Lets someone else ask AWS which account a key belongs to, without giving them the key.
+#[derive(Debug, Clone)]
+pub struct IdentityProof {
+    pub authorization: String,
+    pub amz_date: String,
+}
+
+impl Aws {
+    /// Signs an `sts:GetCallerIdentity` request without sending it. Whoever gets the signature can
+    /// do nothing with it but send that one request, within 15 minutes and with these exact extra
+    /// headers (lower-case names), which say who it is meant for.
+    pub fn identity_proof(&self, extra_headers: &[(&str, &str)]) -> IdentityProof {
+        let amz_date = Timestamp::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let mut headers = vec![
+            ("host".to_owned(), format!("sts.{REGION}.amazonaws.com")),
+            ("x-amz-date".to_owned(), amz_date.clone()),
+        ];
+        headers.extend(
+            extra_headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
+        let authorization = authorization(
+            &self.key,
+            &self.secret,
+            "sts",
+            &Signed {
+                method: "POST",
+                path: "/",
+                query: "",
+                headers: &headers,
+                body: "Action=GetCallerIdentity&Version=2011-06-15",
+            },
+            &amz_date,
+        );
+
+        IdentityProof {
+            authorization,
+            amz_date,
+        }
+    }
+}
+
 struct Signed<'a> {
     method: &'a str,
     path: &'a str,
