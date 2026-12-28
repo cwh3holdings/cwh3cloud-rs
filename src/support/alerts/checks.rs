@@ -131,11 +131,10 @@ pub async fn run(state: &mut State, has_database: bool, now: i64) -> Vec<Finding
 async fn sites_checks(state: &mut State, sites: &[Site], now: i64) -> Vec<Finding> {
     let mut findings = answering(sites).await;
     if state.is_due("queues", QUEUES_EVERY, now) {
-        // Jobs wait on purpose while a Site is in maintenance mode.
-        for site in sites
-            .iter()
-            .filter(|site| !site.is_console() && !site.is_offline() && !site.is_in_maintenance())
-        {
+        // Jobs wait on purpose while a Site is in maintenance mode, and in a trial copy.
+        for site in sites.iter().filter(|site| {
+            !site.is_console() && !site.is_offline() && !site.is_in_maintenance() && !site.is_trial_copy()
+        }) {
             if let Ok(Some(status)) = background::queue(site).await {
                 findings.extend(queue(&site.name, &status));
             }

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Loads what another server handed over into a Site that is moving here: its
+# database, and the files it kept in shared/storage/app. What the Site has here
+# is replaced, so it can be repeated with a newer copy.
+#
+# Reads two lines from standard input, the download links the other Console gave
+# for the copy it made in S3:
+#
+#   database=https://...   a pg_dump in the custom format
+#   files=https://...      a .tar.gz of the app folder
+#
+# The links are secrets, since anyone with one can download the copy. So they
+# never show in a process list, and only S3's own addresses are accepted.
+#
+# The database goes through cwh3-site-database's restore: it backs up what is
+# there, loads the copy beside it and swaps the two, so a copy that can't be
+# loaded changes nothing.
+#
+# Usage (as root): cwh3-site-receive NAME < links
+# The Console runs this through sudo (docs/adr/0006), so it is safe with any
+# arguments.
+#
+# Exit codes: 64 usage, 65 bad input, 75 the Site is busy.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR/../lib source=cwh3-site.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/cwh3-site.sh"
+
+BIN=$(dirname "$(readlink -f "$0")")
+# Left free on the disk, whatever is downloaded.
+SPARE_BYTES=$((1024 * 1024 * 1024))
+# sudo keeps the caller's working directory, which postgres may not open.
+cd /
+
+require_root
+[[ $# -eq 1 ]] || die "Usage: $0 NAME < links" 64
+NAME="$1"
+check_site_name "$NAME"
+load_site "$NAME"
+refuse_offline "$NAME"
+
+exec 7>"/run/lock/cwh3-receive-$NAME.lock"
+flock -n 7 || die "'$NAME' is already being copied here." 75
+
+links=$(head -c 16384)
+link() {
+	local url
+	url=$(sed -n "s/^$1=//p" <<<"$links" | head -n 1)
+	[[ "$url" =~ ^https://[a-z0-9.-]+\.amazonaws\.com/[A-Za-z0-9._~:/?\&=%+-]+$ ]] ||
+		die "The $1 link isn't a download link from S3." 65
+	echo "$url"
+}
+database_url=$(link database)
+files_url=$(link files)
+
+work=$(mktemp -d /var/tmp/cwh3-receive.XXXXXX)
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+dump="$BACKUPS_DIR/$NAME/$stamp.dump"
+incoming="$SITE_HOME/shared/storage/.incoming"
+cleanup() {
+	rm -rf "$work"
+	rm -f "$dump"
+	runuser -u "$NAME" -- rm -rf "$incoming"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+
+# download URL FILE COPIES
+# COPIES: how many times its size the file will take up in the end.
+download() {
+	local free
+	free=$(df --output=avail -B1 "$work" | tail -n 1)
+	((free > SPARE_BYTES)) || die "There isn't enough free disk space."
+	printf 'url = "%s"\n' "$1" |
+		curl --config - --fail --silent --show-error --proto '=https' --retry 3 \
+			--max-filesize $(((free - SPARE_BYTES) / $3)) --output "$2" ||
+		die "The copy couldn't be downloaded from S3."
+}
+
+echo "Downloading the database..."
+download "$database_url" "$work/database.dump" 3
+echo "Downloading the files..."
+download "$files_url" "$work/files.tar.gz" 3
+
+# As the Site's user, so nothing in the archive can land outside what it owns.
+# Unpacked beside the old folder first, so a bad archive changes nothing.
+runuser -u "$NAME" -- rm -rf "$incoming"
+runuser -u "$NAME" -- mkdir -m 0755 "$incoming"
+runuser -u "$NAME" -- tar -xzpf - -C "$incoming" <"$work/files.tar.gz" ||
+	die "The files couldn't be unpacked, so nothing was changed." 65
+[[ -d "$incoming/app" && ! -L "$incoming/app" ]] || die "The files have no app folder, so nothing was changed." 65
+
+echo "Loading the database..."
+install -d -m 700 -o root -g root "$BACKUPS_DIR" "$BACKUPS_DIR/$NAME"
+install -m 600 -o root -g root "$work/database.dump" "$dump"
+"$BIN/cwh3-site-database" "$NAME" restore "$stamp" 7>&-
+
+echo "Putting the files in place..."
+storage="$SITE_HOME/shared/storage"
+runuser -u "$NAME" -- rm -rf "$incoming/old"
+[[ ! -e "$storage/app" ]] || runuser -u "$NAME" -- mv "$storage/app" "$incoming/old"
+runuser -u "$NAME" -- mv "$incoming/app" "$storage/app"
+files=$(find "$storage/app" -type f | wc -l)
+echo "Copied the database and $files files."

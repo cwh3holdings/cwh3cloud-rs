@@ -64,6 +64,10 @@ _Avoid_: Rollback, undo
 A code, made on a Site's page in the Console it is on now and shown there once, that lets another server's Console ask for that Site. It works once and for one hour, only from the same AWS account, and that other server still has to be approved before it can read anything.
 _Avoid_: Transfer key, migration token
 
+**Trial Copy**:
+A copy of a Site on the server it is moving to, made to see that it works there. The Site itself keeps running where it is, and visitors never reach the copy.
+_Avoid_: staging, clone
+
 ### Running things on a Site
 
 **Command**:

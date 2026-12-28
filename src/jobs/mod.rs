@@ -1,3 +1,4 @@
+mod copy_site_here;
 pub mod remove_site;
 mod run_deployment;
 mod run_site_command;
@@ -7,6 +8,7 @@ pub mod set_up_site_email;
 pub mod set_up_site_storage;
 mod update_server_if_changed;
 
+pub use copy_site_here::CopySiteHere;
 pub use remove_site::RemoveSite;
 pub use run_deployment::RunDeployment;
 pub use run_site_command::RunSiteCommand;

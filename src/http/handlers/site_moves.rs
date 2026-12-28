@@ -3,9 +3,10 @@ use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::models::SiteMove;
+use crate::jobs::CopySiteHere;
+use crate::models::{Deployment, SiteMove};
 use crate::support::shared_server;
-use crate::support::site_move::{self, Answer};
+use crate::support::site_move::{self, Answer, CheckState};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -50,25 +51,75 @@ pub async fn store(Valid(form): Valid<StartMove>) -> laravel::Result<Redirect> {
 /// Where the move stands: waiting to be approved on the other Console, then whether this server can
 /// take the Site.
 pub async fn show(site_move: SiteMove) -> laravel::Result<Page> {
-    let (state, facts) = match site_move::ask(&site_move).await {
-        Answer::Waiting => ("waiting", None),
-        Answer::Approved(facts) => ("approved", Some(facts)),
-        Answer::Ended => ("ended", None),
-        Answer::Unreachable => ("unreachable", None),
+    let trial_copy = site_move.trial_copy().await?;
+    // Not while it is copied, when the page asks for its progress every few seconds.
+    let (state, facts, may_copy) = if site_move.is_copying() {
+        ("copying", None, true)
+    } else {
+        match site_move::ask(&site_move).await {
+            Answer::Waiting => ("waiting", None, false),
+            Answer::Approved { facts, may_copy } => ("approved", Some(facts), may_copy),
+            Answer::Ended => ("ended", None, false),
+            Answer::Unreachable => ("unreachable", None, false),
+        }
     };
     let checks = match &facts {
-        Some(facts) => site_move::checks(facts).await?,
+        Some(facts) => site_move::checks(&site_move, facts).await?,
         None => Vec::new(),
+    };
+    let deployment = match &trial_copy {
+        Some(site) => {
+            Deployment::query()
+                .filter(Deployment::site_id.eq(site.id))
+                .order_by(Deployment::id.desc())
+                .first()
+                .await?
+        }
+        None => None,
     };
 
     Ok(inertia::render(
         "moves/Show",
-        props! { checks, facts, site_move, state },
+        props! {
+            checks,
+            deployment_status => deployment.map(|deployment| deployment.status),
+            facts,
+            has_trial_copy => trial_copy.is_some(),
+            may_copy,
+            site_move,
+            state,
+        },
     ))
 }
 
-/// Forgets the move here. The Site stays as it is on the other server.
+/// Makes a trial copy, or replaces it with a newer one.
+pub async fn copy(mut site_move: SiteMove, session: Session) -> laravel::Result<Redirect> {
+    if site_move.is_copying() {
+        return Ok(redirect!(show, &site_move));
+    }
+    let problem = match site_move::ask(&site_move).await {
+        Answer::Approved { facts, may_copy: true } => site_move::checks(&site_move, &facts)
+            .await?
+            .into_iter()
+            .find(|check| check.state == CheckState::Problem)
+            .map(|check| check.detail),
+        _ => Some(format!("Allow copying on {}'s Move page first.", site_move.site_name)),
+    };
+    match problem {
+        Some(problem) => session.flash("status", problem),
+        None => CopySiteHere::queue(&mut site_move).await?,
+    }
+
+    Ok(redirect!(show, &site_move))
+}
+
+/// Forgets the move here. The Site stays as it is on the other server. A trial copy has data and
+/// secrets of the Site, so it is removed first, with Remove Site.
 pub async fn destroy(site_move: SiteMove, session: Session) -> laravel::Result<Redirect> {
+    if site_move.is_copying() || site_move.trial_copy().await?.is_some() {
+        session.flash("status", "Remove the trial copy first.".to_owned());
+        return Ok(redirect!(show, &site_move));
+    }
     let name = site_move.site_name.clone();
     site_move.delete().await?;
     session.flash(
