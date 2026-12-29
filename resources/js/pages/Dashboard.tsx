@@ -1,5 +1,5 @@
-import { Link, router } from '@inertiajs/react';
-import { ArrowUpCircle, BellRing, CheckCircle2, FolderGit2, Loader2, RotateCw, XCircle } from 'lucide-react';
+import { Link, router, usePage } from '@inertiajs/react';
+import { ArrowUpCircle, BellOff, BellRing, CheckCircle2, FolderGit2, Loader2, RotateCw, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Callout } from '@/components/callout';
@@ -15,6 +15,7 @@ import { type DomainProgress, DomainStatusList } from '@/components/domain-statu
 import { useDomainProgress } from '@/hooks/use-domain-progress';
 import { useServerUpdating } from '@/components/server-update';
 import { type Services, servicesBadge } from '@/components/site-services';
+import type { SharedProps } from '@/types/shared';
 
 type Site = {
     name: string;
@@ -587,6 +588,7 @@ export default function Dashboard({
         return () => window.clearInterval(timer);
     }, []);
 
+    const { alert_status } = usePage<SharedProps>().props;
     const cpuPercent = server.load !== null && server.cpus ? Math.round((server.load / server.cpus) * 100) : null;
 
     return (
@@ -595,6 +597,12 @@ export default function Dashboard({
             description="How CWH3 Cloud's Sites and the Shared Server are doing. Refreshes every minute."
         >
             <div className="flex flex-col gap-10">
+                {alert_status?.is_failing && (
+                    <Callout variant="destructive" icon={<BellOff />} heading="Alerts can't reach you">
+                        They are on, but the Console can&apos;t email them.{' '}
+                        <TextLink href="/alerts/settings">Fix it in Alert settings</TextLink>
+                    </Callout>
+                )}
                 <OpenAlerts alerts={alerts} />
 
                 <ConsoleUpdateCard update={console_update} progress={console_progress} />
@@ -633,12 +641,6 @@ export default function Dashboard({
                     <SectionHeader title="Shared Server">
                         <div className="flex flex-wrap items-center gap-3">
                             {server.uptime_seconds !== null && <Text>Up for {duration(server.uptime_seconds)}</Text>}
-                            <Link
-                                href="/alerts"
-                                className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"
-                            >
-                                Alerts
-                            </Link>
                             <Link
                                 href="/server/github"
                                 className="text-sm font-medium text-zinc-800 underline decoration-zinc-800/20 underline-offset-[6px] hover:decoration-current dark:text-white dark:decoration-white/20"

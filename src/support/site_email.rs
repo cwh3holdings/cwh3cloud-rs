@@ -92,8 +92,12 @@ fn without_prefix(domain: &str) -> &str {
 
 /// Every domain the Site sends from, its main Domain's first: one for each distinct domain among
 /// its Domains, so `api.example.com` and `www.example.com` both send as `example.com`, and a Site
-/// serving two brands sends from both.
+/// serving two brands sends from both. The Console sends from the domain chosen on the Alert
+/// settings page, if one was.
 pub async fn domains_for(site: &Site) -> Vec<String> {
+    if site.is_console() && !site.email_domains.0.is_empty() {
+        return site.email_domains.0.clone();
+    }
     let mut domains: Vec<String> = Vec::new();
     for domain in site.all_domains() {
         let sending = sending_domain(domain).await;

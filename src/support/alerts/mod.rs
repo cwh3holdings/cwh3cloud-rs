@@ -8,14 +8,19 @@
 mod checks;
 mod state;
 
+use std::collections::BTreeSet;
+
 use laravel::crypt;
+use laravel::db::Json;
 use laravel::http::client;
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::config::services::Alerts as AlertsConfig;
-use crate::models::{AlertSettings, Site};
+use crate::jobs::SetUpSiteEmail;
+use crate::models::{AlertSettings, SetupStatus, Site};
 use crate::support::aws::{Aws, Refusal};
 use crate::support::site_email::{self, SendingDomain, SiteEmail};
 use crate::support::{postgres, shared_server};
@@ -25,6 +30,8 @@ pub use state::{Finding, State, Tracked, Update};
 
 /// After an email couldn't be sent, how long to wait before trying again.
 const RETRY_SENDING_SECONDS: i64 = 300;
+/// How often to ask Amazon SES whether the sender still works, while it does.
+const CHECK_SENDER_SECONDS: i64 = 900;
 
 /// Where alerts go, as the scheduler last read it from the database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +55,7 @@ pub struct Sender {
 impl Sender {
     /// The Console's saved key, or `None` until its Email Service has been set up.
     pub async fn current() -> laravel::Result<Option<Self>> {
-        let Some(console) = Site::first_where(Site::name.eq(Site::CONSOLE)).await? else {
+        let Some(console) = console().await? else {
             return Ok(None);
         };
         let (Some(key_id), Some(secret)) = (&console.email_key_id, &console.email_secret) else {
@@ -75,9 +82,45 @@ pub async fn from_address() -> laravel::Result<Option<String>> {
 
 /// The domain the Console's Email Service was set up with, which its key may send from.
 async fn email_domain() -> laravel::Result<Option<String>> {
-    Ok(Site::first_where(Site::name.eq(Site::CONSOLE))
+    Ok(console()
         .await?
         .and_then(|console| console.email_domains.0.first().cloned()))
+}
+
+async fn console() -> laravel::Result<Option<Site>> {
+    Site::first_where(Site::name.eq(Site::CONSOLE)).await
+}
+
+/// The domains Amazon SES has verified for the Sites' email, so alerts can come from any of them
+/// without a new DNS record. Empty when SES can't be asked.
+pub async fn verified_domains() -> laravel::Result<Vec<String>> {
+    let Some(aws) = Aws::from_config() else {
+        return Ok(Vec::new());
+    };
+    let ses = SiteEmail::new(aws);
+    let domains: BTreeSet<String> = Site::all()
+        .await?
+        .into_iter()
+        .flat_map(|site| site.email_domains.0)
+        .collect();
+    let mut verified = Vec::new();
+    for domain in domains {
+        if matches!(ses.identity(&domain).await, Ok(Some(identity)) if identity.verified) {
+            verified.push(domain);
+        }
+    }
+
+    Ok(verified)
+}
+
+/// Makes alerts come from `alerts@` this domain: sets the Console's Email Service up with it, which
+/// adds the domain to Amazon SES, and its DKIM records to Route 53 when that holds it.
+pub async fn send_from(console: &mut Site, domain: &str) -> laravel::Result<()> {
+    update!(console {
+        email_domains: Json(vec![domain.to_owned()]),
+    })
+    .await?;
+    SetUpSiteEmail::queue(console).await
 }
 
 /// Whether alerts can really be sent, and if not, what is missing.
@@ -88,6 +131,10 @@ pub enum SenderState {
     NoAwsKey,
     /// The Console's Email Service isn't set up.
     NotSetUp,
+    /// The Console's Email Service is being set up.
+    SettingUp,
+    /// Setting up the Console's Email Service failed, so its key may not send from the domain.
+    SetupFailed,
     /// Amazon SES hasn't verified the domain, so it refuses to send from it.
     Unverified(SendingDomain),
     /// Amazon SES couldn't be asked. Holds why.
@@ -101,6 +148,11 @@ pub async fn sender_state() -> laravel::Result<SenderState> {
     let Some(aws) = Aws::from_config() else {
         return Ok(SenderState::NoAwsKey);
     };
+    match console().await?.and_then(|console| console.email_status) {
+        Some(SetupStatus::Queued | SetupStatus::Running) => return Ok(SenderState::SettingUp),
+        Some(SetupStatus::Failed) => return Ok(SenderState::SetupFailed),
+        _ => {}
+    }
     let (Some(_), Some(domain)) = (Sender::current().await?, email_domain().await?) else {
         return Ok(SenderState::NotSetUp);
     };
@@ -143,6 +195,7 @@ pub async fn run() -> laravel::Result<()> {
     let has_database = postgres::answers().await;
     if has_database {
         state.destination = destination().await?;
+        check_sender(&mut state, now).await?;
     }
     let findings = checks::run(&mut state, has_database, now).await;
     state.apply(findings, now);
@@ -152,6 +205,47 @@ pub async fn run() -> laravel::Result<()> {
     tell_outside_check(&state).await;
 
     Ok(())
+}
+
+/// Notes whether the sender works, so that the Console can say so before there is an alert to send. A
+/// broken one is asked about each minute, to notice soon that it works again.
+async fn check_sender(state: &mut State, now: i64) -> laravel::Result<()> {
+    if state.destination.is_none() {
+        state.sender_is_broken = false;
+        return Ok(());
+    }
+    if !state.is_due("sender", CHECK_SENDER_SECONDS, now) && !state.sender_is_broken {
+        return Ok(());
+    }
+    match sender_state().await? {
+        SenderState::Ready => state.sender_is_broken = false,
+        // Neither says that it's broken, so it stays as it was.
+        SenderState::SettingUp | SenderState::Unknown { .. } => {}
+        SenderState::NoAwsKey | SenderState::NotSetUp | SenderState::SetupFailed | SenderState::Unverified(_) => {
+            state.sender_is_broken = true;
+        }
+    }
+
+    Ok(())
+}
+
+/// What the left menu says about alerts on every page, from what the last checks found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub is_on: bool,
+    /// Whether alerts are on but can't reach anyone.
+    pub is_failing: bool,
+    pub open: usize,
+}
+
+pub async fn status() -> laravel::Result<Status> {
+    let state = state().await;
+    let is_on = AlertSettings::current().await?.is_some();
+    Ok(Status {
+        is_on,
+        is_failing: is_on && (state.sender_is_broken || state.send_error.is_some()),
+        open: state.open().count(),
+    })
 }
 
 async fn destination() -> laravel::Result<Option<Destination>> {
@@ -270,7 +364,7 @@ async fn tell_outside_check(state: &State) {
     else {
         return;
     };
-    if state.send_error.is_some() {
+    if state.send_error.is_some() || state.sender_is_broken {
         return;
     }
     if let Err(error) = client::get(url).timeout(10.seconds()).await {
