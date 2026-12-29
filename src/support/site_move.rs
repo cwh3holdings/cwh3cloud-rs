@@ -96,6 +96,9 @@ pub struct Facts {
     /// The commit that is live there, when that Console knows it.
     pub live_commit: Option<String>,
     pub database_bytes: Option<u64>,
+    /// The memory its processes hold there now, and the most seen since the move started.
+    pub memory_bytes: Option<u64>,
+    pub memory_peak_bytes: Option<u64>,
     #[serde(default)]
     pub server_packages: Vec<String>,
     #[serde(default)]
@@ -419,7 +422,7 @@ pub async fn checks(site_move: &SiteMove, facts: &Facts) -> laravel::Result<Vec<
 
     let health = shared_server::health().await;
     checks.push(disk_check(facts.database_bytes, health.disk.as_ref()));
-    checks.push(memory_check(health.memory.as_ref()));
+    checks.push(memory_check(facts, health.memory.as_ref()));
 
     Ok(checks)
 }
@@ -635,15 +638,33 @@ async fn packages_check(facts: &Facts) -> Check {
         .filter(|package| installed.get(package) != Some(&true))
         .collect();
 
+    missing_packages_check(&missing)
+}
+
+fn missing_packages_check(missing: &[&str]) -> Check {
+    const LABEL: &str = "Server packages";
     if missing.is_empty() {
-        Check::new("Server packages", CheckState::Ok, "Nothing is missing here.")
-    } else {
-        Check::new(
-            "Server packages",
-            CheckState::Note,
+        return Check::new(LABEL, CheckState::Ok, "Nothing is missing here.");
+    }
+    // One that this Console can't add would block the move for good.
+    let can_add = missing.iter().any(|package| server_packages::find(package).is_some());
+
+    Check {
+        link: can_add.then(|| CheckLink {
+            label: "Open Packages",
+            url: "/server/packages".to_owned(),
+        }),
+        ..Check::new(
+            LABEL,
+            if can_add { CheckState::Problem } else { CheckState::Note },
             format!(
-                "The other server has {}, and this one doesn't. If this Site uses it, add it under Packages first.",
-                missing.join(" and ")
+                "The other server has {}, and this one doesn't. {}",
+                missing.join(" and "),
+                if can_add {
+                    "Add it on the Packages page, then check again."
+                } else {
+                    "This Console can't add it, so check that the Site doesn't use it."
+                }
             ),
         )
     }
@@ -676,19 +697,48 @@ fn disk_check(database_bytes: Option<u64>, disk: Option<&shared_server::Usage>) 
     )
 }
 
-/// Always a note: how much a Site needs depends on its visitors.
-fn memory_check(memory: Option<&shared_server::Usage>) -> Check {
+/// What a PHP Site takes here before anyone visits it: its own PHP-FPM and compiled code, which the
+/// other server's Sites may share (docs/adr/0009).
+const QUIET_SITE_BYTES: u64 = 30 * MB;
+
+/// Never a problem to fix first: memory is only short when Sites are busy at the same time.
+fn memory_check(facts: &Facts, memory: Option<&shared_server::Usage>) -> Check {
+    const LABEL: &str = "Memory";
+    let Some(memory) = memory else {
+        return Check::new(LABEL, CheckState::Note, "The memory in use couldn't be read.");
+    };
+    let here = format!(
+        "{} of {} MB is in use here.",
+        memory.used_bytes / MB,
+        memory.total_bytes / MB
+    );
+    let Some(peak) = facts.memory_peak_bytes else {
+        return Check::new(
+            LABEL,
+            CheckState::Note,
+            format!("{here} The other server couldn't say how much {} uses.", facts.name),
+        );
+    };
+    let now = facts.memory_bytes.unwrap_or(peak);
+    let most = if peak > now {
+        format!(", and up to {} MB since this move started", peak.div_ceil(MB))
+    } else {
+        String::new()
+    };
+    let expected = peak.saturating_add(QUIET_SITE_BYTES);
+    let fits = memory.total_bytes.saturating_sub(memory.used_bytes) >= expected;
+
     Check::new(
-        "Memory",
-        CheckState::Note,
-        match memory {
-            Some(memory) => format!(
-                "{} of {} MB in use now. A quiet PHP Site adds about 30 MB, and a busy one about 65 MB more.",
-                memory.used_bytes / MB,
-                memory.total_bytes / MB
-            ),
-            None => "The memory in use couldn't be read.".to_owned(),
-        },
+        LABEL,
+        if fits { CheckState::Ok } else { CheckState::Note },
+        format!(
+            "{} uses {} MB on the other server now{most}. Expect about {} MB here, with the PHP of its own that each \
+             Site has. {here}{}",
+            facts.name,
+            now.div_ceil(MB),
+            expected.div_ceil(MB),
+            if fits { "" } else { " That is more than is free." }
+        ),
     )
 }
 
@@ -706,6 +756,46 @@ mod tests {
         assert_eq!(disk_check(Some(500 * MB), Some(&disk(3048))).state, CheckState::Ok);
         assert_eq!(disk_check(Some(500 * MB), Some(&disk(3047))).state, CheckState::Problem);
         assert_eq!(disk_check(None, Some(&disk(3048))).state, CheckState::Note);
+    }
+
+    #[test]
+    fn a_missing_package_is_added_first_when_this_console_can() {
+        assert_eq!(missing_packages_check(&[]).state, CheckState::Ok);
+
+        let check = missing_packages_check(&["ffmpeg"]);
+        assert_eq!(check.state, CheckState::Problem);
+        assert_eq!(check.link.unwrap().url, "/server/packages");
+
+        assert_eq!(missing_packages_check(&["imagemagick"]).state, CheckState::Note);
+    }
+
+    #[test]
+    fn memory_compares_what_the_site_uses_with_what_is_free() {
+        let facts = |now: Option<u64>, peak: Option<u64>| -> Facts {
+            serde_json::from_value(serde_json::json!({
+                "name": "shop", "kind": "php", "domains": [], "repository": "example/shop", "branch": "main",
+                "memory_bytes": now.map(|megabytes| megabytes * MB), "memory_peak_bytes": peak.map(|megabytes| megabytes * MB),
+            }))
+            .unwrap()
+        };
+        let usage = shared_server::Usage {
+            used_bytes: 500 * MB,
+            total_bytes: 620 * MB,
+        };
+
+        let check = memory_check(&facts(Some(40), Some(90)), Some(&usage));
+        assert_eq!(check.state, CheckState::Ok);
+        assert!(
+            check
+                .detail
+                .contains("uses 40 MB on the other server now, and up to 90 MB")
+        );
+        assert!(check.detail.contains("about 120 MB here"));
+        assert_eq!(
+            memory_check(&facts(Some(91), Some(91)), Some(&usage)).state,
+            CheckState::Note
+        );
+        assert_eq!(memory_check(&facts(None, None), Some(&usage)).state, CheckState::Note);
     }
 
     #[test]
