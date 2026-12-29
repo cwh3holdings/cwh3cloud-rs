@@ -9,7 +9,7 @@ use super::{set_up_site, switch_site_here};
 use crate::http::handlers::domains;
 use crate::jobs::RunDeployment;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, DeploymentTrigger, SetupStatus, Site, SiteMove};
-use crate::support::site_move::{self, Answer, CheckState, Facts, Handover};
+use crate::support::site_move::{self, Answer, Facts, Handover};
 use crate::support::{github, site_environment};
 
 const RECEIVE_SCRIPT: &str = "/opt/cwh3/bin/cwh3-site-receive";
@@ -137,7 +137,7 @@ async fn load(site_move: &mut SiteMove, handover: &Handover) -> laravel::Result<
     };
     // Something may have changed since the page was looked at.
     let checks = site_move::checks(site_move, &facts).await?;
-    if let Some(check) = checks.iter().find(|check| check.state == CheckState::Problem) {
+    if let Some(check) = checks.iter().find(|check| check.is_blocking()) {
         return Ok(Err(format!("{}: {}", check.label, check.detail)));
     }
 

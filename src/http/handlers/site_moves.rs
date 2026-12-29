@@ -7,7 +7,7 @@ use crate::jobs::{CopySiteHere, SwitchSiteHere};
 use crate::models::{Deployment, DeploymentStatus, SetupStatus, Site, SiteMove};
 use crate::support::aws::Aws;
 use crate::support::site_aws::RemoveAccess;
-use crate::support::site_move::{self, Answer, CheckState, Facts};
+use crate::support::site_move::{self, Answer, Check, Facts};
 use crate::support::{shared_server, site_removal};
 
 #[laravel::input]
@@ -181,7 +181,7 @@ pub async fn copy(mut site_move: SiteMove, session: Session) -> laravel::Result<
         } => site_move::checks(&site_move, &facts)
             .await?
             .into_iter()
-            .find(|check| check.state == CheckState::Problem)
+            .find(Check::is_blocking)
             .map(|check| check.detail),
         _ => Some(format!("Allow copying on {}'s Move page first.", site_move.site_name)),
     };
@@ -230,7 +230,7 @@ pub async fn switch(mut site_move: SiteMove, session: Session) -> laravel::Resul
     let has_problem = site_move::checks(&site_move, &facts)
         .await?
         .iter()
-        .any(|check| check.state == CheckState::Problem);
+        .any(Check::is_blocking);
     let is_ready = SwitchOver::check(&site_move, &facts, can_switch, switch.is_none())
         .await
         .is_ready();

@@ -38,24 +38,26 @@ jobs:
             - name: Unpack the committed files
               id: source
               run: |
+                  fail() {
+                      echo "::error${2:+ file=$2}::$1"
+                      echo "$1" > "$RUNNER_TEMP/failure"
+                      exit 1
+                  }
                   mkdir "$RELEASE"
                   git archive HEAD | tar -x -C "$RELEASE"
                   cd "$RELEASE"
                   if [[ ! -d public ]]; then
-                      echo "::error::There is no public/ folder at the top of the repo, so there is nothing to serve."
-                      exit 1
+                      fail "There is no public/ folder at the top of the repo, so there is nothing to serve."
                   fi
                   if [[ -e build.json ]]; then
-                      echo "::error file=build.json::The Build needs the name build.json for itself. Rename this file."
-                      exit 1
+                      fail "The Build needs the name build.json for itself. Rename that file." build.json
                   fi
                   if [[ -f composer.json ]]; then
                       echo "composer=true" >> "$GITHUB_OUTPUT"
                   fi
                   if [[ -f package.json ]] && jq -e '.scripts.build // empty' package.json >/dev/null; then
                       if [[ ! -f package-lock.json ]]; then
-                          echo "::error file=package.json::package.json has a build script but there is no package-lock.json. Commit it."
-                          exit 1
+                          fail "package.json has a build script but there is no package-lock.json. Commit it." package.json
                       fi
                       echo "frontend=true" >> "$GITHUB_OUTPUT"
                   fi
@@ -67,6 +69,7 @@ jobs:
                   problems=0
                   problem() {
                       echo "::error file=$1::$1: $2"
+                      printf '%s: %s ' "$1" "$2" >> "$RUNNER_TEMP/failure"
                       problems=$((problems + 1))
                   }
 
@@ -152,7 +155,45 @@ jobs:
                   if grep -q '^::error::' "$RUNNER_TEMP/advisories"; then
                       packages=$(sed -n 's/^::error::PHP package \([^:]*\):.*/\1/p' "$RUNNER_TEMP/advisories" | sort -u | xargs)
                       echo "::error::To fix this, run \`composer update $packages --with-dependencies\`, commit composer.lock and push."
+                      echo "These PHP packages have security holes: ${packages// /, }." > "$RUNNER_TEMP/failure"
+                      echo "$packages" > "$RUNNER_TEMP/unsafe"
                       exit 1
+                  fi
+
+            # Puts the update on a branch, so the owner only has to merge it. None of the packages' code runs
+            # here, because this step has a token.
+            - name: Prepare an update of the unsafe packages
+              if: failure()
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  if [[ ! -s "$RUNNER_TEMP/unsafe" ]]; then
+                      exit 0
+                  fi
+                  read -ra packages < "$RUNNER_TEMP/unsafe"
+                  how="Run \`composer update ${packages[*]} --with-dependencies\`, commit composer.lock and push."
+                  if ! composer update "${packages[@]}" --with-dependencies --minimal-changes --no-install \
+                      --no-scripts --no-plugins --no-interaction; then
+                      echo "They couldn't be updated automatically. $how" >> "$RUNNER_TEMP/failure"
+                      exit 0
+                  fi
+                  audit=$(composer audit --locked --no-dev --abandoned=ignore --ignore-unreachable --format=json --no-interaction) || true
+                  if ! jq -e '[(.advisories // {})[][] | select(.severity != "low" and .severity != "medium")] == []' <<<"$audit"; then
+                      echo "The versions composer.json allows don't fix all of them, so it needs newer ones." >> "$RUNNER_TEMP/failure"
+                      exit 0
+                  fi
+                  branch="cwh3-security-updates/$GITHUB_REF_NAME"
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git checkout -q -B "$branch"
+                  git add composer.lock
+                  git commit -q -m "Update PHP packages with security holes"
+                  if git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+                      push -q --force origin "$branch"; then
+                      echo "The update is ready to merge." >> "$RUNNER_TEMP/failure"
+                      echo "updates=$branch" > "$RUNNER_TEMP/updates"
+                  else
+                      echo "$how" >> "$RUNNER_TEMP/failure"
                   fi
 
             # Composer's scripts and some Vite plugins start the app, which has no .env or database here.
@@ -206,6 +247,11 @@ jobs:
 
             - name: Package the Build
               run: |
+                  fail() {
+                      echo "::error${2:+ file=$2}::$1"
+                      echo "$1" > "$RUNNER_TEMP/failure"
+                      exit 1
+                  }
                   cd "$RELEASE"
                   # The server links the Site's own storage/ and .env into each Release and caches the config
                   # there, so nothing from this machine may come along.
@@ -221,11 +267,9 @@ jobs:
                   for link in "${links[@]}"; do
                       target=$(realpath -m "$link")
                       if [[ "$target" == "$root"/storage || "$target" == "$root"/storage/* ]]; then
-                          echo "::error::$link links into storage/, which the server adds later. Remove it, and list it under links in config/filesystems.php."
-                          exit 1
+                          fail "$link links into storage/, which the server adds later. Remove it, and list it under links in config/filesystems.php."
                       elif [[ "$target" != "$root"/* || "$root/$link" == "$target"/* ]]; then
-                          echo "::error::$link links to something outside the Build. Remove it."
-                          exit 1
+                          fail "$link links to something outside the Build. Remove it."
                       elif [[ ! -e "$target" ]]; then
                           echo "::warning::$link links to a file that isn't in the Build, so it was left out."
                           rm "$link"
@@ -257,4 +301,35 @@ jobs:
                       gh release create "$tag" site-build.tar.gz site-build.tar.gz.sha256 \
                           --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::12}" \
                           --notes "Built from $GITHUB_SHA on $GITHUB_REF_NAME."$'\n\n'"$line" --prerelease
+                  fi
+                  # Earlier failures no longer matter.
+                  gh release list --limit 100 --json tagName --jq '.[].tagName | select(startswith("build-failed-"))' |
+                      while IFS= read -r failed; do
+                          if gh release view "$failed" --json body --jq .body | grep -qxF "$line"; then
+                              gh release delete "$failed" --cleanup-tag --yes
+                          fi
+                      done || echo "::warning::Couldn't remove the note of an earlier failed Build."
+
+            # The Console can read releases but not workflow runs, so this is how it learns of a failure.
+            # It has no assets, so it is never deployed.
+            - name: Say that the Build failed
+              if: failure()
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  if [[ -s "$RUNNER_TEMP/failure" ]]; then
+                      reason=$(tr '\n' ' ' < "$RUNNER_TEMP/failure")
+                  else
+                      reason="GitHub shows which step failed and why."
+                  fi
+                  notes="$reason"$'\n\n'"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"$'\n\n'"branch=$GITHUB_REF_NAME"
+                  if [[ -s "$RUNNER_TEMP/updates" ]]; then
+                      notes+=$'\n'$(<"$RUNNER_TEMP/updates")
+                  fi
+                  tag="build-failed-${GITHUB_SHA::12}"
+                  if gh release view "$tag" >/dev/null 2>&1; then
+                      gh release edit "$tag" --notes "$notes"
+                  else
+                      gh release create "$tag" --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::12} failed" \
+                          --notes "$notes" --prerelease
                   fi

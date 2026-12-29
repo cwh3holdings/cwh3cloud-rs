@@ -244,13 +244,36 @@ async fn what_stands_in_the_way_is_named(app: Application) -> laravel::Result<()
 
 /// The Build check of a repo without Builds, given its two possible workflow files.
 async fn build_check_with(app: &Application, build: Option<&str>, other: Option<&str>) -> laravel::Result<Value> {
+    build_check_after(app, build, other, "2026-01-01T00:00:00Z", None).await
+}
+
+/// The same, with the time of the branch's newest commit and the notes of its failed Build.
+async fn build_check_after(
+    app: &Application,
+    build: Option<&str>,
+    other: Option<&str>,
+    committed_at: &str,
+    failure: Option<&str>,
+) -> laravel::Result<Value> {
     let user = User::factory().with_two_factor(SECRET).create().await?;
     let site_move = a_move().await?;
     let file = |content: Option<&str>| match content {
         Some(content) => client::response().body(content.to_owned()),
         None => client::response().status(404),
     };
-    let _http = with_builds(fake_repository(true, false), false, false)
+    let failed = match failure {
+        Some(notes) => client::response().json(json!({
+            "tag_name": "build-failed-bbbbbbbbbbbb", "published_at": committed_at, "body": notes, "assets": [],
+        })),
+        None => client::response().status(404),
+    };
+    let fake = fake_repository(true, false)
+        .with("api.github.com/repos/example/shop/releases/tags/build-failed-*", failed)
+        .with(
+            "api.github.com/repos/example/shop/commits?*",
+            client::response().json(json!([{"sha": "b".repeat(40), "commit": {"committer": {"date": committed_at}}}])),
+        );
+    let _http = with_builds(fake, false, false)
         .with(
             "api.github.com/repos/example/shop/contents/.github/workflows/build.yml?*",
             file(build),
@@ -258,10 +281,6 @@ async fn build_check_with(app: &Application, build: Option<&str>, other: Option<
         .with(
             "api.github.com/repos/example/shop/contents/.github/workflows/cwh3-build.yml?*",
             file(other),
-        )
-        .with(
-            "api.github.com/repos/example/shop",
-            client::response().json(json!({"private": true})),
         )
         .with(
             "https://old.example.com/moves/site",
@@ -305,13 +324,51 @@ async fn a_build_yml_that_does_something_else_is_left_alone(app: Application) ->
     Ok(())
 }
 
+const CALLS_THE_WORKFLOW: &str = "uses: cwh3holdings/cwh3cloud-rs/.github/workflows/build-php-site.yml@main";
+
 #[laravel::test(app = app_with_aws)]
 async fn a_repo_with_the_build_file_waits_for_github(app: Application) -> laravel::Result<()> {
-    let workflow = "uses: cwh3holdings/cwh3cloud-rs/.github/workflows/build-php-site.yml@main";
-    let check = build_check_with(&app, None, Some(workflow)).await?;
-    assert_eq!(check["state"], "problem", "{check}");
+    let now = laravel::time::Timestamp::now().to_string();
+    let check = build_check_after(&app, None, Some(CALLS_THE_WORKFLOW), &now, None).await?;
+    assert_eq!(check["state"], "waiting", "{check}");
     assert!(check["file"].is_null(), "{check}");
     assert_eq!(check["link"]["url"], "https://github.com/example/shop/actions");
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_failed_build_says_why(app: Application) -> laravel::Result<()> {
+    let now = laravel::time::Timestamp::now().to_string();
+    let notes = "These PHP packages have security holes: a/b.\n\nhttps://github.com/run\n\nbranch=main";
+    let check = build_check_after(&app, Some(CALLS_THE_WORKFLOW), None, &now, Some(notes)).await?;
+    assert_eq!(check["state"], "problem", "{check}");
+    assert_eq!(
+        check["detail"],
+        "GitHub couldn't build the app. These PHP packages have security holes: a/b."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn an_update_github_prepared_can_be_merged_from_the_page(app: Application) -> laravel::Result<()> {
+    let now = laravel::time::Timestamp::now().to_string();
+    let notes = "a/b has a security hole.\n\nbranch=main\nupdates=cwh3-security-updates/main";
+    let check = build_check_after(&app, Some(CALLS_THE_WORKFLOW), None, &now, Some(notes)).await?;
+    assert_eq!(check["state"], "problem", "{check}");
+    assert_eq!(
+        check["link"]["url"],
+        "https://github.com/example/shop/compare/main...cwh3-security-updates/main?expand=1"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_build_that_never_came_stops_waiting(app: Application) -> laravel::Result<()> {
+    let check = build_check_with(&app, Some(CALLS_THE_WORKFLOW), None).await?;
+    assert_eq!(check["state"], "problem", "{check}");
 
     Ok(())
 }

@@ -41,6 +41,38 @@ pub struct Build {
     pub published_at: String,
 }
 
+/// How long after a push a Build that isn't there yet still counts as being made.
+const BUILD_SECONDS: i64 = 15 * 60;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BuildProgress {
+    Running,
+    /// Why it failed, in the workflow's words, and whether it left an update to merge.
+    Failed {
+        reason: String,
+        has_update: bool,
+    },
+    /// Nothing was published in the time a Build takes.
+    Missing,
+}
+
+/// Where the build workflow puts an update of packages with security holes, to merge into `branch`.
+pub fn update_branch(branch: &str) -> String {
+    format!("cwh3-security-updates/{branch}")
+}
+
+/// The first line of the notes the build workflow leaves when it fails.
+fn failure_reason(notes: &str) -> String {
+    notes
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("GitHub shows which step failed and why.")
+        .chars()
+        .take(500)
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -177,6 +209,55 @@ impl Repository {
         let release: Release = response.ensure_successful()?.json()?;
 
         Ok(builds(vec![release], asset, branch).pop())
+    }
+
+    /// How GitHub's build of the newest commit on `branch` is going, for a branch without a Build of it.
+    pub async fn build_progress(&self, branch: &str) -> laravel::Result<BuildProgress> {
+        #[derive(Deserialize)]
+        struct Listed {
+            sha: String,
+            commit: Commit,
+        }
+        #[derive(Deserialize)]
+        struct Commit {
+            committer: Committer,
+        }
+        #[derive(Deserialize)]
+        struct Committer {
+            date: Timestamp,
+        }
+
+        let commits: Vec<Listed> = self
+            .client()
+            .get(format!("/repos/{}/commits", self.name))
+            .query([("sha", branch), ("per_page", "1")])
+            .await?
+            .ensure_successful()?
+            .json()?;
+        let Some(newest) = commits.first() else {
+            return Ok(BuildProgress::Missing);
+        };
+        let short = newest.sha.get(..12).unwrap_or(&newest.sha);
+        let response = self
+            .client()
+            .get(format!("/repos/{}/releases/tags/build-failed-{short}", self.name))
+            .await?;
+        if response.status() != 404 {
+            let release: Release = response.ensure_successful()?.json()?;
+            let notes = release.body.unwrap_or_default();
+            let update = format!("updates={}", update_branch(branch));
+            return Ok(BuildProgress::Failed {
+                has_update: notes.lines().any(|line| line.trim() == update),
+                reason: failure_reason(&notes),
+            });
+        }
+        let age = Timestamp::now().as_second() - newest.commit.committer.date.as_second();
+
+        Ok(if age < BUILD_SECONDS {
+            BuildProgress::Running
+        } else {
+            BuildProgress::Missing
+        })
     }
 
     /// Downloads one of a Build's assets. GitHub answers with a redirect to a short-lived download
