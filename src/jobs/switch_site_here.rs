@@ -260,6 +260,7 @@ async fn runs_here(site_move: &mut SiteMove, site: &mut Site, facts: &Facts) -> 
 /// failed, and is safe to repeat.
 async fn settle(site_move: &mut SiteMove, site: &mut Site, facts: &Facts, old: &str) -> laravel::Result<()> {
     let mut problems = Vec::new();
+    let mut off = Vec::new();
 
     for (is_on, script, what) in [
         (facts.realtime_enabled, "cwh3-site-realtime", "Realtime"),
@@ -267,6 +268,7 @@ async fn settle(site_move: &mut SiteMove, site: &mut Site, facts: &Facts, old: &
         (facts.scheduler_enabled, "cwh3-site-schedule", "the scheduler"),
     ] {
         if !is_on {
+            off.push(what);
             continue;
         }
         let result = Process::new(["sudo", "-n", &format!("/opt/cwh3/bin/{script}"), &site.name, "on"])
@@ -281,6 +283,15 @@ async fn settle(site_move: &mut SiteMove, site: &mut Site, facts: &Facts, old: &
                 result.error_output().trim().lines().last().unwrap_or_default()
             ));
         }
+    }
+
+    if !off.is_empty() {
+        let line = format!(
+            "Off on {} too, so left off: {}. Each can be turned on from the Site's page.",
+            site_move.from_console,
+            off.join(", ")
+        );
+        log(site_move, &line).await?;
     }
 
     let aws = Aws::from_config();
