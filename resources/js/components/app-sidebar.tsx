@@ -1,5 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { Bell, BookOpenText, ChevronsUpDown, FolderGit2, House, LogOut, PlusCircle, Settings } from 'lucide-react';
+import { useEffect } from 'react';
 
 import { AppLogoIcon } from '@/components/app-logo-icon';
 import { SiteIcon } from '@/components/site-icon';
@@ -26,6 +27,7 @@ import {
 } from '@/components/ui/sidebar';
 import type { SharedProps } from '@/types/shared';
 
+const REFRESH_MS = 30_000;
 const REPOSITORY_URL = 'https://github.com/cwh3holdings/cwh3cloud-rs';
 
 function initials(name: string): string {
@@ -39,6 +41,18 @@ function initials(name: string): string {
 
 /** What needs a look on the Alerts page: that alerts can't be sent, how many are open, or that they're off. */
 function AlertsBadge({ status }: { status: SharedProps['alert_status'] }) {
+    const isFailing = status?.is_failing ?? false;
+
+    // Goes away by itself once alerts work again, whatever page is open.
+    useEffect(() => {
+        if (!isFailing) {
+            return;
+        }
+        const timer = window.setInterval(() => router.reload({ only: ['alert_status'] }), REFRESH_MS);
+
+        return () => window.clearInterval(timer);
+    }, [isFailing]);
+
     const isRed = status !== null && (status.is_failing || status.open > 0);
     if (!status || (!isRed && status.is_on)) {
         return null;

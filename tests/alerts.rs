@@ -560,6 +560,12 @@ async fn alerts_can_come_from_another_sites_verified_domain(app: Application) ->
         AlertSettings::current().await?.unwrap().from_address,
         "alerts@example.org"
     );
+    // The left menu stops saying that alerts don't work right away, before the next checks.
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("alert_status.is_failing", false);
     alerts::run().await?;
     app.get("/alerts/settings")
         .acting_as(&user)

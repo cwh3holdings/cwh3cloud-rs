@@ -194,7 +194,15 @@ pub async fn run() -> laravel::Result<()> {
 
     let has_database = postgres::answers().await;
     if has_database {
-        state.destination = destination().await?;
+        let destination = destination().await?;
+        if from(state.destination.as_ref()) != from(destination.as_ref()) {
+            // What went wrong with the old sender says nothing about the new one.
+            state.sender_is_broken = false;
+            state.send_error = None;
+            state.send_failed_at = None;
+            state.slow_checks.remove("sender");
+        }
+        state.destination = destination;
         check_sender(&mut state, now).await?;
     }
     let findings = checks::run(&mut state, has_database, now).await;
@@ -205,6 +213,10 @@ pub async fn run() -> laravel::Result<()> {
     tell_outside_check(&state).await;
 
     Ok(())
+}
+
+fn from(destination: Option<&Destination>) -> Option<&str> {
+    destination.map(|destination| destination.from_address.as_str())
 }
 
 /// Notes whether the sender works, so that the Console can say so before there is an alert to send. A
@@ -240,10 +252,14 @@ pub struct Status {
 
 pub async fn status() -> laravel::Result<Status> {
     let state = state().await;
-    let is_on = AlertSettings::current().await?.is_some();
+    let settings = AlertSettings::current().await?;
+    // Until the next check, the last one is about the sender before the one that was just saved.
+    let is_about_this_sender = settings
+        .as_ref()
+        .is_some_and(|settings| from(state.destination.as_ref()) == Some(settings.from_address.as_str()));
     Ok(Status {
-        is_on,
-        is_failing: is_on && (state.sender_is_broken || state.send_error.is_some()),
+        is_on: settings.is_some(),
+        is_failing: is_about_this_sender && (state.sender_is_broken || state.send_error.is_some()),
         open: state.open().count(),
     })
 }
