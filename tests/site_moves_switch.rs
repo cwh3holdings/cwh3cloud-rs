@@ -357,6 +357,7 @@ async fn a_site_is_switched_over_with_everything_it_had(app: Application) -> lar
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-queue shop on");
     processes.assert_ran("sudo -n /opt/cwh3/bin/cwh3-site-schedule shop on");
     processes.assert_not_ran("sudo -n /opt/cwh3/bin/cwh3-site-realtime *");
+    assert!(site_move.switch_output.contains("so left off: Realtime."));
     // Remove Site now offers what it has in AWS.
     let keys: Vec<String> = site_removal::leftovers(&site)
         .into_iter()
