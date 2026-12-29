@@ -7,7 +7,7 @@ use app::support::site_removal;
 use app::testing::fake_repository;
 use laravel::db::Json;
 use laravel::http::client::{self, HttpFake, Request};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::process;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -19,6 +19,11 @@ const CONSOLE: &str = "new.example.com";
 const HERE: &str = "192.0.2.10";
 const THERE: &str = "198.51.100.7";
 const BUCKET: &str = "cwh3cloud-shop-111122223333";
+const NEW_KEY: &str = "AKIANNNNNNNNNNNNNNNN";
+
+fn new_secret() -> String {
+    "n/+n".repeat(10)
+}
 
 fn app_with_aws() -> Application {
     app::testing::configure()
@@ -48,6 +53,8 @@ struct World {
     /// Whether passing on visitors fails.
     forward_fails: bool,
     asked: Vec<String>,
+    /// The access keys of the Site's IAM user.
+    keys: Vec<&'static str>,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -66,6 +73,7 @@ impl World {
             copy_fails: false,
             forward_fails: false,
             asked: Vec::new(),
+            keys: vec!["AKIAOLD"],
         }))
     }
 }
@@ -200,6 +208,27 @@ fn iam(world: &mut World, request: &Request) -> client::FakeResponse {
         assert!(body.contains(CONSOLE));
         world.asked.push("tag user".to_owned());
         return client::response().body("<R/>");
+    }
+    if body.contains("Action=ListAccessKeys") {
+        let keys: String = world
+            .keys
+            .iter()
+            .map(|key| format!("<member><AccessKeyId>{key}</AccessKeyId></member>"))
+            .collect();
+        return client::response().body(format!("<R><AccessKeyMetadata>{keys}</AccessKeyMetadata></R>"));
+    }
+    if body.contains("Action=DeleteAccessKey") {
+        world.keys.retain(|key| !body.contains(&format!("AccessKeyId={key}")));
+        world.asked.push(format!("keys left: {}", world.keys.join(" ")));
+        return client::response().body("<R/>");
+    }
+    if body.contains("Action=CreateAccessKey") {
+        world.keys.push(NEW_KEY);
+        world.asked.push("new key".to_owned());
+        return client::response().body(format!(
+            "<R><AccessKey><AccessKeyId>{NEW_KEY}</AccessKeyId><SecretAccessKey>{}</SecretAccessKey></AccessKey></R>",
+            new_secret()
+        ));
     }
     assert!(body.contains("Action=ListUserTags"), "{body}");
     client::response().body(format!(
@@ -533,6 +562,117 @@ async fn nothing_is_paused_until_the_switch_can_work(app: Application) -> larave
         assert_eq!(site_move.switch_status, None);
         assert!(world.lock().unwrap().asked.is_empty());
     }
+
+    Ok(())
+}
+
+/// A Site that has moved here with its files and email, and someone to finish the move.
+async fn moved_here() -> laravel::Result<(User, SiteMove)> {
+    let (user, mut site_move) = ready_to_switch().await?;
+    let mut site = Site::query().first_or_fail().await?;
+    update!(site {
+        moving_from: None,
+        storage_bucket: Some(BUCKET.to_owned())
+    })
+    .await?;
+    update!(site_move {
+        switch_status: Some(SetupStatus::Succeeded),
+        switched_at: Some(laravel::now()),
+    })
+    .await?;
+
+    Ok((user, site_move))
+}
+
+fn server_with_env(saved: process::FakeResult) -> process::ProcessFake {
+    process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-env shop show",
+            "AWS_ACCESS_KEY_ID=AKIAOLD\nAWS_SECRET_ACCESS_KEY=old\nSES_KEY=AKIAOLD\n",
+        )
+        .with("sudo -n /opt/cwh3/bin/cwh3-site-env shop save *", saved)
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_moved_site_gets_a_new_aws_key_before_its_old_one_goes(app: Application) -> laravel::Result<()> {
+    let (user, site_move) = moved_here().await?;
+    let world = World::new();
+    {
+        let mut world = world.lock().unwrap();
+        world.owner = Some(CONSOLE.to_owned());
+        world.keys = vec!["AKIALEFTOVER", "AKIAOLD"];
+    }
+    let _http = fake(&world);
+    let processes = server_with_env(process::result().output("Saved the .env.\n"));
+
+    app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
+
+    let site_move = SiteMove::query().first_or_fail().await?;
+    assert_eq!(
+        site_move.key_status,
+        Some(SetupStatus::Succeeded),
+        "{}",
+        site_move.key_output
+    );
+    assert_eq!(
+        world.lock().unwrap().asked,
+        [
+            "keys left: AKIAOLD".to_owned(),
+            "new key".to_owned(),
+            format!("keys left: {NEW_KEY}")
+        ]
+    );
+    let wanted = format!(
+        "AWS_ACCESS_KEY_ID={NEW_KEY}\nAWS_SECRET_ACCESS_KEY={}\nSES_KEY={NEW_KEY}\n",
+        new_secret()
+    );
+    processes.assert_ran_where(|process| process.input() == Some(wanted.as_bytes()));
+    assert!(!site_move.key_output.contains(&new_secret()));
+
+    // Once is enough.
+    app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
+    assert_eq!(world.lock().unwrap().asked.len(), 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn the_old_key_stays_when_the_site_doesnt_take_the_new_one(app: Application) -> laravel::Result<()> {
+    let (user, site_move) = moved_here().await?;
+    let world = World::new();
+    world.lock().unwrap().owner = Some(CONSOLE.to_owned());
+    let _http = fake(&world);
+    let _processes = server_with_env(process::result().output("Saved the .env.\n").exit_code(1));
+
+    app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
+
+    let site_move = SiteMove::query().first_or_fail().await?;
+    assert_eq!(site_move.key_status, Some(SetupStatus::Failed));
+    assert_eq!(world.lock().unwrap().keys, ["AKIAOLD", NEW_KEY]);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_key_is_only_renewed_for_a_site_that_moved_and_is_this_consoles(app: Application) -> laravel::Result<()> {
+    let (user, site_move) = moved_here().await?;
+    let world = World::new();
+    world.lock().unwrap().owner = Some("third.example.com".to_owned());
+    let _http = fake(&world);
+    let _processes = server_with_env(process::result().output("Saved the .env.\n"));
+
+    app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
+    let mut failed = SiteMove::query().first_or_fail().await?;
+    assert_eq!(failed.key_status, Some(SetupStatus::Failed));
+
+    update!(failed {
+        key_status: None,
+        switched_at: None
+    })
+    .await?;
+    app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
+    assert_eq!(SiteMove::query().first_or_fail().await?.key_status, None);
+    assert!(world.lock().unwrap().asked.is_empty());
 
     Ok(())
 }
