@@ -285,16 +285,32 @@ impl SiteAws {
     /// into the Site's `.env` works. Every Service writes the same `AWS_ACCESS_KEY_ID` into the
     /// one `.env`, so the others keep working.
     pub async fn new_key(&self, site: &Site) -> Result<AccessKey, Refusal> {
+        for old in self.key_ids(site).await? {
+            self.delete_key(site, &old).await?;
+        }
+        self.create_key(site).await
+    }
+
+    /// The ids of the user's access keys.
+    pub async fn key_ids(&self, site: &Site) -> Result<Vec<String>, Refusal> {
         let user = self.user_name(site);
         let listed = self.iam(&[("Action", "ListAccessKeys"), ("UserName", &user)]).await?;
-        for old in access_key_ids(&listed) {
-            self.iam(&[
-                ("Action", "DeleteAccessKey"),
-                ("UserName", &user),
-                ("AccessKeyId", &old),
-            ])
-            .await?;
-        }
+        Ok(access_key_ids(&listed))
+    }
+
+    pub async fn delete_key(&self, site: &Site, id: &str) -> Result<(), Refusal> {
+        self.iam(&[
+            ("Action", "DeleteAccessKey"),
+            ("UserName", &self.user_name(site)),
+            ("AccessKeyId", id),
+        ])
+        .await
+        .map(|_| ())
+    }
+
+    /// Gives the user another access key next to the ones it has. IAM allows two.
+    pub async fn create_key(&self, site: &Site) -> Result<AccessKey, Refusal> {
+        let user = self.user_name(site);
         let created = self.iam(&[("Action", "CreateAccessKey"), ("UserName", &user)]).await?;
         parse_access_key(&created).ok_or_else(|| Refusal {
             code: None,

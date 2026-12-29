@@ -46,11 +46,15 @@ type Props = {
         switch_step: SwitchStep | null;
         switch_output: string;
         switched_at: string | null;
+        key_status: Status | null;
+        key_output: string;
     };
     state: 'waiting' | 'approved' | 'ended' | 'unreachable' | 'copying' | 'switching' | 'switched';
     /** Whether the other Console lets this one copy the Site. */
     may_copy: boolean;
     has_trial_copy: boolean;
+    /** Whether the Site that moved here has an IAM user, whose key the copy left on the other server has too. */
+    has_aws_key: boolean;
     /** How the trial copy's newest Deployment went. */
     deployment_status: Status | null;
     facts: { domains: string[]; repository: string; branch: string } | null;
@@ -233,7 +237,7 @@ function SwitchOver({
             {switched_at && !isSwitching && (
                 <Text>
                     {site_move.site_name} runs on this server now. Its old copy is still on {site_move.from_console},
-                    which passes on visitors who still go there. Leave both as they are for now.
+                    which passes on visitors who still go there.
                 </Text>
             )}
             {site_move.switch_output && (
@@ -307,6 +311,80 @@ function SwitchOver({
     );
 }
 
+/** What is left once the Site runs here: a new AWS key, then removing the copy on the other server. */
+function Finish({ site_move, has_aws_key }: Pick<Props, 'site_move' | 'has_aws_key'>) {
+    const [starting, setStarting] = useState(false);
+    const isRenewing = site_move.key_status === 'running';
+    const isRenewed = site_move.key_status === 'succeeded';
+    const start = () =>
+        router.post(
+            `/moves/${site_move.id}/key`,
+            {},
+            { preserveScroll: true, onStart: () => setStarting(true), onFinish: () => setStarting(false) },
+        );
+
+    return (
+        <div className={cn(panel, 'space-y-3')}>
+            <SectionHeader title="Finish the move" />
+            <Text>
+                Do this once you&apos;ve seen that {site_move.site_name} works here. After it, the Site can&apos;t go
+                back to {site_move.from_console}.
+            </Text>
+            <ol className="divide-y divide-zinc-200 text-sm dark:divide-zinc-700">
+                {has_aws_key && (
+                    <li className="flex items-start gap-3 py-3">
+                        <div className="space-y-1">
+                            <p className="font-medium text-zinc-800 dark:text-white">Give it a new AWS key</p>
+                            <Text>
+                                The old copy has the same key for the Site&apos;s files and email. This gives the Site
+                                here a new one, restarts it, and deletes the old key.
+                            </Text>
+                            {site_move.key_output && <Text>{site_move.key_output}</Text>}
+                            {!isRenewed && (
+                                <Button size="sm" className="mt-2" disabled={isRenewing || starting} onClick={start}>
+                                    {site_move.key_status === 'failed' ? 'Try again' : 'Make a new key'}
+                                </Button>
+                            )}
+                        </div>
+                        {isRenewing && (
+                            <Badge variant="blue" className="ms-auto shrink-0">
+                                <Loader2 className="animate-spin" />
+                                Working
+                            </Badge>
+                        )}
+                        {isRenewed && (
+                            <Badge variant="green" className="ms-auto shrink-0">
+                                Done
+                            </Badge>
+                        )}
+                        {site_move.key_status === 'failed' && (
+                            <Badge variant="red" className="ms-auto shrink-0">
+                                Failed
+                            </Badge>
+                        )}
+                    </li>
+                )}
+                <li className="space-y-1 py-3">
+                    <p className="font-medium text-zinc-800 dark:text-white">Remove the old copy</p>
+                    <Text>
+                        On {site_move.from_console}, open the Site and choose Remove the old copy. It only removes what
+                        is on that server.
+                    </Text>
+                    <Button asChild size="sm" variant="outline" className="mt-2">
+                        <a
+                            href={`https://${site_move.from_console}/sites/${site_move.site_name}`}
+                            target="_blank"
+                            rel="noreferrer"
+                        >
+                            Open it on {site_move.from_console}
+                        </a>
+                    </Button>
+                </li>
+            </ol>
+        </div>
+    );
+}
+
 /** A Site on its way here: waiting for its own Console's approval, whether it fits, then its trial copy. */
 export default function Show({
     site_move,
@@ -315,6 +393,7 @@ export default function Show({
     checks,
     may_copy,
     has_trial_copy,
+    has_aws_key,
     deployment_status,
     switch_over,
 }: Props) {
@@ -325,7 +404,12 @@ export default function Show({
     const isBlocked = problems > 0 || isVerifying;
 
     const isDeploying = deployment_status === 'queued' || deployment_status === 'running';
-    const isMoving = state === 'waiting' || state === 'copying' || state === 'switching' || isDeploying;
+    const isMoving =
+        state === 'waiting' ||
+        state === 'copying' ||
+        state === 'switching' ||
+        isDeploying ||
+        site_move.key_status === 'running';
 
     // GitHub takes a few minutes to build.
     const waitsForBuild = checks.some(
@@ -417,6 +501,10 @@ export default function Show({
                         switch_over={switch_over}
                         canSwitch={state === 'approved' && !isBlocked && may_copy}
                     />
+                )}
+
+                {state === 'switched' && site_move.switch_status === 'succeeded' && (
+                    <Finish site_move={site_move} has_aws_key={has_aws_key} />
                 )}
 
                 <div className="flex flex-wrap gap-3">

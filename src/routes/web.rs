@@ -92,6 +92,7 @@ pub fn routes(route: &mut Router) {
             route.get("/moves/{site_move}", site_moves::show);
             route.post("/moves/{site_move}/copy", site_moves::copy);
             route.post("/moves/{site_move}/switch", site_moves::switch);
+            route.post("/moves/{site_move}/key", site_moves::renew_key);
             route.delete("/moves/{site_move}", site_moves::destroy);
             route.get("/repositories/kind", sites::detect_kind);
             route.post("/sites", sites::store);
