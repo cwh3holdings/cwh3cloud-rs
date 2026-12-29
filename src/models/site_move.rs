@@ -61,6 +61,9 @@ pub struct SiteMove {
     pub switched_at: Option<Timestamp>,
     /// Where giving the Site a new AWS key stands, after the switch (`jobs::RenewSiteKey`).
     pub key_status: Option<SetupStatus>,
+    /// The new key's id, noted before the Site gets it.
+    #[serde(skip)]
+    pub key_id: Option<String>,
     /// How that went.
     #[default]
     pub key_output: String,
