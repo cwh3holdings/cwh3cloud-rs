@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::support::site_logs::Entry;
+use crate::support::site_logs::{Entry, RequestTarget};
 
 /// The most bytes read from the end of the log, as `cwh3-site-inspect` allows.
 pub const MAX_BYTES: u64 = 4_194_304;
@@ -109,7 +109,7 @@ pub fn entries(text: &str) -> Vec<Entry> {
                 .and_then(|value| serde_json::to_string_pretty(&value).ok())
                 .unwrap_or_else(|| line.trim().to_owned());
 
-            Some(Entry::new(
+            let mut entry = Entry::new(
                 Some(request.time.to_string()),
                 Some(level(request.status)),
                 format!(
@@ -117,7 +117,13 @@ pub fn entries(text: &str) -> Vec<Entry> {
                     request.status, request.method, request.host, request.path, request.milliseconds
                 ),
                 pretty,
-            ))
+            );
+            entry.request = Some(RequestTarget {
+                method: request.method,
+                host: request.host,
+                path: request.path,
+            });
+            Some(entry)
         })
         .collect();
     entries.reverse();

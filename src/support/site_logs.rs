@@ -30,8 +30,19 @@ pub struct Entry {
     pub source: Option<&'static str>,
     pub summary: String,
     pub text: String,
+    /// What was asked for, when the entry is a request in a Site's access log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestTarget>,
     #[serde(skip)]
     pid: Option<String>,
+}
+
+/// The parts of a request the Logs page filters on.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RequestTarget {
+    pub method: String,
+    pub host: String,
+    pub path: String,
 }
 
 impl Entry {
@@ -43,6 +54,7 @@ impl Entry {
             source: None,
             summary,
             text,
+            request: None,
             pid: None,
         }
     }
@@ -87,6 +99,7 @@ pub fn entries(output: &str) -> Vec<Entry> {
             source,
             summary: summarize(&summary),
             text: message,
+            request: None,
             pid,
         });
     }

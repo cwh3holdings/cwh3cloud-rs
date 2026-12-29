@@ -27,6 +27,8 @@ type Entry = {
     source: 'systemd' | 'worker' | 'scheduler' | null;
     summary: string;
     text: string;
+    /** What was asked for, when the entry is a web request. */
+    request?: { method: string; host: string; path: string };
 };
 
 type Props = {
@@ -71,6 +73,27 @@ function isShown(entry: Entry, shown: Shown): boolean {
     return LEVEL_COLORS[entry.level] === 'red' || (shown === 'warning' && entry.level === 'warning');
 }
 
+/** Where the browser remembers the paths to hide, for every Site. */
+const HIDDEN_PATHS_KEY = 'logs-hidden-paths';
+
+/** Whether a path is one of those to hide, such as "/up, /build/*". `*` stands for anything. */
+function pathMatcher(hidden: string): (path: string) => boolean {
+    const patterns = hidden
+        .split(/[\s,]+/)
+        .filter((pattern) => pattern !== '')
+        .map((pattern) => {
+            const path = /^[/*]/.test(pattern) ? pattern : `/${pattern}`;
+            const parts = path.split(/\*+/).map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
+            return new RegExp(`^${parts.join('.*')}$`, 'i');
+        });
+    return (path) => patterns.some((pattern) => pattern.test(path));
+}
+
+/** The values to pick from, sorted, keeping the picked one when no request has it any more. */
+function choices(values: (string | undefined)[], picked: string): string[] {
+    return [...new Set([...values, picked])].filter((value): value is string => !!value).sort();
+}
+
 const SELECT =
     'h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-base shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm dark:border-white/10 dark:bg-white/10';
 
@@ -92,12 +115,47 @@ export default function Logs(props: Props) {
     const [shown, setShown] = useState<Shown>('all');
     const [search, setSearch] = useState('');
 
+    const [hiddenPaths, setHiddenPaths] = useState(() =>
+        typeof window === 'undefined' ? '' : (window.localStorage.getItem(HIDDEN_PATHS_KEY) ?? ''),
+    );
+    const [method, setMethod] = useState('');
+    const [host, setHost] = useState('');
+
+    const hidePaths = (value: string) => {
+        setHiddenPaths(value);
+        window.localStorage.setItem(HIDDEN_PATHS_KEY, value);
+    };
+
+    const methods = useMemo(
+        () =>
+            choices(
+                (entries ?? []).map((entry) => entry.request?.method),
+                method,
+            ),
+        [entries, method],
+    );
+    const hosts = useMemo(
+        () =>
+            choices(
+                (entries ?? []).map((entry) => entry.request?.host),
+                host,
+            ),
+        [entries, host],
+    );
+
     const matching = useMemo(() => {
         const needle = search.trim().toLowerCase();
+        const isHidden = pathMatcher(hiddenPaths);
         return (entries ?? []).filter(
-            (entry) => isShown(entry, shown) && (needle === '' || entry.text.toLowerCase().includes(needle)),
+            (entry) =>
+                isShown(entry, shown) &&
+                (needle === '' || entry.text.toLowerCase().includes(needle)) &&
+                (!entry.request ||
+                    (!isHidden(entry.request.path) &&
+                        (method === '' || entry.request.method === method) &&
+                        (host === '' || entry.request.host === host))),
         );
-    }, [entries, shown, search]);
+    }, [entries, shown, search, hiddenPaths, method, host]);
 
     /** The query that shows a log. A log file's comes from its name; a Rust Site opens on its journal. */
     const queryFor = (log: Log, file?: string): { log?: Log; file?: string } => {
@@ -185,6 +243,53 @@ export default function Logs(props: Props) {
                 </Button>
             </div>
 
+            {isRequests && (
+                <div className="flex flex-wrap items-end gap-3">
+                    <div className="w-full space-y-2 sm:w-72">
+                        <Label htmlFor="hidden-paths">Hide paths</Label>
+                        <Input
+                            id="hidden-paths"
+                            value={hiddenPaths}
+                            onChange={(event) => hidePaths(event.target.value)}
+                            placeholder="/up, /build/*"
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                        />
+                    </div>
+                    <div className="w-full space-y-2 sm:w-48">
+                        <Label htmlFor="method">Method</Label>
+                        <select
+                            id="method"
+                            value={method}
+                            onChange={(event) => setMethod(event.target.value)}
+                            className={SELECT}
+                        >
+                            <option value="">Any</option>
+                            {methods.map((name) => (
+                                <option key={name}>{name}</option>
+                            ))}
+                        </select>
+                    </div>
+                    {hosts.length > 1 && (
+                        <div className="w-full space-y-2 sm:w-64">
+                            <Label htmlFor="host">Domain</Label>
+                            <select
+                                id="host"
+                                value={host}
+                                onChange={(event) => setHost(event.target.value)}
+                                className={SELECT}
+                            >
+                                <option value="">Any</option>
+                                {hosts.map((name) => (
+                                    <option key={name}>{name}</option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {isPhp && files?.length === 0 && (
                 <Text>
                     There are no log files yet. Laravel makes one the first time the app logs something. A new PHP Site
@@ -266,7 +371,7 @@ export default function Logs(props: Props) {
                         )}
 
                         {matching.length > MAX_ENTRIES && (
-                            <Text>Showing the newest {MAX_ENTRIES}. Pick a level or search to narrow it down.</Text>
+                            <Text>Showing the newest {MAX_ENTRIES}. Use the filters or search to narrow it down.</Text>
                         )}
                     </div>
 
