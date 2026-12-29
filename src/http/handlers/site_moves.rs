@@ -3,7 +3,7 @@ use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::jobs::{CopySiteHere, SwitchSiteHere};
+use crate::jobs::{CopySiteHere, RenewSiteKey, SwitchSiteHere};
 use crate::models::{Deployment, DeploymentStatus, SetupStatus, Site, SiteMove};
 use crate::support::aws::Aws;
 use crate::support::site_aws::RemoveAccess;
@@ -155,12 +155,18 @@ pub async fn show(site_move: SiteMove) -> laravel::Result<Page> {
         }
     };
 
+    let has_aws_key = site_move
+        .moved_site()
+        .await?
+        .is_some_and(|site| site.storage_bucket.is_some() || !site.email_domains.0.is_empty());
+
     Ok(inertia::render(
         "moves/Show",
         props! {
             checks,
             deployment_status,
             facts => shown_facts,
+            has_aws_key,
             has_trial_copy => trial_copy.is_some(),
             may_copy => is_copy_allowed,
             site_move,
@@ -242,6 +248,21 @@ pub async fn switch(mut site_move: SiteMove, session: Session) -> laravel::Resul
         Some(old) => SwitchSiteHere::queue(&mut site_move, &facts, &old).await?,
         // The page says what to fix.
         _ => session.flash("status", "It can't be switched over yet.".to_owned()),
+    }
+
+    Ok(redirect!(show, &site_move))
+}
+
+/// Gives the Site that moved here a new AWS key, so the one in the copy left on the other server
+/// stops working.
+pub async fn renew_key(mut site_move: SiteMove) -> laravel::Result<Redirect> {
+    if site_move.is_switched()
+        && !matches!(
+            site_move.key_status,
+            Some(SetupStatus::Running | SetupStatus::Succeeded)
+        )
+    {
+        RenewSiteKey::queue(&mut site_move).await?;
     }
 
     Ok(redirect!(show, &site_move))

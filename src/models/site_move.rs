@@ -59,6 +59,11 @@ pub struct SiteMove {
     /// When the Site started running here instead of on the other server. There is no way back
     /// after that, because its data changes here.
     pub switched_at: Option<Timestamp>,
+    /// Where giving the Site a new AWS key stands, after the switch (`jobs::RenewSiteKey`).
+    pub key_status: Option<SetupStatus>,
+    /// How that went.
+    #[default]
+    pub key_output: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -70,6 +75,22 @@ impl SiteMove {
 
     pub fn is_switching(&self) -> bool {
         self.switch_status == Some(SetupStatus::Running)
+    }
+
+    /// Whether the Site runs here and nothing of the switch is left to do.
+    pub fn is_switched(&self) -> bool {
+        self.switched_at.is_some() && self.switch_status == Some(SetupStatus::Succeeded)
+    }
+
+    /// The Site on this server, once it was switched over.
+    pub async fn moved_site(&self) -> laravel::Result<Option<Site>> {
+        if self.switched_at.is_none() {
+            return Ok(None);
+        }
+
+        Ok(Site::first_where(Site::name.eq(self.site_name.as_str()))
+            .await?
+            .filter(|site| site.moving_from.is_none()))
     }
 
     /// The trial copy on this server, once it was made.
