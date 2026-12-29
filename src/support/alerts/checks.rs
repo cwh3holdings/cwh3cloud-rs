@@ -14,6 +14,7 @@ use crate::models::{SetupStatus, Site};
 use crate::support::aws::Aws;
 use crate::support::background::{self, QueueStatus};
 use crate::support::cpu_history::{self, HISTORY_PATH, Sample};
+use crate::support::package_check::{self, PackageCheck};
 use crate::support::shared_server::{self, Backup, Usage};
 use crate::support::site_email::{Account, SiteEmail};
 
@@ -35,6 +36,9 @@ const JOB_WAITS_SECONDS: i64 = 15 * MINUTE;
 const DOWN_HOLD: i64 = 3 * MINUTE;
 /// The backup runs once a day, a little later or earlier each time.
 const BACKUP_LATE_SECONDS: i64 = 26 * HOUR;
+
+/// GitHub and the lists of security holes are sometimes out for hours.
+const PACKAGE_CHECK_LATE_SECONDS: i64 = 48 * HOUR;
 
 /// Asking each Site's queue starts a few programs, so it isn't done every minute.
 const QUEUES_EVERY: i64 = 5 * MINUTE;
@@ -130,6 +134,12 @@ pub async fn run(state: &mut State, has_database: bool, now: i64) -> Vec<Finding
 
 async fn sites_checks(state: &mut State, sites: &[Site], now: i64) -> Vec<Finding> {
     let mut findings = answering(sites).await;
+    findings.extend(
+        package_check::run_next(sites, now)
+            .await
+            .iter()
+            .flat_map(|(site, check)| packages(site, check, now)),
+    );
     if state.is_due("queues", QUEUES_EVERY, now) {
         // Jobs wait on purpose while a Site is in maintenance mode, and in a trial copy.
         for site in sites.iter().filter(|site| {
@@ -291,6 +301,41 @@ fn backup(backup: &Backup, now: i64) -> Option<Finding> {
         )
         .detail(detail),
     )
+}
+
+/// Packages with serious security holes, and a check that hasn't worked for days.
+fn packages(site: &str, check: &PackageCheck, now: i64) -> [Finding; 2] {
+    let path = format!("/sites/{site}/security-updates");
+    let names: Vec<&str> = check.serious().map(|package| package.name.as_str()).collect();
+    let uses = match names.as_slice() {
+        [only] => format!("It uses {only}, which has a serious security hole."),
+        [first, second] => format!("It uses {first} and {second}, which have serious security holes."),
+        [first, second, rest @ ..] => format!(
+            "It uses {first}, {second} and {} more packages with serious security holes.",
+            rest.len()
+        ),
+        [] => String::new(),
+    };
+    [
+        finding(
+            format!("packages:{site}"),
+            !names.is_empty(),
+            0,
+            format!("{site} needs security updates"),
+        )
+        .detail(format!("{uses} Its Security updates page shows how to fix that."))
+        .path(path.clone()),
+        finding(
+            format!("package-check:{site}"),
+            check
+                .failing_since
+                .is_some_and(|since| now - since >= PACKAGE_CHECK_LATE_SECONDS),
+            0,
+            format!("{site}'s packages can't be checked for security holes"),
+        )
+        .detail(check.error.clone().unwrap_or_default())
+        .path(path),
+    ]
 }
 
 fn email(account: &Account) -> Vec<Finding> {

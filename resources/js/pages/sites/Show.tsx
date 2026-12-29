@@ -342,6 +342,7 @@ export default function Show({
     database,
     github_is_configured,
     newest_build_is_live,
+    unsafe_packages,
 }: {
     site: Site;
     deployments: Deployment[];
@@ -357,6 +358,8 @@ export default function Show({
     github_is_configured: boolean;
     /** Missing until GitHub has been asked, right after the page opens. */
     newest_build_is_live?: boolean;
+    /** How many of its packages have a serious security hole, or null before the first check. */
+    unsafe_packages: number | null;
 }) {
     const [wantedDeployments, setWantedDeployments] = useState(deployments.length);
     const isLoadingMore = has_more_deployments && deployments.length < wantedDeployments;
@@ -491,6 +494,20 @@ export default function Show({
                 <MaintenanceNotice site={site} since={site.maintenance_at} />
             )}
 
+            {unsafe_packages !== null && unsafe_packages > 0 && (
+                <Alert variant="destructive">
+                    <AlertTitle>This Site needs security updates.</AlertTitle>
+                    <AlertDescription>
+                        <p>
+                            {unsafe_packages === 1
+                                ? '1 package it uses has a serious security hole.'
+                                : `${unsafe_packages} packages it uses have serious security holes.`}{' '}
+                            <TextLink href={`/sites/${site.name}/security-updates`}>See how to fix it</TextLink>
+                        </p>
+                    </AlertDescription>
+                </Alert>
+            )}
+
             {(appIsDown || workerIsDown) && (
                 <Alert variant="destructive">
                     <AlertTitle>
@@ -577,6 +594,15 @@ export default function Show({
                     <DomainStatusList domains={domains} linkClassName="relative z-10" note />
                     <Text className="text-sm">Add or remove Domains →</Text>
                 </div>
+
+                <Link
+                    href={`/sites/${site.name}/security-updates`}
+                    className={cn(linkedPanel, 'flex flex-wrap items-center gap-x-3 gap-y-1 md:col-span-2')}
+                >
+                    <Heading>Security updates</Heading>
+                    <Text>Packages the app uses that have known security holes.</Text>
+                    <Text className="ms-auto">See them →</Text>
+                </Link>
 
                 {is_console && (
                     <Link

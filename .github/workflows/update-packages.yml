@@ -1,0 +1,132 @@
+# Looks for packages of a Site with known security holes and pushes a branch that updates them, so the
+# owner only has to merge it: the Console links to it from the Site's Security updates page. A Site's
+# repo calls this from its own small workflow (cwh3-security-updates.yml in templates/), so a fix here
+# reaches every Site.
+#
+# Only the lock file changes, so a package that needs a newer version than composer.json or Cargo.toml
+# allows stays as it is. None of the packages' code runs here, because the last step has a token. In
+# here `github` is that of the repo that calls it, which has to give it `contents: write`. Keep the
+# name of this file and of the branch: every Site's repo and the Console rely on them.
+name: Prepare security updates
+
+on:
+    workflow_call:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: security-updates-${{ github.ref }}
+    cancel-in-progress: true
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    update:
+        name: Update unsafe packages
+        runs-on: ubuntu-24.04
+        # The branch it pushes holds the same workflow file.
+        if: ${{ !startsWith(github.ref_name, 'cwh3-security-updates/') }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: See what the app is made with
+              id: app
+              run: |
+                  if [[ -f composer.json && -f composer.lock ]]; then
+                      echo "php=true" >> "$GITHUB_OUTPUT"
+                  fi
+                  if [[ -f Cargo.toml && -f Cargo.lock ]]; then
+                      echo "rust=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+            # As in build-php-site.yml, so Composer picks only versions that the Shared Server can run.
+            - uses: shivammathur/setup-php@v2
+              if: steps.app.outputs.php
+              with:
+                  php-version: '8.5'
+                  extensions: >-
+                      none, bcmath, calendar, ctype, curl, dom, exif, ffi, fileinfo, ftp, gd, gettext, iconv, intl,
+                      mbstring, opcache, pdo, pdo_pgsql, pgsql, phar, posix, readline, shmop, simplexml, sockets,
+                      sodium, sysvmsg, sysvsem, sysvshm, tokenizer, xml, xmlreader, xmlwriter, xsl, zip
+                  tools: composer:v2
+                  coverage: none
+
+            - name: Update PHP packages
+              if: steps.app.outputs.php
+              run: |
+                  audit=$(composer audit --locked --no-dev --abandoned=ignore --ignore-unreachable --format=json --no-interaction) || true
+                  if ! jq -e 'type == "object"' <<<"$audit" >/dev/null; then
+                      echo "::error::composer audit didn't run, so the PHP packages weren't checked."
+                      exit 1
+                  fi
+                  # An empty list instead of an object means there are none.
+                  unsafe=$(jq -r '.advisories // {} | if type == "object" then keys[] else empty end' <<<"$audit")
+                  mapfile -t packages < <(sed '/^$/d' <<<"$unsafe")
+                  if ((${#packages[@]} == 0)); then
+                      echo "No PHP package has a known security hole."
+                      exit 0
+                  fi
+                  echo "Unsafe: ${packages[*]}"
+                  composer update "${packages[@]}" --with-dependencies --minimal-changes --no-install \
+                      --no-scripts --no-plugins --no-interaction
+
+            - name: Install cargo-audit
+              if: steps.app.outputs.rust
+              uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-audit
+
+            - name: Update Rust crates
+              if: steps.app.outputs.rust
+              run: |
+                  audit=$(cargo audit --json) || true
+                  if ! jq -e '.vulnerabilities | type == "object"' <<<"$audit" >/dev/null; then
+                      echo "::error::cargo audit didn't run, so the Rust crates weren't checked."
+                      exit 1
+                  fi
+                  unsafe=$(jq -r '
+                      [.vulnerabilities.list[]?.package, ((.warnings // {})[][]?.package)]
+                      | map("\(.name)@\(.version)") | unique[]
+                  ' <<<"$audit")
+                  while IFS= read -r package; do
+                      if [[ -n "$package" ]]; then
+                          echo "Unsafe: $package"
+                          # An earlier update may already have replaced it.
+                          cargo update --package "$package" || echo "::warning::$package couldn't be updated."
+                      fi
+                  done <<<"$unsafe"
+
+            - name: Push the update
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  branch="cwh3-security-updates/$GITHUB_REF_NAME"
+                  # The token isn't kept in the clone.
+                  on_github() {
+                      git -c credential.helper= \
+                          -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' "$@"
+                  }
+                  for lock in composer.lock Cargo.lock; do
+                      if [[ -f "$lock" ]]; then
+                          git add "$lock"
+                      fi
+                  done
+                  if git diff --cached --quiet; then
+                      echo "There is nothing to update."
+                      # One that was merged, or that other changes made needless.
+                      if on_github ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+                          on_github push -q origin --delete "$branch"
+                      fi
+                      exit 0
+                  fi
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git checkout -q -B "$branch"
+                  git commit -q -m "Update packages with security holes"
+                  on_github push -q --force origin "$branch"
+                  echo "::notice::The update is ready to merge: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$GITHUB_REF_NAME...$branch?expand=1"

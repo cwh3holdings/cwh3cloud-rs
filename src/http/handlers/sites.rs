@@ -410,6 +410,7 @@ pub async fn show(mut site: Site, Query(query): Query<ShowSite>) -> laravel::Res
             service_rows,
             database,
             is_console => site.is_console(),
+            unsafe_packages => site.package_check.as_ref().map(|check| check.0.serious().count()),
             site,
             deployments => rows,
             has_more_deployments,

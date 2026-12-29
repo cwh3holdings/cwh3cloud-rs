@@ -40,6 +40,10 @@ A Deployment unpacks the Build, links the Site's `storage/` and `.env` into it, 
 
 Vite writes the settings whose names start with `VITE_` into the frontend while it builds, and the Site's `.env` isn't there. Add the ones the app needs in the repo on GitHub, under Settings > Secrets and variables > Actions > Variables, and never put a secret in one: visitors can read them.
 
+## Security updates
+
+Copy `cwh3-security-updates.yml` too, from the same template folder's `.github/workflows/`, for either kind of Site. Every day it has GitHub look for packages with known security holes and push an updated lock file to the branch `cwh3-security-updates/<branch>`, ready to merge. The Console warns the owner about serious holes, and the Site's Security updates page links to that branch. A fix that needs a newer version than `composer.json` or `Cargo.toml` allows has to be made in the app.
+
 ## How a Rust Site runs
 
 - The service `cwh3-site-<site>` runs `current/app` on `127.0.0.1:<port>` with `APP_BASE_PATH` set to `current`, a 192 MB memory limit and `Restart=on-failure`. Keep memory use small.

@@ -1,0 +1,19 @@
+# Has GitHub look every day for packages of this app with known security holes, and prepare the update on
+# a branch. Nothing changes in the app until you merge it, from its Security updates page in the Console.
+name: Security updates
+
+on:
+    schedule:
+        - cron: '23 6 * * *'
+    push:
+        # The branches Sites deploy from.
+        branches: [main]
+        paths: [.github/workflows/cwh3-security-updates.yml, composer.lock, Cargo.lock]
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+jobs:
+    update:
+        uses: cwh3holdings/cwh3cloud-rs/.github/workflows/update-packages.yml@main
