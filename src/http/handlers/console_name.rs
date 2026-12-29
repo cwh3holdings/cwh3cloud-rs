@@ -20,8 +20,9 @@ pub struct UpdateConsoleName {
 /// The name this Console marks its things in AWS with, and the paste AWS needs after it changes.
 pub async fn show() -> laravel::Result<Page> {
     let name = console_name::chosen();
+    let arriving = console_name::arriving().await;
     // Before there is a name nothing has changed, so there is nothing to paste.
-    let aws = if name.is_some() {
+    let aws = if name.is_some() && arriving.is_none() {
         site_removal::aws_access().await
     } else {
         None
@@ -31,12 +32,25 @@ pub async fn show() -> laravel::Result<Page> {
         "server/ConsoleName",
         props! {
             console_name => name,
+            arriving,
             domain => shared_server::console_domain(),
             suggestion => shared_server::console_domain().map(|domain| suggestion(&domain)),
             has_aws_key => Aws::from_config().is_some(),
             aws,
         },
     ))
+}
+
+#[derive(serde::Serialize)]
+pub struct Restarting {
+    restarting: bool,
+}
+
+/// Whether the Console still has to restart with its new name, which the page asks until it has.
+pub async fn restarting() -> laravel::http::Json<Restarting> {
+    laravel::http::Json(Restarting {
+        restarting: console_name::arriving().await.is_some(),
+    })
 }
 
 /// Renames the Console, unless another Console in the AWS account has the name. Its route asks for

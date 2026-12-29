@@ -31,24 +31,30 @@ export function CloudShellPaste({ text }: { text: string }) {
     );
 }
 
-/** Looks the given props up in AWS again. */
+/** Looks the given props up in AWS again, and says so when the paste still isn't there. */
 export function CheckAgain({ only }: { only: string[] }) {
     const [checking, setChecking] = useState(false);
+    const [checked, setChecked] = useState(false);
 
+    // Once the paste is there, the page no longer shows this button.
     return (
-        <Button
-            size="sm"
-            variant="outline"
-            disabled={checking}
-            onClick={() =>
-                router.reload({
-                    only,
-                    onStart: () => setChecking(true),
-                    onFinish: () => setChecking(false),
-                })
-            }
-        >
-            {checking ? 'Checking…' : 'Check again'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+            <Button
+                size="sm"
+                variant="outline"
+                disabled={checking}
+                onClick={() =>
+                    router.reload({
+                        only,
+                        onStart: () => setChecking(true),
+                        onSuccess: () => setChecked(true),
+                        onFinish: () => setChecking(false),
+                    })
+                }
+            >
+                {checking ? 'Checking…' : 'Check again'}
+            </Button>
+            {checked && !checking && <span role="status">Checked just now. Nothing has changed yet.</span>}
+        </div>
     );
 }

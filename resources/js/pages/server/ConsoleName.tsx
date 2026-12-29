@@ -1,4 +1,6 @@
-import { Form } from '@inertiajs/react';
+import { Form, router } from '@inertiajs/react';
+import { Loader2 } from 'lucide-react';
+import { useEffect } from 'react';
 
 import { type AwsAccess, CheckAgain, CloudShellLink, CloudShellPaste } from '@/components/aws-paste';
 import { Callout } from '@/components/callout';
@@ -10,6 +12,8 @@ import { Button } from '@/components/ui/button';
 
 type Props = {
     console_name: string | null;
+    /** The new name, while the Console still has to restart with it. */
+    arriving: string | null;
     domain: string | null;
     suggestion: string | null;
     has_aws_key: boolean;
@@ -17,7 +21,37 @@ type Props = {
     aws: AwsAccess;
 };
 
-export default function ConsoleName({ console_name: name, domain, suggestion, has_aws_key, aws }: Props) {
+/** How often the page asks whether the Console has restarted. */
+const CHECK_MS = 1_500;
+
+/**
+ * Shown from saving a name until the Console has restarted with it. It asks with a plain request,
+ * which can fail quietly while the Console restarts, then loads the page again.
+ */
+function Restarting({ name }: { name: string }) {
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            fetch('/server/name/restarting', { headers: { accept: 'application/json' } })
+                .then((response) => (response.ok ? response.json() : null))
+                .then((answer: { restarting: boolean } | null) => {
+                    if (answer?.restarting === false) {
+                        router.reload();
+                    }
+                })
+                .catch(() => undefined);
+        }, CHECK_MS);
+
+        return () => window.clearInterval(timer);
+    }, []);
+
+    return (
+        <Callout icon={<Loader2 className="animate-spin" />} heading={`Restarting the Console as ${name}`}>
+            The name is saved. This takes a few seconds, and this page then shows what is next.
+        </Callout>
+    );
+}
+
+export default function ConsoleName({ console_name: name, arriving, domain, suggestion, has_aws_key, aws }: Props) {
     return (
         <AppLayout
             title="Console name"
@@ -29,14 +63,20 @@ export default function ConsoleName({ console_name: name, domain, suggestion, ha
             }
         >
             <div className="w-full max-w-lg space-y-8">
-                {name !== null && aws?.state === 'missing' && (
+                {arriving !== null && <Restarting name={arriving} />}
+                {arriving === null && name !== null && aws?.state === 'ready' && (
+                    <Callout variant="success" heading={`Done. This Console is called ${name}`}>
+                        Its Sites&apos; things in AWS carry the name, and nothing is left to do.
+                    </Callout>
+                )}
+                {arriving === null && name !== null && aws?.state === 'missing' && (
                     <Alert>
-                        <AlertTitle>One paste in AWS is left</AlertTitle>
+                        <AlertTitle>This Console is called {name} now. One paste in AWS is left</AlertTitle>
                         <AlertDescription className="space-y-3">
                             <p>
                                 Until then the Console can&apos;t remove a Site&apos;s AWS user or CDN. Open{' '}
-                                <CloudShellLink />, paste this and press Enter. It gives the Console&apos;s AWS user the
-                                new name, and its key keeps working.
+                                <CloudShellLink />, paste this and press Enter. It updates the Console&apos;s
+                                permissions in AWS to the new name, and its key keeps working.
                             </p>
                             <CloudShellPaste text={aws.paste} />
                             <CheckAgain only={['aws']} />
@@ -55,7 +95,8 @@ export default function ConsoleName({ console_name: name, domain, suggestion, ha
                             <FormField
                                 label="Name"
                                 name="name"
-                                defaultValue={name ?? ''}
+                                key={arriving ?? name}
+                                defaultValue={arriving ?? name ?? ''}
                                 placeholder={suggestion ?? 'main-cloud'}
                                 required
                                 maxLength={32}
@@ -68,7 +109,7 @@ export default function ConsoleName({ console_name: name, domain, suggestion, ha
                                 }
                                 error={errors.name}
                             />
-                            <Button type="submit" disabled={processing}>
+                            <Button type="submit" disabled={processing || arriving !== null}>
                                 {processing ? 'Saving…' : name === null ? 'Name this Console' : 'Rename'}
                             </Button>
                         </>
@@ -76,7 +117,7 @@ export default function ConsoleName({ console_name: name, domain, suggestion, ha
                 </Form>
 
                 <div className="space-y-2">
-                    {name === null && domain !== null && (
+                    {name === null && arriving === null && domain !== null && (
                         <Text>
                             This Console goes by its domain, {domain}, in AWS. A name of its own stays the same if the
                             domain ever changes.

@@ -166,6 +166,7 @@ pub fn routes(route: &mut Router) {
                 route.post("/sites/{site}/database/queries", database_data::store);
                 route.get("/server/name", console_name::show);
                 route.put("/server/name", console_name::update);
+                route.get("/server/name/restarting", console_name::restarting);
                 route.get("/server/github", github_app::show);
                 route.get("/server/github/callback", github_app::callback);
                 route.get("/server/github/accounts/{login}", github_app::account);
