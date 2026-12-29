@@ -19,6 +19,8 @@ pub mod github_app_setup;
 pub mod history;
 pub mod memory_history;
 pub mod newest_build;
+pub mod package_advisories;
+pub mod package_check;
 pub mod passkeys;
 pub mod postgres;
 pub mod route53;

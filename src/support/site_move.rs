@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::http::handlers::domains;
 use crate::http::handlers::sites::{RESERVED_NAMES, repository_problem};
 use crate::models::{Site, SiteKind, SiteMove};
-use crate::support::aws::{Aws, encode};
+use crate::support::aws::Aws;
 use crate::support::github::BuildProgress;
 use crate::support::{github, route53, server_packages, shared_server, site_environment};
 
@@ -538,7 +538,7 @@ async fn build_check(facts: &Facts) -> Check {
                     ),
                     CheckLink {
                         label: "Merge the update",
-                        url: update_url(&facts.repository, &facts.branch),
+                        url: github::update_url(&facts.repository, &facts.branch),
                     },
                 ),
                 BuildProgress::Failed { reason, .. } => (
@@ -566,7 +566,7 @@ async fn build_check(facts: &Facts) -> Check {
             Check {
                 link: Some(CheckLink {
                     label: "Add the build file",
-                    url: new_file_url(&facts.repository, &facts.branch, &file),
+                    url: github::new_file_url(&facts.repository, &facts.branch, file.path, &file.content),
                 }),
                 file: Some(file),
                 ..Check::new(
@@ -598,30 +598,6 @@ fn build_file(path: &'static str, branch: &str) -> NewFile {
         path,
         content: BUILD_WORKFLOW.replace("branches: [main]", &format!("branches: [{branch}]")),
     }
-}
-
-/// GitHub's page for adding a file, already filled in. The Console's own GitHub access is read-only,
-/// so a person commits it.
-fn new_file_url(repository: &str, branch: &str, file: &NewFile) -> String {
-    let branch: Vec<String> = branch.split('/').map(encode).collect();
-
-    format!(
-        "https://github.com/{repository}/new/{}?filename={}&value={}",
-        branch.join("/"),
-        encode(file.path),
-        encode(&file.content)
-    )
-}
-
-/// GitHub's page for a pull request that merges the update its build workflow prepared.
-fn update_url(repository: &str, branch: &str) -> String {
-    let path = |branch: &str| branch.split('/').map(encode).collect::<Vec<_>>().join("/");
-
-    format!(
-        "https://github.com/{repository}/compare/{}...{}?expand=1",
-        path(branch),
-        path(&github::update_branch(branch))
-    )
 }
 
 async fn packages_check(facts: &Facts) -> Check {
@@ -804,7 +780,7 @@ mod tests {
         assert!(is_build_workflow(&file.content));
         assert!(file.content.contains("branches: [\"release/v2\"]"));
 
-        let url = new_file_url("example/shop", "release/v2", &file);
+        let url = github::new_file_url("example/shop", "release/v2", file.path, &file.content);
         assert!(url.starts_with(
             "https://github.com/example/shop/new/release/v2?filename=.github%2Fworkflows%2Fbuild.yml&value=%23%20"
         ));

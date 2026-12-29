@@ -109,7 +109,7 @@ pub fn definitions(server_wide: bool) -> Vec<Value> {
         tool(
             "get-site",
             "Get the Site",
-            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, since when it is in maintenance mode if it is (visitors see a maintenance page while the app runs, and its jobs wait), where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up, with their bucket and domains, and when the scheduler last ran and its exit code.",
+            "What the Site runs (kind: rust or php), its Domains, GitHub repository and branch, its live Release and commit, whether auto-deploy is on, whether it answers on /up on the server, since when it is in maintenance mode if it is (visitors see a maintenance page while the app runs, and its jobs wait), where each Domain is on its way to answering /up over HTTPS (stage, tone: progress, attention, error or ok, what is happening or wrong in words, status and time), its page in the Console, and which optional Services (Queue, Scheduler, Realtime, Storage, CDN, Email) are set up, with their bucket and domains, when the scheduler last ran and its exit code, and which of its packages have known security holes (security_updates, null until the first check).",
             json!({}),
             &[],
         ),
@@ -369,6 +369,7 @@ async fn get_site(site: &Site) -> laravel::Result<Value> {
         "answers_up": response_ms.is_some(),
         "response_ms": response_ms,
         "domains_over_https": over_https,
+        "security_updates": site.package_check.as_ref().map(|check| check.0.for_agents()),
         "console_url": format!("{}/sites/{}", laravel::config().app.url.trim_end_matches('/'), site.name),
         "services": services,
     }))

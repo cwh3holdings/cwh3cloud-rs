@@ -28,6 +28,7 @@ pub mod passkeys;
 pub mod queue;
 pub mod realtime;
 pub mod scheduler;
+pub mod security_updates;
 pub mod server_caddy;
 pub mod server_cpu;
 pub mod server_memory;
