@@ -1,6 +1,6 @@
 import { Form, router } from '@inertiajs/react';
 import { Loader2 } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import { type AwsAccess, CheckAgain, CloudShellLink, CloudShellPaste } from '@/components/aws-paste';
 import { Callout } from '@/components/callout';
@@ -52,6 +52,11 @@ function Restarting({ name }: { name: string }) {
 }
 
 export default function ConsoleName({ console_name: name, arriving, domain, suggestion, has_aws_key, aws }: Props) {
+    // Once there is a name, the form stays away until someone asks for it.
+    const [isChanging, setIsChanging] = useState(false);
+    // Rename does nothing until the name is a different one.
+    const [typed, setTyped] = useState(name ?? '');
+
     return (
         <AppLayout
             title="Console name"
@@ -89,46 +94,77 @@ export default function ConsoleName({ console_name: name, arriving, domain, sugg
                     </Callout>
                 )}
 
-                <Form action="/server/name" method="put" className="w-full space-y-6">
-                    {({ errors, processing }) => (
-                        <>
-                            <FormField
-                                label="Name"
-                                name="name"
-                                key={arriving ?? name}
-                                defaultValue={arriving ?? name ?? ''}
-                                placeholder={suggestion ?? 'main-cloud'}
-                                required
-                                maxLength={32}
-                                autoComplete="off"
-                                spellCheck={false}
-                                description={
-                                    has_aws_key
-                                        ? 'Lowercase letters, digits and dashes. The Console checks that no other Console in your AWS account has it.'
-                                        : "Lowercase letters, digits and dashes. Without an AWS key the Console can't check whether another Console has it."
-                                }
-                                error={errors.name}
-                            />
-                            <Button type="submit" disabled={processing || arriving !== null}>
-                                {processing ? 'Saving…' : name === null ? 'Name this Console' : 'Rename'}
-                            </Button>
-                        </>
-                    )}
-                </Form>
-
-                <div className="space-y-2">
-                    {name === null && arriving === null && domain !== null && (
+                {arriving === null && name !== null && !isChanging && (
+                    <div className="space-y-3">
                         <Text>
-                            This Console goes by its domain, {domain}, in AWS. A name of its own stays the same if the
-                            domain ever changes.
+                            {name} is what marks this Console&apos;s things in AWS. It stays the same if the
+                            Console&apos;s domain changes.
                         </Text>
-                    )}
-                    <Text>
-                        Saving moves the label of the AWS users, buckets and CDNs this Console made to the new name,
-                        then restarts the Console. Your Sites keep running, and their files and addresses stay as they
-                        are.
-                    </Text>
-                </div>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                                setTyped(name);
+                                setIsChanging(true);
+                            }}
+                        >
+                            Change the name…
+                        </Button>
+                    </div>
+                )}
+
+                {arriving === null && (name === null || isChanging) && (
+                    <>
+                        <Form
+                            action="/server/name"
+                            method="put"
+                            onSuccess={() => setIsChanging(false)}
+                            className="w-full space-y-6"
+                        >
+                            {({ errors, processing }) => (
+                                <>
+                                    <FormField
+                                        label="Name"
+                                        name="name"
+                                        defaultValue={name ?? ''}
+                                        onChange={(event) => setTyped(event.target.value)}
+                                        placeholder={suggestion ?? 'main-cloud'}
+                                        required
+                                        maxLength={32}
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        description={
+                                            has_aws_key
+                                                ? 'Lowercase letters, digits and dashes. The Console checks that no other Console in your AWS account has it.'
+                                                : "Lowercase letters, digits and dashes. Without an AWS key the Console can't check whether another Console has it."
+                                        }
+                                        error={errors.name}
+                                    />
+                                    <Button
+                                        type="submit"
+                                        disabled={processing || typed.trim().toLowerCase() === (name ?? '')}
+                                    >
+                                        {processing ? 'Saving…' : name === null ? 'Name this Console' : 'Rename'}
+                                    </Button>
+                                </>
+                            )}
+                        </Form>
+
+                        <div className="space-y-2">
+                            {name === null && domain !== null && (
+                                <Text>
+                                    This Console goes by its domain, {domain}, in AWS. A name of its own stays the same
+                                    if the domain ever changes.
+                                </Text>
+                            )}
+                            <Text>
+                                Saving moves the label of the AWS users, buckets and CDNs this Console made to the new
+                                name, then restarts the Console. Your Sites keep running, and their files and addresses
+                                stay as they are.
+                            </Text>
+                        </div>
+                    </>
+                )}
             </div>
         </AppLayout>
     );
