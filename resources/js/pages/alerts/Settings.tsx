@@ -16,10 +16,13 @@ interface Props {
     email: string;
     outside_check_url: string | null;
     tested_at: string | null;
-    from_address: string | null;
+    /** Alerts come from `alerts@` this domain. */
+    from_domain: string | null;
+    /** Domains Amazon SES has verified for the Sites' email, so alerts can come from them right away. */
+    verified_domains: string[];
     /** Whether alerts can really be sent, and if not, what is missing (src/support/alerts/mod.rs). */
     sender:
-        | { state: 'no_aws_key' | 'not_set_up' | 'ready' }
+        | { state: 'no_aws_key' | 'not_set_up' | 'setting_up' | 'setup_failed' | 'ready' }
         | ({ state: 'unverified' } & SendingDomain)
         | { state: 'unknown'; reason: string };
     send_error: string | null;
@@ -61,7 +64,8 @@ export default function AlertSettings({
     email,
     outside_check_url,
     tested_at,
-    from_address,
+    from_domain,
+    verified_domains,
     sender,
     send_error,
     checked_at,
@@ -69,17 +73,18 @@ export default function AlertSettings({
 }: Props) {
     const [busy, setBusy] = useState(false);
     const isReady = sender.state === 'ready';
-    const isWaiting = sender.state === 'unverified';
+    const [domain, setDomain] = useState(from_domain ?? '');
+    const refreshMs = sender.state === 'unverified' ? 30_000 : sender.state === 'setting_up' ? 3_000 : null;
 
-    // Notices by itself when Amazon SES has verified the domain.
+    // Notices by itself when the sender has been set up and Amazon SES has verified its domain.
     useEffect(() => {
-        if (!isWaiting) {
+        if (refreshMs === null) {
             return;
         }
-        const timer = window.setInterval(() => router.reload({ only: ['sender'] }), 30_000);
+        const timer = window.setInterval(() => router.reload({ only: ['sender'] }), refreshMs);
 
         return () => window.clearInterval(timer);
-    }, [isWaiting]);
+    }, [refreshMs]);
 
     const visit = { preserveScroll: true, onStart: () => setBusy(true), onFinish: () => setBusy(false) };
 
@@ -94,9 +99,11 @@ export default function AlertSettings({
             }
         >
             <div className="w-full max-w-lg space-y-8">
-                {is_on && !isReady && (
+                {is_on && !isReady && sender.state !== 'setting_up' && (
                     <Callout variant="destructive" icon={<XCircle />} heading="Alerts can't reach you now">
-                        They start again once the Console can send email.
+                        {verified_domains.length > 0
+                            ? 'Choose a domain below that can already send, and save.'
+                            : 'They start again once the Console can send email.'}
                     </Callout>
                 )}
                 {sender.state === 'no_aws_key' && (
@@ -104,29 +111,21 @@ export default function AlertSettings({
                         The Console&apos;s .env has no AWS key, so it can&apos;t send email.
                     </Callout>
                 )}
-                {sender.state === 'not_set_up' && (
-                    <Callout variant="warning" heading="Set up the Console's email first">
-                        Alerts are sent with the Console&apos;s own Email Service.{' '}
-                        <TextLink href="/sites/console/email">Set it up on its Email page</TextLink>, as for any Site.
+                {sender.state === 'setting_up' && (
+                    <Callout heading="Setting up the sender">
+                        The Console is setting up its email with Amazon SES, which takes about a minute.
+                    </Callout>
+                )}
+                {sender.state === 'setup_failed' && (
+                    <Callout variant="destructive" icon={<XCircle />} heading="Setting up the sender failed">
+                        <TextLink href="/sites/console/email">See why on the Console&apos;s Email page</TextLink>, or
+                        save again to retry.
                     </Callout>
                 )}
                 {sender.state === 'unknown' && (
                     <Callout variant="warning" heading="Amazon SES couldn't say whether email can be sent">
                         {sender.reason} Reload this page to ask again.
                     </Callout>
-                )}
-                {sender.state === 'unverified' && (
-                    <div className="space-y-3 rounded-xl border p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <Heading>Verify {sender.domain} first</Heading>
-                            <Badge variant="amber">Not verified yet</Badge>
-                        </div>
-                        <Text>
-                            Alerts can be turned on once Amazon SES has verified the domain they come from. This page
-                            checks every 30 seconds.
-                        </Text>
-                        <DkimRecordsToAdd sending={sender} />
-                    </div>
                 )}
                 {isReady && send_error && (
                     <Callout variant="destructive" icon={<XCircle />} heading="The last alert couldn't be emailed">
@@ -144,13 +143,41 @@ export default function AlertSettings({
                                 defaultValue={email}
                                 required
                                 autoComplete="email"
-                                description={
-                                    from_address
-                                        ? `Alerts go to this address, from ${from_address}.`
-                                        : 'Alerts go to this address.'
-                                }
+                                description="Alerts go to this address."
                                 error={errors.email}
                             />
+                            <div className="space-y-2">
+                                <FormField
+                                    label="Send from"
+                                    name="from_domain"
+                                    value={domain}
+                                    onChange={(event) => setDomain(event.target.value)}
+                                    placeholder="example.com"
+                                    required
+                                    autoComplete="off"
+                                    autoCapitalize="none"
+                                    spellCheck={false}
+                                    description={`The domain alerts come from, as alerts@${domain || 'example.com'}. One in this AWS account's Route 53 needs no DNS work from you.`}
+                                    error={errors.from_domain}
+                                />
+                                {verified_domains.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <Text>Can send right away:</Text>
+                                        {verified_domains.map((verified) => (
+                                            <Button
+                                                key={verified}
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                aria-pressed={domain === verified}
+                                                onClick={() => setDomain(verified)}
+                                            >
+                                                {verified}
+                                            </Button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
                             <FormField
                                 label="Outside check (optional)"
                                 name="outside_check_url"
@@ -161,12 +188,38 @@ export default function AlertSettings({
                                 description="The server can't tell you that it is down itself. A service such as Healthchecks.io can: create a check there with a period of 1 minute and a grace time of 5 minutes, and paste its ping URL here."
                                 error={errors.outside_check_url}
                             />
-                            <Button type="submit" disabled={processing || !isReady}>
+                            <Button
+                                type="submit"
+                                disabled={processing || sender.state === 'no_aws_key' || sender.state === 'setting_up'}
+                            >
                                 {is_on ? 'Save' : 'Turn on alerts'}
                             </Button>
                         </>
                     )}
                 </Form>
+
+                {sender.state === 'unverified' && (
+                    <div className="space-y-3 rounded-xl border p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Heading>Waiting for {sender.domain}</Heading>
+                            <Badge variant="amber">Not verified yet</Badge>
+                        </div>
+                        <Text>
+                            Amazon SES has to verify {sender.domain} before alerts can come from it. This page checks
+                            every 30 seconds.{verified_domains.length > 0 && ' Or choose a verified domain above.'}
+                        </Text>
+                        {verified_domains.length > 0 ? (
+                            <details className="space-y-3">
+                                <summary className="cursor-pointer text-sm font-medium">
+                                    Verify {sender.domain} instead
+                                </summary>
+                                <DkimRecordsToAdd sending={sender} />
+                            </details>
+                        ) : (
+                            <DkimRecordsToAdd sending={sender} />
+                        )}
+                    </div>
+                )}
 
                 {is_on && (
                     <div className="space-y-3 rounded-xl border p-4">

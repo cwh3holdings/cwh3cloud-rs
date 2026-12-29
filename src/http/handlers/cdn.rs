@@ -133,7 +133,7 @@ async fn problem_with_domain(domain: &str) -> laravel::Result<Option<String>> {
 }
 
 /// Whether the text is a lowercase domain name with at least two labels, like cdn.example.com.
-fn is_domain(domain: &str) -> bool {
+pub(super) fn is_domain(domain: &str) -> bool {
     let labels: Vec<&str> = domain.split('.').collect();
     if labels.len() < 2 {
         return false;

@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::models::{Site, User};
-use crate::support::server_updates;
+use crate::support::{alerts, server_updates};
 
 pub struct HandleInertiaRequests;
 
@@ -34,12 +34,18 @@ impl inertia::Middleware for HandleInertiaRequests {
         // Always sent, so pages that refresh part of themselves see an update start and end.
         let server_updating = user.is_some() && server_updates::is_updating().await;
 
+        let alert_status = match user {
+            Some(_) => Some(alerts::status().await?),
+            None => None,
+        };
+
         Ok(props! {
             name => laravel::config().app.name.clone(),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
             auth => json!({ "user": user.map(|user| json!({ "name": user.name, "email": user.email })) }),
             site_names,
             sidebar_sites,
+            alert_status => inertia::always(alert_status),
             server_updating => inertia::always(server_updating),
         })
     }

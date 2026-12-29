@@ -42,7 +42,12 @@ fn aws(sending: u16) -> client::HttpFake {
 }
 
 fn aws_with(sending: u16, identity: &'static str, zones: &'static str) -> client::HttpFake {
-    client::fake()
+    with_aws(client::fake(), sending, identity, zones)
+}
+
+/// Adds the fakes to ones that go first.
+fn with_aws(http: client::HttpFake, sending: u16, identity: &'static str, zones: &'static str) -> client::HttpFake {
+    http
         .with(
             "https://sts.amazonaws.com/*",
             "<GetCallerIdentityResult><Account>111122223333</Account></GetCallerIdentityResult>",
@@ -227,14 +232,6 @@ async fn the_consoles_email_is_set_up_like_a_sites_and_sends_alerts(app: Applica
     let processes = process::fake();
     let http = aws(200);
 
-    // Before Email is set up, alerts can't be turned on.
-    app.put("/alerts/settings")
-        .from("/alerts/settings")
-        .acting_as(&user)
-        .form([("email", "ada@example.com"), ("outside_check_url", "")])
-        .await
-        .assert_redirect_back_with_errors(&["email"]);
-    assert!(AlertSettings::current().await?.is_none());
     app.get("/alerts/settings")
         .acting_as(&user)
         .await
@@ -278,7 +275,11 @@ async fn the_consoles_email_is_set_up_like_a_sites_and_sends_alerts(app: Applica
 
     app.put("/alerts/settings")
         .acting_as(&user)
-        .form([("email", "ada@example.com"), ("outside_check_url", "")])
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "example.com"),
+            ("outside_check_url", ""),
+        ])
         .await
         .assert_redirect_to("/alerts/settings");
     app.post("/alerts/settings/test")
@@ -304,7 +305,11 @@ async fn the_sandbox_needs_an_address_elsewhere_verified(app: Application) -> la
 
     app.put("/alerts/settings")
         .acting_as(&user)
-        .form([("email", "ada@example.net"), ("outside_check_url", "")])
+        .form([
+            ("email", "ada@example.net"),
+            ("from_domain", "example.com"),
+            ("outside_check_url", ""),
+        ])
         .await
         .assert_redirect_to("/alerts/settings");
 
@@ -341,7 +346,11 @@ async fn the_outside_check_must_be_an_https_address(app: Application) -> laravel
     app.put("/alerts/settings")
         .from("/alerts/settings")
         .acting_as(&user)
-        .form([("email", "ada@example.com"), ("outside_check_url", "http://127.0.0.1/")])
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "example.com"),
+            ("outside_check_url", "http://127.0.0.1/"),
+        ])
         .await
         .assert_redirect_back_with_errors(&["outside_check_url"]);
     assert!(AlertSettings::current().await?.is_none());
@@ -389,16 +398,20 @@ async fn an_unverified_domain_keeps_alerts_off_and_shows_the_records_to_add(app:
     app.put("/alerts/settings")
         .from("/alerts/settings")
         .acting_as(&user)
-        .form([("email", "ada@example.com"), ("outside_check_url", "")])
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "example.com"),
+            ("outside_check_url", ""),
+        ])
         .await
-        .assert_redirect_back_with_errors(&["email"]);
+        .assert_redirect_back_with_errors(&["from_domain"]);
     assert!(AlertSettings::current().await?.is_none());
 
     app.get("/alerts/settings")
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("from_address", "alerts@example.com")
+        .equals("from_domain", "example.com")
         .equals("sender.state", "unverified")
         .equals("sender.domain", "example.com")
         .equals("sender.is_in_route53", false)
@@ -409,6 +422,26 @@ async fn an_unverified_domain_keeps_alerts_off_and_shows_the_records_to_add(app:
         .await
         .assert_inertia()
         .equals("domains.0.is_in_route53", false);
+
+    // Another one starts being verified, but alerts stay off until it is.
+    let _processes = process::fake();
+    app.put("/alerts/settings")
+        .acting_as(&user)
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "Example.net"),
+            ("outside_check_url", ""),
+        ])
+        .await
+        .assert_redirect_to("/alerts/settings");
+    assert!(AlertSettings::current().await?.is_none());
+    app.get("/alerts/settings")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("from_domain", "example.net")
+        .equals("sender.state", "unverified")
+        .equals("sender.identity.records.0.name", "tokena._domainkey.example.net");
 
     Ok(())
 }
@@ -449,6 +482,118 @@ async fn the_alerts_page_lists_what_fired_and_says_when_alerts_arent_set_up(app:
         .acting_as(&user)
         .await
         .assert_redirect_to("/alerts/settings");
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn alerts_can_come_from_another_sites_verified_domain(app: Application) -> laravel::Result<()> {
+    const UNVERIFIED: &str =
+        r#"{"VerifiedForSendingStatus":false,"DkimAttributes":{"Status":"FAILED","Tokens":["tokena"]}}"#;
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    console_with_email().await?;
+    settings().await?;
+    let mut shop = create!(Site {
+        name: "shop",
+        repository: "example/shop",
+        domain: "shop.example.org",
+        port: 8101,
+    })
+    .await?;
+    laravel::model::update!(shop {
+        email_domains: laravel::db::Json(vec!["example.org".to_owned()]),
+    })
+    .await?;
+    let _processes = process::fake();
+    let http = client::fake()
+        .with(
+            "https://email.us-east-1.amazonaws.com/v2/email/identities/example.com",
+            UNVERIFIED,
+        )
+        .with(
+            "https://email.us-east-1.amazonaws.com/v2/email/identities/example.net",
+            UNVERIFIED,
+        );
+    let http = with_aws(
+        http,
+        200,
+        r#"{"VerifiedForSendingStatus":true,"DkimAttributes":{"Status":"SUCCESS","Tokens":[]}}"#,
+        ZONES,
+    );
+
+    // Alerts are on, but Amazon SES gave up on their domain: every page says so.
+    alerts::run().await?;
+    assert_eq!(outside_checks(&http), 0);
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("alert_status.is_on", true)
+        .equals("alert_status.is_failing", true);
+    app.get("/alerts/settings")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("from_domain", "example.com")
+        .equals("sender.state", "unverified")
+        .equals("verified_domains.0", "example.org")
+        .missing("verified_domains.1");
+
+    app.put("/alerts/settings")
+        .acting_as(&user)
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "example.org"),
+            ("outside_check_url", ""),
+        ])
+        .await
+        .assert_redirect_to("/alerts/settings");
+
+    // Its key may now send from the new domain, and only from that.
+    http.assert_sent(|request| {
+        let body = String::from_utf8_lossy(request.body()).into_owned();
+        body.contains("Action=PutUserPolicy")
+            && body.contains("%2A%40example.org")
+            && !body.contains("%2A%40example.com")
+    });
+    assert_eq!(
+        AlertSettings::current().await?.unwrap().from_address,
+        "alerts@example.org"
+    );
+    alerts::run().await?;
+    app.get("/alerts/settings")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("from_domain", "example.org")
+        .equals("sender.state", "ready")
+        .equals("alert_status.is_failing", false);
+
+    // Alerts that work aren't switched to a domain that can't send yet.
+    app.put("/alerts/settings")
+        .from("/alerts/settings")
+        .acting_as(&user)
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "example.net"),
+            ("outside_check_url", ""),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["from_domain"]);
+    app.put("/alerts/settings")
+        .from("/alerts/settings")
+        .acting_as(&user)
+        .form([
+            ("email", "ada@example.com"),
+            ("from_domain", "not a/domain"),
+            ("outside_check_url", ""),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["from_domain"]);
+    assert_eq!(
+        AlertSettings::current().await?.unwrap().from_address,
+        "alerts@example.org"
+    );
 
     Ok(())
 }

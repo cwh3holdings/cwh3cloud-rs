@@ -20,6 +20,7 @@ import {
     SidebarGroupLabel,
     SidebarHeader,
     SidebarMenu,
+    SidebarMenuBadge,
     SidebarMenuButton,
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
@@ -34,6 +35,20 @@ function initials(name: string): string {
         .slice(0, 2)
         .map((part) => part[0]?.toUpperCase())
         .join('');
+}
+
+/** What needs a look on the Alerts page: that alerts can't be sent, how many are open, or that they're off. */
+function AlertsBadge({ status }: { status: SharedProps['alert_status'] }) {
+    const isRed = status !== null && (status.is_failing || status.open > 0);
+    if (!status || (!isRed && status.is_on)) {
+        return null;
+    }
+
+    return (
+        <SidebarMenuBadge className={isRed ? 'bg-red-600 text-white! dark:bg-red-500' : 'text-zinc-500'}>
+            {status.is_failing ? 'Not working' : status.open > 0 ? status.open : 'Off'}
+        </SidebarMenuBadge>
+    );
 }
 
 export function AppSidebar() {
@@ -77,6 +92,7 @@ export function AppSidebar() {
                                     <span>Alerts</span>
                                 </Link>
                             </SidebarMenuButton>
+                            <AlertsBadge status={props.alert_status} />
                         </SidebarMenuItem>
                         <SidebarMenuItem>
                             <SidebarMenuButton asChild isActive={url === '/sites/create'}>

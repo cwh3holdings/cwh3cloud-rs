@@ -72,6 +72,8 @@ pub struct State {
     /// Why the last email wasn't sent, until one is.
     pub send_error: Option<String>,
     pub send_failed_at: Option<i64>,
+    /// Whether alerts are on but their sender can't send, such as while its domain isn't verified.
+    pub sender_is_broken: bool,
     /// When the checks that don't run every minute last ran.
     pub slow_checks: BTreeMap<String, i64>,
 }

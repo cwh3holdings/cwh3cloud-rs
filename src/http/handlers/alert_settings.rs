@@ -3,7 +3,8 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::models::{AlertSettings, User};
+use super::cdn::is_domain;
+use crate::models::{AlertSettings, Site, User};
 use crate::support::alerts::{self, Limits, Sender, SenderState};
 use crate::support::aws::{Aws, Refusal};
 use crate::support::site_email::{Account, SiteEmail};
@@ -14,6 +15,9 @@ pub struct UpdateAlerts {
     #[transform(lowercase)]
     #[validate(required, email, max_length(255))]
     email: String,
+    /// Alerts come from `alerts@` this domain.
+    #[validate(required, max_length(253))]
+    from_domain: String,
     #[validate(max_length(2000))]
     outside_check_url: Option<String>,
 }
@@ -28,7 +32,8 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
             email => settings.as_ref().map_or_else(|| user.email.clone(), |settings| settings.email.clone()),
             outside_check_url => settings.as_ref().and_then(|settings| settings.outside_check_url.clone()),
             tested_at => settings.as_ref().and_then(|settings| settings.tested_at),
-            from_address => alerts::from_address().await?,
+            from_domain => alerts::from_address().await?.and_then(|address| address.split_once('@').map(|(_, domain)| domain.to_owned())),
+            verified_domains => alerts::verified_domains().await?,
             sender => alerts::sender_state().await?,
             send_error => state.send_error,
             checked_at => state.checked_at,
@@ -41,8 +46,9 @@ fn sending_domain(settings: &AlertSettings) -> Option<&str> {
     settings.from_address.split_once('@').map(|(_, domain)| domain)
 }
 
-/// Saves where alerts go. Refused until the Console's Email Service can send them, so that alerts are
-/// never on without reaching anyone.
+/// Saves where alerts go and which domain they come from. Alerts are turned on only once Amazon SES has
+/// verified that domain, so that they are never on without reaching anyone. Until then this only
+/// starts verifying it.
 pub async fn update(
     _user: Authenticated<User>,
     session: Session,
@@ -59,26 +65,51 @@ pub async fn update(
     {
         invalid!(outside_check_url => "Enter the check's full address, starting with https://.");
     }
-    let Some(from_address) = alerts::from_address().await? else {
-        invalid!(email => "The Console doesn't know its own domain. Set APP_URL in its .env first.");
-    };
-    match alerts::sender_state().await? {
-        SenderState::Ready => {}
-        SenderState::NoAwsKey => {
-            invalid!(email => "Alerts can't be turned on yet: the Console has no AWS key to send email with.");
-        }
-        SenderState::NotSetUp => {
-            invalid!(email => "Alerts can't be turned on yet: set up the Console's email first.");
-        }
-        SenderState::Unverified(sending) => {
-            invalid!(email => format!("Alerts can't be turned on yet: Amazon SES hasn't verified {} to send from.", sending.domain));
-        }
-        SenderState::Unknown { reason } => {
-            invalid!(email => format!("Alerts can't be turned on yet: Amazon SES couldn't say whether email can be sent. {reason}"));
-        }
+    let from_domain = form.from_domain.trim().trim_end_matches('.').to_lowercase();
+    if !is_domain(&from_domain) {
+        invalid!(from_domain => "Enter a domain, such as example.com.");
     }
+    let Some(mut console) = Site::first_where(Site::name.eq(Site::CONSOLE)).await? else {
+        invalid!(from_domain => "The Console isn't listed as a Site yet, so its email can't be set up.");
+    };
+    let Some(aws) = Aws::from_config() else {
+        invalid!(from_domain => "The Console has no AWS key, so it can't send email.");
+    };
+    if !console.can_use_email() || console.is_setting_up_email() {
+        invalid!(from_domain => "The Console's email is still being set up. Try again in a minute.");
+    }
+    let is_verified = match SiteEmail::new(aws).identity(&from_domain).await {
+        Ok(identity) => identity.is_some_and(|identity| identity.verified),
+        Err(refusal) => {
+            invalid!(from_domain => format!("Amazon SES couldn't say whether {from_domain} can send email. {refusal}"));
+        }
+    };
+    let state = alerts::sender_state().await?;
+    let is_set_up_with_it = console.email_domains.0.first() == Some(&from_domain)
+        && !matches!(state, SenderState::NotSetUp | SenderState::SetupFailed);
+    let current = AlertSettings::current().await?;
+    if !is_verified {
+        if is_set_up_with_it {
+            invalid!(from_domain => format!("Amazon SES hasn't verified {from_domain} yet, so alerts can't come from it."));
+        }
+        if current.is_some() && state == SenderState::Ready {
+            invalid!(from_domain => format!(
+                "Amazon SES hasn't verified {from_domain} yet, so your alerts would stop. To switch to it anyway, turn off emails first."
+            ));
+        }
+        alerts::send_from(&mut console, &from_domain).await?;
+        session.flash(
+            "status",
+            format!("Amazon SES has to verify {from_domain} first. This page shows when it has, and then alerts can be turned on."),
+        );
+        return Ok(redirect!(show));
+    }
+    if !is_set_up_with_it {
+        alerts::send_from(&mut console, &from_domain).await?;
+    }
+    let from_address = alerts::address_at(&from_domain);
 
-    let settings = match AlertSettings::current().await? {
+    let settings = match current {
         Some(mut settings) => {
             let is_same = settings.email == email && settings.from_address == from_address;
             let tested_at = settings.tested_at.filter(|_| is_same);
