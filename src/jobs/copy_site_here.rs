@@ -166,6 +166,16 @@ async fn load(site_move: &mut SiteMove, handover: &Handover) -> laravel::Result<
         return Ok(Err(reason));
     }
     log(site_move, "Copied its .env, with this server's database settings.").await?;
+    let settings = site_move::build_settings(&handover.env);
+    if !settings.is_empty() {
+        let line = format!(
+            "Its pages are built on GitHub, which doesn't have the .env. If they use {}, add them with their values at \
+             https://github.com/{}/settings/variables/actions, then push a commit.",
+            settings.join(", "),
+            facts.repository
+        );
+        log(site_move, &line).await?;
+    }
 
     // The links are secrets: they go in on stdin and are never logged.
     let result = Process::new(["sudo", "-n", RECEIVE_SCRIPT, &site.name])
