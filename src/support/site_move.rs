@@ -11,6 +11,7 @@ use crate::http::handlers::domains;
 use crate::http::handlers::sites::{RESERVED_NAMES, repository_problem};
 use crate::models::{Site, SiteKind, SiteMove};
 use crate::support::aws::{Aws, encode};
+use crate::support::github::BuildProgress;
 use crate::support::{github, route53, server_packages, shared_server, site_environment};
 
 /// The small workflow that has GitHub publish a PHP Site's Builds, and where it goes in the repo.
@@ -340,6 +341,8 @@ pub fn build_settings(env: &str) -> Vec<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
+    /// Something that finishes by itself, such as a Build. Nothing can be copied before then.
+    Waiting,
     Ok,
     /// Worth knowing, but it doesn't stop the move.
     Note,
@@ -371,6 +374,11 @@ pub struct NewFile {
 }
 
 impl Check {
+    /// Whether the Site can't be copied or switched over while the check says this.
+    pub fn is_blocking(&self) -> bool {
+        matches!(self.state, CheckState::Problem | CheckState::Waiting)
+    }
+
     fn new(label: &'static str, state: CheckState, detail: impl Into<String>) -> Self {
         Self {
             label,
@@ -470,6 +478,7 @@ async fn build_check(facts: &Facts) -> Check {
         let newest = repository.latest_build(github::BUILD_ASSET, &facts.branch).await?;
         // The name to add the build file under, or `None` when the repo already has it.
         let mut missing = None;
+        let mut progress = BuildProgress::Missing;
         if live.is_none() && newest.is_none() {
             for path in BUILD_WORKFLOW_PATHS {
                 match repository.file(path, &facts.branch).await? {
@@ -481,8 +490,11 @@ async fn build_check(facts: &Facts) -> Check {
                     None => missing = missing.or(Some(path)),
                 }
             }
+            if missing.is_none() {
+                progress = repository.build_progress(&facts.branch).await?;
+            }
         }
-        Ok::<_, laravel::Error>((live.is_some(), newest.is_some(), missing))
+        Ok::<_, laravel::Error>((live.is_some(), newest.is_some(), missing, progress))
     };
 
     match found.await {
@@ -491,7 +503,7 @@ async fn build_check(facts: &Facts) -> Check {
             CheckState::Ok,
             "GitHub Actions has built the commit that is live now.",
         ),
-        Ok((false, true, _)) => Check::new(
+        Ok((false, true, ..)) => Check::new(
             LABEL,
             CheckState::Note,
             format!(
@@ -500,23 +512,53 @@ async fn build_check(facts: &Facts) -> Check {
                 facts.branch
             ),
         ),
-        Ok((false, false, None)) => Check {
-            link: Some(CheckLink {
+        Ok((false, false, None, progress)) => {
+            let on_github = CheckLink {
                 label: "See it on GitHub",
                 url: format!("https://github.com/{}/actions", facts.repository),
-            }),
-            ..Check::new(
-                LABEL,
-                CheckState::Problem,
-                format!(
-                    "The repo has its build file, but GitHub hasn't published a Build from {} yet. That takes a few \
-                     minutes after a push. If it failed, open it on GitHub to see why. Most often a PHP package has a \
-                     security hole and needs an update.",
-                    facts.branch
+            };
+            let (state, detail, link) = match progress {
+                BuildProgress::Running => (
+                    CheckState::Waiting,
+                    "GitHub is building the app, which takes a few minutes. This page checks by itself.".to_owned(),
+                    on_github,
                 ),
-            )
-        },
-        Ok((false, false, Some(path))) => {
+                BuildProgress::Failed {
+                    reason,
+                    has_update: true,
+                } => (
+                    CheckState::Problem,
+                    format!(
+                        "GitHub couldn't build the app. {reason} The button opens it on GitHub: press Create pull \
+                         request, then Merge pull request. GitHub then builds the app again, and this page carries on \
+                         by itself. The Site may also be deployed again where it runs now."
+                    ),
+                    CheckLink {
+                        label: "Merge the update",
+                        url: update_url(&facts.repository, &facts.branch),
+                    },
+                ),
+                BuildProgress::Failed { reason, .. } => (
+                    CheckState::Problem,
+                    format!("GitHub couldn't build the app. {reason}"),
+                    on_github,
+                ),
+                BuildProgress::Missing => (
+                    CheckState::Problem,
+                    format!(
+                        "GitHub hasn't published a Build of the newest commit on {}. See on GitHub whether it failed. \
+                         The next push to {0} builds it again.",
+                        facts.branch
+                    ),
+                    on_github,
+                ),
+            };
+            Check {
+                link: Some(link),
+                ..Check::new(LABEL, state, detail)
+            }
+        }
+        Ok((false, false, Some(path), _)) => {
             let file = build_file(path, &facts.branch);
             Check {
                 link: Some(CheckLink {
@@ -565,6 +607,17 @@ fn new_file_url(repository: &str, branch: &str, file: &NewFile) -> String {
         branch.join("/"),
         encode(file.path),
         encode(&file.content)
+    )
+}
+
+/// GitHub's page for a pull request that merges the update its build workflow prepared.
+fn update_url(repository: &str, branch: &str) -> String {
+    let path = |branch: &str| branch.split('/').map(encode).collect::<Vec<_>>().join("/");
+
+    format!(
+        "https://github.com/{repository}/compare/{}...{}?expand=1",
+        path(branch),
+        path(&github::update_branch(branch))
     )
 }
 

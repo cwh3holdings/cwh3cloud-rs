@@ -1,4 +1,5 @@
 import { Link, router } from '@inertiajs/react';
+import { Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { type AwsAccess, CheckAgain, CloudShellLink, CloudShellPaste } from '@/components/aws-paste';
@@ -23,7 +24,7 @@ import { cn } from '@/lib/utils';
 
 type Check = {
     label: string;
-    state: 'ok' | 'note' | 'problem';
+    state: 'ok' | 'note' | 'waiting' | 'problem';
     detail: string;
     link: { label: string; url: string } | null;
     /** A file to add to the repo. */
@@ -58,8 +59,8 @@ type Props = {
     switch_over: { aws: AwsAccess; problem: string | null } | null;
 };
 
-const CHECK_COLORS = { ok: 'green', note: 'amber', problem: 'red' } as const;
-const CHECK_LABELS = { ok: 'OK', note: 'Note', problem: 'Fix first' };
+const CHECK_COLORS = { ok: 'green', note: 'amber', waiting: 'blue', problem: 'red' } as const;
+const CHECK_LABELS = { ok: 'OK', note: 'Note', waiting: 'Verifying', problem: 'Fix first' };
 
 function CheckList({ checks }: { checks: Check[] }) {
     return (
@@ -70,7 +71,12 @@ function CheckList({ checks }: { checks: Check[] }) {
                         <p className="font-medium text-zinc-800 dark:text-white">{check.label}</p>
                         <Text>{check.detail}</Text>
                         {check.link && (
-                            <Button asChild size="sm" variant={check.file ? 'default' : 'outline'} className="mt-2">
+                            <Button
+                                asChild
+                                size="sm"
+                                variant={check.file || check.link.label === 'Merge the update' ? 'default' : 'outline'}
+                                className="mt-2"
+                            >
                                 <a href={check.link.url} target="_blank" rel="noreferrer">
                                     {check.link.label}
                                 </a>
@@ -86,6 +92,7 @@ function CheckList({ checks }: { checks: Check[] }) {
                         )}
                     </div>
                     <Badge variant={CHECK_COLORS[check.state]} className="ms-auto shrink-0">
+                        {check.state === 'waiting' && <Loader2 className="animate-spin" />}
                         {CHECK_LABELS[check.state]}
                     </Badge>
                 </li>
@@ -314,12 +321,16 @@ export default function Show({
     const [checking, setChecking] = useState(false);
     const movePage = `https://${site_move.from_console}/sites/${site_move.site_name}/move`;
     const problems = checks.filter((check) => check.state === 'problem').length;
+    const isVerifying = checks.some((check) => check.state === 'waiting');
+    const isBlocked = problems > 0 || isVerifying;
 
     const isDeploying = deployment_status === 'queued' || deployment_status === 'running';
     const isMoving = state === 'waiting' || state === 'copying' || state === 'switching' || isDeploying;
 
     // GitHub takes a few minutes to build.
-    const waitsForBuild = checks.some((check) => check.label === 'Build' && check.state === 'problem');
+    const waitsForBuild = checks.some(
+        (check) => check.label === 'Build' && (check.state === 'waiting' || check.state === 'problem'),
+    );
     const interval = isMoving ? 3000 : waitsForBuild ? 15000 : null;
 
     useEffect(() => {
@@ -378,8 +389,8 @@ export default function Show({
                 {facts && (
                     <div className={cn(panel, 'space-y-3')}>
                         <SectionHeader title="Can this server take it?">
-                            <Badge variant={problems > 0 ? 'red' : 'green'}>
-                                {problems > 0 ? `${problems} to fix first` : 'Yes'}
+                            <Badge variant={problems > 0 ? 'red' : isVerifying ? 'blue' : 'green'}>
+                                {problems > 0 ? `${problems} to fix first` : isVerifying ? 'Verifying' : 'Yes'}
                             </Badge>
                         </SectionHeader>
                         <Text>
@@ -396,7 +407,7 @@ export default function Show({
                         has_trial_copy={has_trial_copy}
                         deployment_status={deployment_status}
                         movePage={movePage}
-                        canCopy={state === 'approved' && problems === 0}
+                        canCopy={state === 'approved' && !isBlocked}
                     />
                 )}
 
@@ -404,7 +415,7 @@ export default function Show({
                     <SwitchOver
                         site_move={site_move}
                         switch_over={switch_over}
-                        canSwitch={state === 'approved' && problems === 0 && may_copy}
+                        canSwitch={state === 'approved' && !isBlocked && may_copy}
                     />
                 )}
 
