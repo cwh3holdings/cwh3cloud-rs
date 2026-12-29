@@ -242,6 +242,80 @@ async fn what_stands_in_the_way_is_named(app: Application) -> laravel::Result<()
     Ok(())
 }
 
+/// The Build check of a repo without Builds, given its two possible workflow files.
+async fn build_check_with(app: &Application, build: Option<&str>, other: Option<&str>) -> laravel::Result<Value> {
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+    let site_move = a_move().await?;
+    let file = |content: Option<&str>| match content {
+        Some(content) => client::response().body(content.to_owned()),
+        None => client::response().status(404),
+    };
+    let _http = with_builds(fake_repository(true, false), false, false)
+        .with(
+            "api.github.com/repos/example/shop/contents/.github/workflows/build.yml?*",
+            file(build),
+        )
+        .with(
+            "api.github.com/repos/example/shop/contents/.github/workflows/cwh3-build.yml?*",
+            file(other),
+        )
+        .with(
+            "api.github.com/repos/example/shop",
+            client::response().json(json!({"private": true})),
+        )
+        .with(
+            "https://old.example.com/moves/site",
+            client::response().json(approved()),
+        );
+
+    let page = app.get(format!("/moves/{}", site_move.id)).acting_as(&user).await;
+    let checks = page
+        .assert_ok()
+        .assert_inertia()
+        .prop("checks")
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(checks
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["label"] == "Build"))
+        .cloned()
+        .unwrap_or_default())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_repo_without_the_build_file_can_add_it_from_the_page(app: Application) -> laravel::Result<()> {
+    let check = build_check_with(&app, None, None).await?;
+    assert_eq!(check["state"], "problem", "{check}");
+    assert_eq!(check["file"]["path"], ".github/workflows/build.yml");
+    let url = check["link"]["url"].as_str().unwrap_or_default();
+    assert!(
+        url.starts_with("https://github.com/example/shop/new/main?filename="),
+        "{url}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_build_yml_that_does_something_else_is_left_alone(app: Application) -> laravel::Result<()> {
+    let check = build_check_with(&app, Some("name: Build the mobile app"), None).await?;
+    assert_eq!(check["file"]["path"], ".github/workflows/cwh3-build.yml", "{check}");
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn a_repo_with_the_build_file_waits_for_github(app: Application) -> laravel::Result<()> {
+    let workflow = "uses: cwh3holdings/cwh3cloud-rs/.github/workflows/build-php-site.yml@main";
+    let check = build_check_with(&app, None, Some(workflow)).await?;
+    assert_eq!(check["state"], "problem", "{check}");
+    assert!(check["file"].is_null(), "{check}");
+    assert_eq!(check["link"]["url"], "https://github.com/example/shop/actions");
+
+    Ok(())
+}
+
 #[laravel::test(app = app_with_aws)]
 async fn a_move_can_be_cancelled(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_two_factor(SECRET).create().await?;

@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use crate::http::handlers::domains;
 use crate::http::handlers::sites::{RESERVED_NAMES, repository_problem};
 use crate::models::{Site, SiteKind, SiteMove};
-use crate::support::aws::Aws;
+use crate::support::aws::{Aws, encode};
 use crate::support::{github, route53, server_packages, shared_server, site_environment};
 
-/// Where a repository gets the workflow that publishes its Builds.
-const BUILD_TEMPLATE: &str = "https://github.com/cwh3holdings/cwh3cloud-rs/tree/main/templates";
+/// The small workflow that has GitHub publish a PHP Site's Builds, and where it goes in the repo.
+const BUILD_WORKFLOW: &str = include_str!("../../templates/site-php/.github/workflows/build.yml");
+/// The second name is for a repo whose `build.yml` does something else.
+const BUILD_WORKFLOW_PATHS: [&str; 2] = [".github/workflows/build.yml", ".github/workflows/cwh3-build.yml"];
 
 /// Free disk space to keep after a Site has moved in.
 const SPARE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -323,6 +325,18 @@ pub async fn old_address(aws: &Aws, facts: &Facts) -> Result<String, String> {
     Ok(address)
 }
 
+/// The names of the settings Vite writes into the frontend while it is built, which are empty in a
+/// Build unless the repo has them as variables on GitHub. One that only repeats another setting, such
+/// as `VITE_APP_NAME="${APP_NAME}"`, counts too, because GitHub doesn't have that one either.
+pub fn build_settings(env: &str) -> Vec<String> {
+    site_environment::parse(&site_environment::normalize(env))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, value)| name.starts_with("VITE_") && !value.is_empty())
+        .map(|(name, _)| name)
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
@@ -339,7 +353,21 @@ pub struct Check {
     pub label: &'static str,
     pub state: CheckState,
     pub detail: String,
-    pub link: Option<&'static str>,
+    pub link: Option<CheckLink>,
+    /// A file to add to the repo, when that is what the check needs.
+    pub file: Option<NewFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CheckLink {
+    pub label: &'static str,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NewFile {
+    pub path: &'static str,
+    pub content: String,
 }
 
 impl Check {
@@ -349,6 +377,7 @@ impl Check {
             state,
             detail: detail.into(),
             link: None,
+            file: None,
         }
     }
 }
@@ -439,16 +468,30 @@ async fn build_check(facts: &Facts) -> Check {
             None => None,
         };
         let newest = repository.latest_build(github::BUILD_ASSET, &facts.branch).await?;
-        Ok::<_, laravel::Error>((live.is_some(), newest.is_some()))
+        // The name to add the build file under, or `None` when the repo already has it.
+        let mut missing = None;
+        if live.is_none() && newest.is_none() {
+            for path in BUILD_WORKFLOW_PATHS {
+                match repository.file(path, &facts.branch).await? {
+                    Some(workflow) if is_build_workflow(&workflow) => {
+                        missing = None;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => missing = missing.or(Some(path)),
+                }
+            }
+        }
+        Ok::<_, laravel::Error>((live.is_some(), newest.is_some(), missing))
     };
 
     match found.await {
-        Ok((true, _)) => Check::new(
+        Ok((true, ..)) => Check::new(
             LABEL,
             CheckState::Ok,
             "GitHub Actions has built the commit that is live now.",
         ),
-        Ok((false, true)) => Check::new(
+        Ok((false, true, _)) => Check::new(
             LABEL,
             CheckState::Note,
             format!(
@@ -457,24 +500,71 @@ async fn build_check(facts: &Facts) -> Check {
                 facts.branch
             ),
         ),
-        Ok((false, false)) => Check {
-            link: Some(BUILD_TEMPLATE),
+        Ok((false, false, None)) => Check {
+            link: Some(CheckLink {
+                label: "See it on GitHub",
+                url: format!("https://github.com/{}/actions", facts.repository),
+            }),
             ..Check::new(
                 LABEL,
                 CheckState::Problem,
                 format!(
-                    "GitHub Actions hasn't built this Site from {}. Add the Build workflow to the repo, push it and \
-                     wait for its release.",
+                    "The repo has its build file, but GitHub hasn't published a Build from {} yet. That takes a few \
+                     minutes after a push. If it failed, GitHub says why.",
                     facts.branch
                 ),
             )
         },
+        Ok((false, false, Some(path))) => {
+            let file = build_file(path, &facts.branch);
+            Check {
+                link: Some(CheckLink {
+                    label: "Add the build file",
+                    url: new_file_url(&facts.repository, &facts.branch, &file),
+                }),
+                file: Some(file),
+                ..Check::new(
+                    LABEL,
+                    CheckState::Problem,
+                    "This server runs apps that GitHub has built, so the repo needs one small file. The button opens it \
+                     on GitHub, filled in: press Commit changes there, and this page carries on by itself.",
+                )
+            }
+        }
         Err(_) => Check::new(
             LABEL,
             CheckState::Problem,
             "GitHub couldn't be reached. Try again in a minute.",
         ),
     }
+}
+
+/// Whether a workflow publishes Builds, by calling the shared one or with steps of its own.
+fn is_build_workflow(workflow: &str) -> bool {
+    workflow.contains("build-php-site.yml") || workflow.contains(github::BUILD_ASSET)
+}
+
+/// The build workflow for a Site that deploys from `branch`.
+fn build_file(path: &'static str, branch: &str) -> NewFile {
+    let branch = serde_json::Value::from(branch);
+
+    NewFile {
+        path,
+        content: BUILD_WORKFLOW.replace("branches: [main]", &format!("branches: [{branch}]")),
+    }
+}
+
+/// GitHub's page for adding a file, already filled in. The Console's own GitHub access is read-only,
+/// so a person commits it.
+fn new_file_url(repository: &str, branch: &str, file: &NewFile) -> String {
+    let branch: Vec<String> = branch.split('/').map(encode).collect();
+
+    format!(
+        "https://github.com/{repository}/new/{}?filename={}&value={}",
+        branch.join("/"),
+        encode(file.path),
+        encode(&file.content)
+    )
 }
 
 async fn packages_check(facts: &Facts) -> Check {
@@ -562,6 +652,26 @@ mod tests {
         assert_eq!(disk_check(Some(500 * MB), Some(&disk(3048))).state, CheckState::Ok);
         assert_eq!(disk_check(Some(500 * MB), Some(&disk(3047))).state, CheckState::Problem);
         assert_eq!(disk_check(None, Some(&disk(3048))).state, CheckState::Note);
+    }
+
+    #[test]
+    fn the_build_file_opens_filled_in_for_the_sites_branch() {
+        let file = build_file(BUILD_WORKFLOW_PATHS[0], "release/v2");
+        assert!(is_build_workflow(&file.content));
+        assert!(file.content.contains("branches: [\"release/v2\"]"));
+
+        let url = new_file_url("example/shop", "release/v2", &file);
+        assert!(url.starts_with(
+            "https://github.com/example/shop/new/release/v2?filename=.github%2Fworkflows%2Fbuild.yml&value=%23%20"
+        ));
+        // GitHub refuses addresses over about 8,000 characters.
+        assert!(url.len() < 4000, "{}", url.len());
+    }
+
+    #[test]
+    fn names_the_settings_a_build_needs_from_github() {
+        let env = "APP_NAME=Shop\nVITE_APP_NAME=\"${APP_NAME}\"\nVITE_EMPTY=\nVITE_MAP_KEY=abc\n";
+        assert_eq!(build_settings(env), ["VITE_APP_NAME", "VITE_MAP_KEY"]);
     }
 
     #[test]

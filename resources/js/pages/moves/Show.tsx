@@ -2,6 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { type AwsAccess, CheckAgain, CloudShellLink, CloudShellPaste } from '@/components/aws-paste';
+import { CopyBlock } from '@/components/copy-block';
 import { AppLayout } from '@/components/layouts';
 import { panel, SectionHeader, Text, TextLink } from '@/components/typography';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -20,7 +21,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
-type Check = { label: string; state: 'ok' | 'note' | 'problem'; detail: string; link: string | null };
+type Check = {
+    label: string;
+    state: 'ok' | 'note' | 'problem';
+    detail: string;
+    link: { label: string; url: string } | null;
+    /** A file to add to the repo. */
+    file: { path: string; content: string } | null;
+};
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed';
 
@@ -60,14 +68,22 @@ function CheckList({ checks }: { checks: Check[] }) {
                 <li key={check.label} className="flex items-start gap-3 py-3">
                     <div className="space-y-1">
                         <p className="font-medium text-zinc-800 dark:text-white">{check.label}</p>
-                        <Text>
-                            {check.detail}{' '}
-                            {check.link && (
-                                <TextLink href={check.link} target="_blank" rel="noreferrer">
-                                    See the workflow
-                                </TextLink>
-                            )}
-                        </Text>
+                        <Text>{check.detail}</Text>
+                        {check.link && (
+                            <Button asChild size="sm" variant={check.file ? 'default' : 'outline'} className="mt-2">
+                                <a href={check.link.url} target="_blank" rel="noreferrer">
+                                    {check.link.label}
+                                </a>
+                            </Button>
+                        )}
+                        {check.file && (
+                            <details className="pt-2">
+                                <summary className="cursor-pointer text-muted-foreground">
+                                    Or add {check.file.path} yourself
+                                </summary>
+                                <CopyBlock text={check.file.content} />
+                            </details>
+                        )}
                     </div>
                     <Badge variant={CHECK_COLORS[check.state]} className="ms-auto shrink-0">
                         {CHECK_LABELS[check.state]}
@@ -302,14 +318,18 @@ export default function Show({
     const isDeploying = deployment_status === 'queued' || deployment_status === 'running';
     const isMoving = state === 'waiting' || state === 'copying' || state === 'switching' || isDeploying;
 
+    // GitHub takes a few minutes to build.
+    const waitsForBuild = checks.some((check) => check.label === 'Build' && check.state === 'problem');
+    const interval = isMoving ? 3000 : waitsForBuild ? 15000 : null;
+
     useEffect(() => {
-        if (!isMoving) {
+        if (interval === null) {
             return;
         }
-        const timer = window.setInterval(() => router.reload(), 3000);
+        const timer = window.setInterval(() => router.reload(), interval);
 
         return () => window.clearInterval(timer);
-    }, [isMoving]);
+    }, [interval]);
 
     const checkAgain = () => router.reload({ onStart: () => setChecking(true), onFinish: () => setChecking(false) });
 
