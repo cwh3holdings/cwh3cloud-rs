@@ -18,6 +18,7 @@ use crate::support::shared_server::console_domain;
 use crate::support::site_aws::{self, SiteAws};
 use crate::support::site_cdn::SiteCdn;
 use crate::support::site_email::SiteEmail;
+use crate::support::site_environment;
 use crate::support::site_storage::SiteStorage;
 
 /// The setting in the Console's `.env` that holds its name.
@@ -33,6 +34,21 @@ pub fn chosen() -> Option<String> {
         .console_name
         .clone()
         .filter(|name| !name.is_empty())
+}
+
+/// The name saved in the Console's `.env` when this process doesn't have it yet, because the
+/// Console is about to restart with it.
+pub async fn arriving() -> Option<String> {
+    let env = console_env_file::read().await.ok()?;
+    let saved = site_environment::parse(&env)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key == KEY)
+        .map(|(_, name)| name)
+        .filter(|name| !name.is_empty())?;
+
+    (chosen().as_deref() != Some(saved.as_str())).then_some(saved)
 }
 
 /// What marks this Console's things in AWS: its name, or its domain while it has none.

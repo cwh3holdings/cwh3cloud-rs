@@ -447,3 +447,49 @@ async fn a_named_console_shows_the_paste_that_renames_its_aws_user(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_aws)]
+async fn the_page_waits_until_the_console_has_restarted_with_its_name(app: Application) -> laravel::Result<()> {
+    let http = client::fake();
+    let _processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-env console show",
+        format!("{ENV}CONSOLE_NAME=main-cloud\n").as_str(),
+    );
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+
+    app.get("/server/name")
+        .acting_as(&user)
+        .with_session(confirmed_password())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("arriving", "main-cloud")
+        .equals("aws", serde_json::Value::Null);
+    app.get("/server/name/restarting")
+        .acting_as(&user)
+        .with_session(confirmed_password())
+        .await
+        .assert_ok()
+        .assert_see("true");
+    http.assert_sent_count(0);
+
+    Ok(())
+}
+
+#[laravel::test(app = named_app)]
+async fn a_restarted_console_no_longer_waits(app: Application) -> laravel::Result<()> {
+    let _processes = process::fake().with(
+        "sudo -n /opt/cwh3/bin/cwh3-site-env console show",
+        format!("{ENV}CONSOLE_NAME=main-cloud\n").as_str(),
+    );
+    let user = User::factory().with_two_factor(SECRET).create().await?;
+
+    app.get("/server/name/restarting")
+        .acting_as(&user)
+        .with_session(confirmed_password())
+        .await
+        .assert_ok()
+        .assert_see("false");
+
+    Ok(())
+}
