@@ -642,13 +642,39 @@ async fn the_old_key_stays_when_the_site_doesnt_take_the_new_one(app: Applicatio
     let world = World::new();
     world.lock().unwrap().owner = Some(CONSOLE.to_owned());
     let _http = fake(&world);
-    let _processes = server_with_env(process::result().output("Saved the .env.\n").exit_code(1));
+    let processes = server_with_env(process::result().output("Saved the .env.\n").exit_code(1));
 
     app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
 
     let site_move = SiteMove::query().first_or_fail().await?;
     assert_eq!(site_move.key_status, Some(SetupStatus::Failed));
     assert_eq!(world.lock().unwrap().keys, ["AKIAOLD", NEW_KEY]);
+    drop(processes);
+
+    // The next try goes on with the key the Site has by now, and restarts it before the old one goes.
+    let processes = process::fake()
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-env shop show",
+            format!("AWS_ACCESS_KEY_ID={NEW_KEY}\n"),
+        )
+        .with(
+            "sudo -n /opt/cwh3/bin/cwh3-site-env shop save *",
+            process::result().output("Saved the .env.\n"),
+        );
+    app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
+
+    let site_move = SiteMove::query().first_or_fail().await?;
+    assert_eq!(
+        site_move.key_status,
+        Some(SetupStatus::Succeeded),
+        "{}",
+        site_move.key_output
+    );
+    assert_eq!(world.lock().unwrap().keys, [NEW_KEY]);
+    processes.assert_ran_where(|process| {
+        process.command().contains(" shop save ")
+            && process.input() == Some(format!("AWS_ACCESS_KEY_ID={NEW_KEY}\n\n").as_bytes())
+    });
 
     Ok(())
 }
