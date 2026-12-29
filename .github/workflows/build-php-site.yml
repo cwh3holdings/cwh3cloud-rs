@@ -150,6 +150,8 @@ jobs:
                           | "warning::Could not check \(.) for security advisories.")
                   ' <<<"$audit" | sed 's/^/::/' | tee "$RUNNER_TEMP/advisories"
                   if grep -q '^::error::' "$RUNNER_TEMP/advisories"; then
+                      packages=$(sed -n 's/^::error::PHP package \([^:]*\):.*/\1/p' "$RUNNER_TEMP/advisories" | sort -u | xargs)
+                      echo "::error::To fix this, run \`composer update $packages --with-dependencies\`, commit composer.lock and push."
                       exit 1
                   fi
 

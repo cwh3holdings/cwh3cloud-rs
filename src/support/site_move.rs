@@ -510,7 +510,8 @@ async fn build_check(facts: &Facts) -> Check {
                 CheckState::Problem,
                 format!(
                     "The repo has its build file, but GitHub hasn't published a Build from {} yet. That takes a few \
-                     minutes after a push. If it failed, GitHub says why.",
+                     minutes after a push. If it failed, open it on GitHub to see why. Most often a PHP package has a \
+                     security hole and needs an update.",
                     facts.branch
                 ),
             )
