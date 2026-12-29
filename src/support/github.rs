@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::config::services::GitHub;
 use crate::models::oauth::base64_url;
+use crate::support::aws::encode;
 
 const API_URL: &str = "https://api.github.com";
 
@@ -59,6 +60,31 @@ pub enum BuildProgress {
 /// Where the build workflow puts an update of packages with security holes, to merge into `branch`.
 pub fn update_branch(branch: &str) -> String {
     format!("cwh3-security-updates/{branch}")
+}
+
+/// A branch as it goes in an address, with its slashes kept.
+fn branch_path(branch: &str) -> String {
+    branch.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
+/// GitHub's page for adding a file, already filled in. The Console's own GitHub access is read-only,
+/// so a person commits it.
+pub fn new_file_url(repository: &str, branch: &str, path: &str, content: &str) -> String {
+    format!(
+        "https://github.com/{repository}/new/{}?filename={}&value={}",
+        branch_path(branch),
+        encode(path),
+        encode(content)
+    )
+}
+
+/// GitHub's page for a pull request that merges the update on [`update_branch`].
+pub fn update_url(repository: &str, branch: &str) -> String {
+    format!(
+        "https://github.com/{repository}/compare/{}...{}?expand=1",
+        branch_path(branch),
+        branch_path(&update_branch(branch))
+    )
 }
 
 /// The first line of the notes the build workflow leaves when it fails.
@@ -277,7 +303,7 @@ impl Repository {
         Ok(response.bytes().to_vec())
     }
 
-    /// A text file on `branch`, or `None` when the branch has no such file.
+    /// A text file on `branch` or in a commit, or `None` when there is no such file or branch.
     pub async fn file(&self, path: &str, branch: &str) -> laravel::Result<Option<String>> {
         let response = self
             .authenticated(request("application/vnd.github.raw+json"))

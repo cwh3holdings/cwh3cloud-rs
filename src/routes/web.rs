@@ -7,9 +7,9 @@ use crate::http::handlers::settings::{appearance, password, profile, recovery_co
 use crate::http::handlers::{
     agents, alert_settings, alerts, auto_deploy, backups, cdn, certificates, commands, console_name, console_queue,
     dashboard, database, database_data, deployments, domains, email, environment, github_app, github_webhook, logs,
-    main_domain, maintenance, oauth, passkeys, queue, realtime, scheduler, server_caddy, server_cpu, server_memory,
-    server_packages, server_postgres, server_restart, server_updates, site_moves, site_removals, sites, skills,
-    storage,
+    main_domain, maintenance, oauth, passkeys, queue, realtime, scheduler, security_updates, server_caddy, server_cpu,
+    server_memory, server_packages, server_postgres, server_restart, server_updates, site_moves, site_removals, sites,
+    skills, storage,
 };
 use crate::http::middleware::{
     require_moved_in_site, require_online_site, require_password_confirmation, require_two_factor,
@@ -121,6 +121,8 @@ pub fn routes(route: &mut Router) {
             route.get("/sites/{site}/cdn", cdn::show);
             route.get("/sites/{site}/email", email::show);
             route.get("/sites/{site}/storage", storage::show);
+            route.get("/sites/{site}/security-updates", security_updates::show);
+            route.post("/sites/{site}/security-updates/check", security_updates::check);
 
             route.get("/sites/{site}/remove", site_removals::show);
             route.post("/sites/{site}/remove/offline", site_removals::take_offline);

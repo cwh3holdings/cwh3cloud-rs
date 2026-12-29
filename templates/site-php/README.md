@@ -3,6 +3,7 @@
 Copy these files into a Laravel (PHP) app so CWH3 Cloud can build it. For a Laravel Rust app, use [templates/site](../site). How the Shared Server runs PHP Sites is in [ADR-0009](../../docs/adr/0009-sites-can-be-laravel-rust-or-php.md).
 
 - `.github/workflows/build.yml` builds the app on every push to `main` and attaches `site-build.tar.gz` to a GitHub release named `build-<commit>`, whose notes name the branch. The Console deploys a Site only from Builds of the Site's own branch, so if a Site deploys from another branch, such as `staging`, add it to the workflow's `branches` list. The steps themselves are in [build-php-site.yml](../../.github/workflows/build-php-site.yml) in this repo, which the file calls, so fixes reach every Site. Copy that file's steps instead if you'd rather keep your own.
+- `.github/workflows/cwh3-security-updates.yml` has GitHub look every day for packages with known security holes and prepare the update on a branch, `cwh3-security-updates/<branch>`. The Site's Security updates page in the Console says when there is one to merge. Its steps are in [update-packages.yml](../../.github/workflows/update-packages.yml).
 
 The app needs:
 

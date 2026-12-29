@@ -24,6 +24,10 @@ _Avoid_: Upgrade, provisioning, re-bootstrap
 Installing the Ubuntu package updates waiting on the Shared Server, from the Install updates button. It also updates the AWS CLI, which comes from outside Ubuntu, when the server's daily check finds a new release. Ubuntu installs its security updates by itself once a day; its other updates, and the AWS CLI, wait for an Ubuntu Update. Separate from a Server Update.
 _Avoid_: OS upgrade, apt upgrade, patching
 
+**Security Update**:
+A newer version of a package a Site uses, which closes a known security hole. The Console watches for them and warns; GitHub prepares them on a branch, and the owner merges it. Separate from an Ubuntu Update, which is about the server.
+_Avoid_: patch, dependency bump
+
 **Split Off**:
 To move a Site that has outgrown the Shared Server onto its own dedicated infrastructure.
 _Avoid_: Migrate, promote, graduate

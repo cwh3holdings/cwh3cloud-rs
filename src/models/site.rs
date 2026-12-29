@@ -5,6 +5,8 @@ use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
+use crate::support::package_check::PackageCheck;
+
 /// What a Site runs. It is read from the Site's repository when the Site is created
 /// (`support::site_kind`) and never changes. The Shared Server's
 /// scripts keep it too, as `SITE_KIND` (`server/lib/cwh3-site.sh`).
@@ -135,6 +137,9 @@ pub struct Site {
     /// What setting up the CDN Service printed, newest line last.
     #[default]
     pub cdn_output: String,
+    /// What the last look for security holes in its packages found. `None` until the first one.
+    #[serde(skip)]
+    pub package_check: Option<Json<PackageCheck>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
