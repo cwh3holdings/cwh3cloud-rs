@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use laravel::http::client;
+use laravel::model::update;
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +149,51 @@ pub enum Answer {
     /// It was cancelled there, or ran out.
     Ended,
     Unreachable,
+}
+
+/// Notes when the copy the Site left on the other server is gone. That Console forgets the move with
+/// it, and before that the move doesn't end there.
+pub async fn note_removed_copy(site_move: &mut SiteMove) -> laravel::Result<()> {
+    if site_move.is_switched() && site_move.copy_removed_at.is_none() && matches!(ask(site_move).await, Answer::Ended) {
+        update!(site_move {
+            copy_removed_at: Some(laravel::now())
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// A move that isn't finished, for the page of the Site it brings here.
+#[derive(Serialize)]
+pub struct Unfinished {
+    id: u64,
+    from_console: String,
+}
+
+/// The Site's move to this server, while there is something left to do for it.
+pub async fn unfinished(site: &Site) -> laravel::Result<Option<Unfinished>> {
+    let newest = SiteMove::query()
+        .filter(SiteMove::site_name.eq(site.name.as_str()))
+        .order_by(SiteMove::id.desc())
+        .first()
+        .await?;
+    let Some(mut site_move) = newest else {
+        return Ok(None);
+    };
+    // A Site made here has nothing to do with a move that never switched over.
+    if site.moving_from.is_none() && site_move.switched_at.is_none() {
+        return Ok(None);
+    }
+    note_removed_copy(&mut site_move).await?;
+    if site_move.copy_removed_at.is_some() && !site_move.needs_new_key(site) {
+        return Ok(None);
+    }
+
+    Ok(Some(Unfinished {
+        id: site_move.id,
+        from_console: site_move.from_console,
+    }))
 }
 
 pub async fn ask(site_move: &SiteMove) -> Answer {
