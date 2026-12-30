@@ -114,7 +114,11 @@ async fn deployment_status(site: Option<&Site>) -> laravel::Result<Option<Deploy
 
 /// Where the move stands: waiting to be approved on the other Console, whether this server can take
 /// the Site, its trial copy, and switching visitors over.
-pub async fn show(site_move: SiteMove) -> laravel::Result<Page> {
+pub async fn show(mut site_move: SiteMove) -> laravel::Result<Page> {
+    // Not while the page asks for the new key's progress every few seconds.
+    if site_move.key_status != Some(SetupStatus::Running) {
+        site_move::note_removed_copy(&mut site_move).await?;
+    }
     let trial_copy = site_move.trial_copy().await?;
     let deployment_status = deployment_status(trial_copy.as_ref()).await?;
     let mut checks = Vec::new();
@@ -122,7 +126,7 @@ pub async fn show(site_move: SiteMove) -> laravel::Result<Page> {
     let mut is_copy_allowed = false;
     let mut switch_over = None;
     // The other Console isn't asked while work is going on here, when the page asks for its progress
-    // every few seconds, or once there is nothing left to ask.
+    // every few seconds, or about a Site that runs here.
     let state = if site_move.is_switching() {
         "switching"
     } else if site_move.switched_at.is_some() {

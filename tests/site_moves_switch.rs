@@ -53,6 +53,8 @@ struct World {
     /// Whether passing on visitors fails.
     forward_fails: bool,
     asked: Vec<String>,
+    /// Whether the other Console has removed the copy left there, and forgotten the move with it.
+    copy_removed: bool,
     /// The access keys of the Site's IAM user.
     keys: Vec<&'static str>,
 }
@@ -73,6 +75,7 @@ impl World {
             copy_fails: false,
             forward_fails: false,
             asked: Vec::new(),
+            copy_removed: false,
             keys: vec!["AKIAOLD"],
         }))
     }
@@ -96,6 +99,11 @@ fn other_console(world: &mut World, request: &Request) -> client::FakeResponse {
             _ => {}
         }
         return client::response().status(202).json(json!({"status": "queued"}));
+    }
+    if world.copy_removed {
+        return client::response()
+            .status(401)
+            .json(json!({"message": "This move was cancelled or has expired."}));
     }
     if action == "copy" {
         return client::response().json(if world.copy_fails {
@@ -699,6 +707,39 @@ async fn a_key_is_only_renewed_for_a_site_that_moved_and_is_this_consoles(app: A
     app.post(format!("/moves/{}/key", site_move.id)).acting_as(&user).await;
     assert_eq!(SiteMove::query().first_or_fail().await?.key_status, None);
     assert!(world.lock().unwrap().asked.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_aws)]
+async fn the_sites_page_leads_to_its_move_until_that_is_finished(app: Application) -> laravel::Result<()> {
+    let (user, mut site_move) = moved_here().await?;
+    let world = World::new();
+    world.lock().unwrap().switch = Some("forwarding");
+    let _http = fake(&world);
+    let _processes = process::fake();
+    let page = async || {
+        app.get("/sites/shop")
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .reload_only(&["unfinished_move"])
+            .await
+    };
+
+    page().await.equals("unfinished_move.id", site_move.id);
+
+    // The other Console forgets the move once the old copy is gone, but the old key still works.
+    world.lock().unwrap().copy_removed = true;
+    page().await.equals("unfinished_move.id", site_move.id);
+    assert!(SiteMove::query().first_or_fail().await?.copy_removed_at.is_some());
+
+    update!(site_move {
+        key_status: Some(SetupStatus::Succeeded)
+    })
+    .await?;
+    page().await.equals("unfinished_move", Value::Null);
 
     Ok(())
 }

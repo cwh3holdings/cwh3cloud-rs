@@ -8,7 +8,9 @@ use serde::Serialize;
 
 use crate::jobs::SetUpSite;
 use crate::models::{Deployment, DeploymentKind, DeploymentStatus, SetupStatus, Site, SiteKind};
-use crate::support::{domain_progress, github, newest_build, postgres, site_kind, site_service_rows, site_services};
+use crate::support::{
+    domain_progress, github, newest_build, postgres, site_kind, site_move, site_service_rows, site_services,
+};
 
 /// Names the Shared Server keeps for itself, as in `server/lib/cwh3-site.sh`.
 pub(crate) const RESERVED_NAMES: [&str; 10] = [
@@ -399,12 +401,15 @@ pub async fn show(mut site: Site, Query(query): Query<ShowSite>) -> laravel::Res
     let service_rows = site_service_rows::of(&site, services, database.as_ref()).await?;
 
     let deployed_site = site.clone();
+    let moved_site = site.clone();
 
     Ok(inertia::render(
         "sites/Show",
         props! {
             // Asks GitHub, so the page doesn't wait for it.
             newest_build_is_live => inertia::defer(async move || newest_build::is_live(&deployed_site).await),
+            // May ask the Console it comes from, so nothing else waits for it.
+            unfinished_move => inertia::defer(async move || site_move::unfinished(&moved_site).await).group("move"),
             domain_statuses => domain_progress::of(&site).await?,
             services,
             service_rows,

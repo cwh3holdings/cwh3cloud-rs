@@ -48,6 +48,7 @@ type Props = {
         switched_at: string | null;
         key_status: Status | null;
         key_output: string;
+        copy_removed_at: string | null;
     };
     state: 'waiting' | 'approved' | 'ended' | 'unreachable' | 'copying' | 'switching' | 'switched';
     /** Whether the other Console lets this one copy the Site. */
@@ -236,8 +237,9 @@ function SwitchOver({
             {isSwitching && site_move.switch_step && <Text>{SWITCH_STEPS[site_move.switch_step]}</Text>}
             {switched_at && !isSwitching && (
                 <Text>
-                    {site_move.site_name} runs on this server now. Its old copy is still on {site_move.from_console},
-                    which passes on visitors who still go there.
+                    {site_move.site_name} runs on this server now.
+                    {!site_move.copy_removed_at &&
+                        ` Its old copy is still on ${site_move.from_console}, which passes on visitors who still go there.`}
                 </Text>
             )}
             {site_move.switch_output && (
@@ -316,6 +318,8 @@ function Finish({ site_move, has_aws_key }: Pick<Props, 'site_move' | 'has_aws_k
     const [starting, setStarting] = useState(false);
     const isRenewing = site_move.key_status === 'running';
     const isRenewed = site_move.key_status === 'succeeded';
+    const isRemoved = site_move.copy_removed_at !== null;
+    const isFinished = isRemoved && (isRenewed || !has_aws_key);
     const start = () =>
         router.post(
             `/moves/${site_move.id}/key`,
@@ -325,10 +329,13 @@ function Finish({ site_move, has_aws_key }: Pick<Props, 'site_move' | 'has_aws_k
 
     return (
         <div className={cn(panel, 'space-y-3')}>
-            <SectionHeader title="Finish the move" />
+            <SectionHeader title="Finish the move">
+                {isFinished && <Badge variant="green">Finished</Badge>}
+            </SectionHeader>
             <Text>
-                Do this once you&apos;ve seen that {site_move.site_name} works here. After it, the Site can&apos;t go
-                back to {site_move.from_console}.
+                {isFinished
+                    ? `Nothing is left to do. ${site_move.site_name} only runs here now.`
+                    : `Do this once you've seen that ${site_move.site_name} works here. After it, the Site can't go back to ${site_move.from_console}.`}
             </Text>
             <ol className="divide-y divide-zinc-200 text-sm dark:divide-zinc-700">
                 {has_aws_key && (
@@ -364,21 +371,34 @@ function Finish({ site_move, has_aws_key }: Pick<Props, 'site_move' | 'has_aws_k
                         )}
                     </li>
                 )}
-                <li className="space-y-1 py-3">
-                    <p className="font-medium text-zinc-800 dark:text-white">Remove the old copy</p>
-                    <Text>
-                        On {site_move.from_console}, open the Site and choose Remove the old copy. It only removes what
-                        is on that server.
-                    </Text>
-                    <Button asChild size="sm" variant="outline" className="mt-2">
-                        <a
-                            href={`https://${site_move.from_console}/sites/${site_move.site_name}`}
-                            target="_blank"
-                            rel="noreferrer"
-                        >
-                            Open it on {site_move.from_console}
-                        </a>
-                    </Button>
+                <li className="flex items-start gap-3 py-3">
+                    <div className="space-y-1">
+                        <p className="font-medium text-zinc-800 dark:text-white">Remove the old copy</p>
+                        {isRemoved ? (
+                            <Text>It is gone from {site_move.from_console}.</Text>
+                        ) : (
+                            <>
+                                <Text>
+                                    On {site_move.from_console}, open the Site and choose Remove the old copy. It only
+                                    removes what is on that server.
+                                </Text>
+                                <Button asChild size="sm" variant="outline" className="mt-2">
+                                    <a
+                                        href={`https://${site_move.from_console}/sites/${site_move.site_name}`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                    >
+                                        Open it on {site_move.from_console}
+                                    </a>
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                    {isRemoved && (
+                        <Badge variant="green" className="ms-auto shrink-0">
+                            Done
+                        </Badge>
+                    )}
                 </li>
             </ol>
         </div>
@@ -438,6 +458,10 @@ export default function Show({
             }
         >
             <div className="max-w-3xl space-y-6">
+                {state === 'switched' && site_move.switch_status === 'succeeded' && (
+                    <Finish site_move={site_move} has_aws_key={has_aws_key} />
+                )}
+
                 {state === 'waiting' && (
                     <Alert>
                         <AlertTitle>Approve this server on the other Console</AlertTitle>
@@ -501,10 +525,6 @@ export default function Show({
                         switch_over={switch_over}
                         canSwitch={state === 'approved' && !isBlocked && may_copy}
                     />
-                )}
-
-                {state === 'switched' && site_move.switch_status === 'succeeded' && (
-                    <Finish site_move={site_move} has_aws_key={has_aws_key} />
                 )}
 
                 <div className="flex flex-wrap gap-3">

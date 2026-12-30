@@ -342,6 +342,7 @@ export default function Show({
     database,
     github_is_configured,
     newest_build_is_live,
+    unfinished_move,
     unsafe_packages,
 }: {
     site: Site;
@@ -358,6 +359,8 @@ export default function Show({
     github_is_configured: boolean;
     /** Missing until GitHub has been asked, right after the page opens. */
     newest_build_is_live?: boolean;
+    /** The move that brings or brought the Site here, while something is left to do for it. */
+    unfinished_move?: { id: number; from_console: string } | null;
     /** How many of its packages have a serious security hole, or null before the first check. */
     unsafe_packages: number | null;
 }) {
@@ -468,12 +471,32 @@ export default function Show({
                 </Alert>
             )}
 
+            {site.moving_from === null && unfinished_move && (
+                <Alert>
+                    <AlertTitle>Finish moving {site.name} here.</AlertTitle>
+                    <AlertDescription className="space-y-3">
+                        <p>
+                            It runs on this server now, but its old copy is still on {unfinished_move.from_console} or
+                            still has its AWS key.
+                        </p>
+                        <Button asChild size="sm">
+                            <Link href={`/moves/${unfinished_move.id}`} className="no-underline!">
+                                Finish the move
+                            </Link>
+                        </Button>
+                    </AlertDescription>
+                </Alert>
+            )}
+
             {site.moving_from !== null && (
                 <Alert>
                     <AlertTitle>This is a trial copy. The real Site still runs on {site.moving_from}.</AlertTitle>
                     <AlertDescription>
                         Visitors don&apos;t reach it. Its queue, scheduler, Domains and AWS Services can&apos;t be
-                        changed until the Site has moved here. <TextLink href="/moves/create">See its move</TextLink>
+                        changed until the Site has moved here.{' '}
+                        <TextLink href={unfinished_move ? `/moves/${unfinished_move.id}` : '/moves/create'}>
+                            See its move
+                        </TextLink>
                     </AlertDescription>
                 </Alert>
             )}

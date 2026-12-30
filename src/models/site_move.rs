@@ -67,6 +67,8 @@ pub struct SiteMove {
     /// How that went.
     #[default]
     pub key_output: String,
+    /// When the copy left on the other server was seen to be gone.
+    pub copy_removed_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -83,6 +85,12 @@ impl SiteMove {
     /// Whether the Site runs here and nothing of the switch is left to do.
     pub fn is_switched(&self) -> bool {
         self.switched_at.is_some() && self.switch_status == Some(SetupStatus::Succeeded)
+    }
+
+    /// Whether the Site's AWS key, which the copy left on the other server has too, is still to be replaced.
+    pub fn needs_new_key(&self, site: &Site) -> bool {
+        self.key_status != Some(SetupStatus::Succeeded)
+            && (site.storage_bucket.is_some() || !site.email_domains.0.is_empty())
     }
 
     /// The Site on this server, once it was switched over.
